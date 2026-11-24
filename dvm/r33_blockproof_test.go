@@ -90,6 +90,9 @@ func (w *gtWorld) runAt(scid crypto.Hash, blid crypto.Hash, h uint64, entry, sig
 	txid[0] ^= 0xff
 	gc, gs, err := w.s.common(w_sc_tree, w_sc_data_tree, scid, h, h, 0, blid, txid, sc, entry, 1, balance, w.addr[signer], map[crypto.Hash]uint64{}, a, fee, true)
 	w.note("proof:"+entry, gc, gs)
+	if tap := gtCallTapGet(); tap != nil { // R34h GT-B58: the live-version census sees proof calls too
+		tap(w, scid, entry, gc, gs, err)
+	}
 	return gc, gs, err
 }
 

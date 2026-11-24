@@ -12,13 +12,20 @@ the progress file, so harness/kit/stallwatch.py can judge liveness by work.
                   "no builtin exposes the block's miner or integrator" machine-checked; reward_intel --check
   implementation  contract lint (gametheory/contracts/*.bas): every entrypoint of gametheory/mechanisms.json exists,
                   no UPDATE_SC_CODE (immutable rules), Freeze exists, owner setters refuse after Freeze, no banned
-                  address, Initialize defaults = the econsim models
+                  address, Initialize defaults = the econsim models; r34: the NO-GO ledger's alternatives each carry a
+                  reason, a parent entry and a registered econsim check (econsim.mechanism_ledger_issues)
   debug           go test ./dvm -run R32GT and ./cmd/simulator -run R32 (GT_GAS_OUT gas census per entrypoint)
   enhancement     econsim checks + the parameter search: per network the smallest bond that deters inflation with a
                   2x margin at the assumed MAT value and detection rate, the prize cap from the withholding bounds at
                   the live block reward (reward_intel), the no-wash bound -> playbooks/params_r32.json
   playbook        the mainnet dry run (plan, user actions, gas) always; --sim also runs the full sim-chain playbook
   report          harness/runtime/gt_pipeline_last.json (+ a DONE marker for the monitor)
+  coherence       r34 WS1 (child rft §6 step G, gate G37): coherence_feeds.py --attach (r34 integration: K1..K4 and the
+                  R6 / R7 / R2 fields from the WS2-WS4 records), gt_coherence.py --write (the objective map O1..O9, the 36
+                  pairs, R1..R9, K1..K5 -> harness/runtime/gt_objectives_mainnet.json) and the KAT
+                  test_gt_objective_coherence_r34.py; the stage PASSES when the record is sound and the KAT passes
+                  (gt_coherence exit 0 or 6); G37's own verdict (it also needs every tension proven) is stored as
+                  'g37' in the record and judged by gt_gate.py --g37
 
   python3 -I harness/gametheory/gt_pipeline.py [--sim] [--run-id ID] [--stages a,b,...]   exit 0 PASS · 4 a stage FAILED
 """
@@ -33,7 +40,7 @@ sys.path.insert(0, str(GT))
 import banguard  # noqa: E402
 import econsim  # noqa: E402
 
-STAGES = ['research', 'discovery', 'implementation', 'debug', 'enhancement', 'playbook', 'report']
+STAGES = ['research', 'discovery', 'implementation', 'debug', 'enhancement', 'playbook', 'report', 'coherence']
 MINER_WORDS = re.compile(r'miner|coinbase|integrator|reward', re.I)
 
 
@@ -55,6 +62,9 @@ class P:
         if self.progress:
             self.progress.write_text(json.dumps({'work': self.work, 'stage': stage, 'status': status, 'ts': rec['ts']}))
         print(f"{rec['ts']} {stage:<14} {status:<5} " + ' '.join(f'{k}={v}' for k, v in kw.items())[:240])
+
+
+EARN_LOG = Path.home() / 'derohe-persist/gt-sim/runs/r32-mainnet-earn/events.jsonl'   # r34 GT-B11: the live earn events
 
 
 def sh(argv, timeout=1800, env=None):
@@ -160,6 +170,10 @@ def st_implementation(p):
             issues.append(f'defaults differ from the econsim model: {drift}')
         out[m['id']] = {'functions': len(funcs), 'issues': issues}
         ok &= not issues
+    # r34 W34-10: the NO-GO ledger and its researched alternatives are linked to econsim checks (reason, parent, check)
+    led = econsim.mechanism_ledger_issues(mech['mechanisms'])
+    out['ledger'] = {'functions': 0, 'issues': led}
+    ok &= not led
     p.event('implementation', 'PASS' if ok else 'FAIL', contracts={k: len(v['issues']) for k, v in out.items()})
     return ok, out
 
@@ -168,13 +182,17 @@ def st_debug(p):
     gas = RUNTIME / 'gt_gas_census.json'
     if gas.exists():
         gas.unlink()
-    rc1, o1 = sh(['go', 'test', '-p', '1', './dvm', '-run', 'R32GT|R32aAudit|R33', '-count=1', '-v'], env={'GT_GAS_OUT': str(gas)})   # r32a: + M4
+    gas3 = RUNTIME / 'gt_gas_census_v3.json'       # r34 close GT-B58: the versioned census, rebuilt fresh every run
+    if gas3.exists():
+        gas3.unlink()
+    rc1, o1 = sh(['go', 'test', '-p', '1', '-timeout', '1800s', './dvm', '-run', 'R32GT|R32aAudit|R33|R34', '-count=1', '-v'],
+                 env={'GT_GAS_OUT': str(gas), 'GT_GAS_CENSUS_V3_OUT': str(gas3)})   # r32a: + M4; r34: + the v3 / v2 contracts
     rc2, o2 = sh(['go', 'test', '-p', '1', './cmd/simulator', '-run', 'R32', '-count=1'])
-    passed = re.findall(r'^--- PASS: (TestR3[23]\w+)', o1, re.M)
-    failed = re.findall(r'^--- FAIL: (TestR3[23]\w+)', o1 + o2, re.M)
+    passed = re.findall(r'^--- PASS: (TestR3[234]\w+)', o1, re.M)
+    failed = re.findall(r'^--- FAIL: (TestR3[234]\w+)', o1 + o2, re.M)
     logs = re.findall(r'r32_gametheory_test.go:\d+: (.+)', o1)
     g = json.loads(gas.read_text()) if gas.exists() else {}
-    ok = bool(rc1 == 0 and rc2 == 0 and len(passed) >= 15 and sum(x.startswith('TestR33') for x in passed) >= 30 and not failed and g)   # r32a: 9 R32GT + 6 R32aAudit
+    ok = bool(rc1 == 0 and rc2 == 0 and gas3.exists() and len(passed) >= 15 and sum(x.startswith('TestR33') for x in passed) >= 30 and not failed and g)   # r32a: 9 R32GT + 6 R32aAudit
     p.event('debug', 'PASS' if ok else 'FAIL', go_dvm_rc=rc1, go_sim_rc=rc2, passed=len(passed), failed=failed,
             gas_entries=len(g))
     return ok, {'passed': passed, 'failed': failed, 'logs': logs, 'gas': g, 'tail': (o1 + o2)[-600:] if not ok else ''}
@@ -211,7 +229,8 @@ def st_enhancement(p, res):
         cap = econsim.m3_withholding(z, 0, 4, block_reward_forgone=blk // 10)['max_safe_prize']
         windows = {'sim': (240, 120, 120, 300, 150), 'testnet': (240, 120, 120, 300, 150), 'mainnet': (200, 100, 100, 400, 100)}[net]
         params[net] = {
-            'attest': dict(base, bond=bond, window=windows[0], commitw=windows[1], revealw=windows[2]),
+            # AUD-ATT4-R4-02: maxmb = 9 normal miniblocks per block (M1); gt_attest v4 SetParams refuses more
+            'attest': dict(base, bond=bond, window=windows[0], commitw=windows[1], revealw=windows[2], maxmb=9),
             'service': dict(s, epoch=windows[3]),
             'prize': dict(z, commitw=windows[4], revealw=windows[4]),
             'derived': {'critical_bond': round(crit, 2), 'mat_value_atomic': round(mat_value, 4), 'boost_share': BOOST_SHARE, 'caught': caught,
@@ -236,15 +255,22 @@ def st_playbook(p, sim, run_id):
     # D-GT-4: the mainnet earn step (register + mine a NEW gt wallet) stops at the user's --mainnet-confirm (exit 5);
     # its plan reads the live difficulty (read-only) and records the time-to-coins estimate
     rc_e, out_e = sh([sys.executable, '-I', 'playbooks/gt_earn.py', '--wallet', 'm1', '--run-id', f'{run_id}-earn-plan'], timeout=120)
-    rc_t, _ = sh([sys.executable, '-I', 'harness/gametheory/time_to_coins.py'], timeout=60)
+    # r34 GT-B11: time-to-coins from the MEASURED earn log (the live earn events), written as the record; 2 = no
+    # measurement yet (no earn log or < 30 min of fee-inclusive ticks): the old record stays, never the quiet-box rate
+    earn = Path(os.environ.get('GT_EARN_LOG') or EARN_LOG)
+    rc_t, out_t = (sh([sys.executable, '-I', 'harness/gametheory/time_to_coins.py', '--from-earn-log', str(earn), '--write'],
+                      timeout=60) if earn.exists() else (2, 'no earn log'))
     rc_c, _ = sh([sys.executable, '-I', 'harness/gametheory/cycle_from_earn.py', '--write'], timeout=60)   # 2 = no earn log yet
     recs = sorted((ROOT / 'harness/runtime').glob('gt_cycle_mainnet_*.json'))   # r32 run 9: the chain audit G36 requires
     rc_a = sh([sys.executable, '-I', 'harness/gametheory/cycle_audit.py', '--record', str(recs[-1].relative_to(ROOT)), '--write'],
               timeout=300)[0] if recs else 0
     rc_r, _ = sh([sys.executable, '-I', 'harness/gametheory/recipe_lint.py'], timeout=30)   # r32a: live DONE recipes (2 = none yet)
+    # r34 close GT-B39: the retired contracts hold nothing (offline gate on the committed record; --live is the main
+    # session's read-only refresh: python3 -I harness/gametheory/retired_audit.py --live)
+    rc_ret, _ = sh([sys.executable, '-I', 'harness/gametheory/retired_audit.py', '--check'], timeout=60)
     rc_g, _ = sh([sys.executable, '-I', 'playbooks/gt_cycle.py', '--network', 'mainnet'], timeout=60)  # 5 = refused w/o confirm   # read-only; the page's record is written on purpose (--write)
-    ok = rc == 5 and ua >= 6 and rc_e == 5 and rc_t == 0 and rc_c in (0, 2) and rc_a == 0 and rc_r in (0, 2) and rc_g == 5   # 5 = the mainnet plan stops at every user step
-    info = {'mainnet_dry_rc': rc, 'user_actions': ua, 'earn_plan_rc': rc_e, 'time_to_coins_rc': rc_t, 'earn_record_rc': rc_c, 'cycle_audit_rc': rc_a, 'recipe_lint_rc': rc_r, 'cycle_gate_rc': rc_g}
+    ok = rc == 5 and ua >= 6 and rc_e == 5 and rc_t in (0, 2) and rc_c in (0, 2) and rc_a == 0 and rc_r in (0, 2) and rc_g == 5 and rc_ret == 0   # 5 = the mainnet plan stops at every user step
+    info = {'mainnet_dry_rc': rc, 'user_actions': ua, 'earn_plan_rc': rc_e, 'time_to_coins_rc': rc_t, 'earn_record_rc': rc_c, 'cycle_audit_rc': rc_a, 'recipe_lint_rc': rc_r, 'cycle_gate_rc': rc_g, 'retired_rc': rc_ret}
     if sim:
         rc2, out2 = sh([sys.executable, '-I', 'playbooks/gt_playbook.py', 'all', '--network', 'sim', '--run-id', f'{run_id}-sim',
                         '--mine-seconds', '45'], timeout=3600)
@@ -257,6 +283,21 @@ def st_playbook(p, sim, run_id):
         ok &= rc2 == 0
     p.event('playbook', 'PASS' if ok else 'FAIL', **{k: v for k, v in info.items() if k not in ('sim_wallets', 'sim_checks')})
     return ok, info
+
+
+def st_coherence(p):
+    """r34 WS1 step G: write the objective-coherence record, run its KAT, judge G37 (kat rc given: no second KAT run)."""
+    # r34 integration: the KPI / proof fields step G reads, derived from the WS2-WS4 records first
+    rc_f, out_f = sh([sys.executable, '-I', 'harness/gametheory/coherence_feeds.py', '--attach'], timeout=300)
+    rc_c, out_c = sh([sys.executable, '-I', 'harness/gametheory/gt_coherence.py', '--write'], timeout=300)
+    rc_k, out_k = sh([sys.executable, '-I', 'harness/kat/test_gt_objective_coherence_r34.py'], timeout=300)
+    import gt_gate
+    ok37, det37 = gt_gate.g37(ROOT, kat=rc_k)
+    ok = rc_f == 0 and rc_c in (0, 6) and rc_k == 0
+    last = (out_c.strip().splitlines() or [''])[-2:]
+    p.event('coherence', 'PASS' if ok else 'FAIL', coherence_rc=rc_c, kat_rc=rc_k, g37='PASS' if ok37 else 'FAIL')
+    return ok, {'feeds_rc': rc_f, 'coherence_rc': rc_c, 'kat_rc': rc_k, 'summary': last, 'kat': (out_k.strip().splitlines() or [''])[-1],
+                'g37': {'ok': ok37, 'detail': det37}}
 
 
 def main(argv):
@@ -275,7 +316,7 @@ def main(argv):
     p.event('pipeline', 'START', run_id=run_id, stages=want, sim=a.sim)
     t0 = time.time()
     for st in STAGES:
-        if st not in want or st == 'report':
+        if st not in want or st in ('report', 'coherence'):
             continue
         try:
             if st == 'research':
@@ -310,6 +351,22 @@ def main(argv):
         raise banguard.BannedAddress('the pipeline summary would carry a banned address')
     (RUNTIME / 'gt_pipeline_last.json').write_text(text)
     p.event('report', 'PASS' if summary['pass'] else 'FAIL', verdict=verdict, wall_s=summary['wall_s'])
+    if 'coherence' in want:                     # r34 WS1: step G after the report; the record is rewritten with it
+        try:
+            ok_c, r_c = st_coherence(p)
+        except Exception as e:  # noqa: BLE001 — a crashed stage is a FAIL with its reason
+            ok_c, r_c = False, {'error': f'{type(e).__name__}: {e}'}
+            p.event('coherence', 'FAIL', error=r_c['error'][:200])
+        verdict['coherence'] = ok_c
+        summary['results']['coherence'] = r_c
+        summary['g37'] = (r_c.get('g37') or {}).get('ok')
+        summary['pass'] = all(verdict.values())
+        summary['kpis']['stages_pass'] = sum(1 for x in verdict.values() if x)
+        summary['kpis']['stages'] = len(verdict)
+        text = json.dumps(summary, indent=1, sort_keys=True, default=str)
+        if banguard.scan_text(text):
+            raise banguard.BannedAddress('the pipeline summary would carry a banned address')
+        (RUNTIME / 'gt_pipeline_last.json').write_text(text)
     if a.done:
         Path(a.done).write_text(('PASS' if summary['pass'] else 'FAIL') + f' {run_id}\n')
     return 0 if summary['pass'] else 4

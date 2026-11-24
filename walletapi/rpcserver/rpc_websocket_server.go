@@ -232,7 +232,7 @@ func (rpcserver *RPCServer) Run(wallet *walletapi.Wallet_Disk) {
 		p.SC_Code = string(b) // encode as base64
 		p.Ringsize = 2        // experts need not use this, they have direct call to do it
 
-		if result, err := Transfer(context.WithValue(context.Background(), "wallet_context", &wallet_apis), p); err != nil {
+		if result, err := transfer(context.WithValue(context.Background(), "wallet_context", &wallet_apis), p, default_transfer_options()); err != nil {
 			fmt.Fprintf(w, err.Error())
 			return
 		} else {

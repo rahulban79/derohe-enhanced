@@ -36,6 +36,18 @@ r31 (detector agent note, rft §8 R31 Part B item 7): when the area detector rec
 (harness/runtime/area_proposals.json) is written by area_intel.py, which reads derod's /metrics with --live, so this tool
 never runs it: when the feed was not built from the detector records now on disk (a record stale, missing, or written
 after the feed) it names the command (python3 -I harness/intel/area_intel.py --live) and exits 5.
+r34 (INF-H4, INF-H12): --apply first runs the PRE steps (pre_steps(); not part of steps(), whose first step stays
+prep_corpus): harness/kit/recordfence.py --ingest copies the live jobs' outbox records into harness/runtime/ — the ONE
+point a live record enters the tree, right before the regeneration that renders it, so a record and its pages land in
+one commit (lesson 40) — and harness/kit/mirrorsync.py --sync refreshes memory-mirror/ (exit 5 = a file still drifts:
+reported, the run goes on, and the 'memory mirror' page gate (mirrorsync.py --check) FAILs it). A tree without
+the tool plans neither. KAT harness/kat/test_infra_harness_r34.py IH6/IH7.
+r34 (child rft §7 GT-B52): the round-open and round-close checks. The last PRE step is `harness/kit/soundpage.py --open`
+(creates the current round's soundness page from the newest earlier one when it is missing; a no-op otherwise), so the
+regeneration a round opens with (rft §6 step 3a) opens its page; and the page gate `regen close`
+(`harness/kit/regenclose.py --worktree`, before coherence) refuses a tree whose changed runtime records still have a
+stale derived page. The same tool is the pre-commit hook (`regenclose.py --install-hook`). A tree without the tools
+plans neither. KAT harness/kat/test_regen_close_r34.py RC6.
 """
 import json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -75,6 +87,20 @@ def ledger_step(root=ROOT):
 TAIL_STEPS = ([['harness/kit/soundpage.py', '--write-gen'],   # r30 (B225): the soundness page's record blocks
             ['harness/kit/soundpage.py', '--write-known'], # r30 merge (v5): the dataset section; G30/G31 fail without it
             ['artifacts/src/gen_enhancements.py'],         # r31 prep (rft §2.27): before the index that lists it
+            ['harness/gametheory/gt_status.py'],           # r34 (GT-B38): the status section's snapshot, read-only
+            ['harness/gametheory/gt_external.py'],         # r34 (GT-B63): the External players section's record, read-only
+            ['harness/gametheory/gt_contracts.py'],        # r34 (GT-B65): the live-contract cards' record, read-only
+            ['harness/gametheory/coherence_feeds.py', '--attach'],   # R34f: before gt_announce, which reads omv kpis.K1
+                                                                     # (a fresh miner_value record has no kpis: KeyError rc 1); again below
+            ['harness/gametheory/gt_announce.py'],         # r34 (GT-B19/B26): the announcement draft + beacon content, from records
+            ['harness/gametheory/supply_lock.py', '--from-records'],   # r34 WS4: the supply / lock ledger (records, no RPC)
+            ['harness/gametheory/gt_status.py', '--attach-supply-lock'],  # r34 WS4: its summary on the status record
+            ['harness/gametheory/pool_audit.py', '--records'],       # r34 WS4: realized boost transfer, committed epochs
+            ['harness/gametheory/retired_audit.py', '--check'],      # r34c (GT-B39): the retired-contract record still holds
+            ['harness/gametheory/gas_census.py', '--plan'],          # r34c (GT-B3): the versioned census + the call plan, from
+                                                                     # records (proof_walks reads the node: not a regen step)
+            ['harness/gametheory/coherence_feeds.py', '--attach'],   # r34 integration: K1..K4 + R6/R7/R2 fields for step G
+            ['harness/gametheory/gt_coherence.py', '--write'],  # r34 WS1 (step G, G37): the objective record the page renders
             ['artifacts/src/gen_gametheory.py'],           # r33: the delegated ledger page reads mainnet records that land mid-round
             ['harness/gen_index.py'],
             ['harness/kit/soundpage.py', '--write-measured'],  # r31 (B329): the measured line reads round.json; write it, then check
@@ -84,6 +110,19 @@ TAIL_STEPS = ([['harness/kit/soundpage.py', '--write-gen'],   # r30 (B225): the 
 
 
 DETECTORS = 'harness/intel/detectors.py'
+RECORDFENCE = 'harness/kit/recordfence.py'                # r34 (INF-H4): the outbox ingest (pre step)
+MIRRORSYNC = 'harness/kit/mirrorsync.py'                  # r34 (INF-H12): memory-mirror sync (pre step) + gate
+SOUNDPAGE = 'harness/kit/soundpage.py'                    # r34 (GT-B52): --open, the round-open step (pre step)
+REGENCLOSE = 'harness/kit/regenclose.py'                  # r34 (GT-B52): the regen-close gate (and pre-commit hook)
+
+
+def pre_steps(root=ROOT):
+    """r34: the steps --apply runs before steps(root): the outbox ingest, then the memory-mirror sync (each only when
+    the tree has the tool)."""
+    root = Path(root)
+    return ([[RECORDFENCE, '--ingest']] if (root / RECORDFENCE).is_file() else []) + \
+           ([[MIRRORSYNC, '--sync']] if (root / MIRRORSYNC).is_file() else []) + \
+           ([[SOUNDPAGE, '--open']] if (root / SOUNDPAGE).is_file() and (root / REGENCLOSE).is_file() else [])
 PDFSYNC = 'harness/kit/pdfsync.py'                         # r33 (B335): the HTML<->PDF manifest (step + gate)
 FEED = 'harness/runtime/area_proposals.json'
 FEED_CMD = 'python3 -I harness/intel/area_intel.py --live'
@@ -153,7 +192,9 @@ def steps(root=ROOT):
 
 STEPS = steps()
 CAPTURE_FLAGS = ('--capture', '--live')                    # a regeneration never reads the live node
-OK_RC = {'harness/intel/coherence.py': (0, 4)}             # 4 = drift: reported as the result, not a crash
+OK_RC = {'harness/intel/coherence.py': (0, 4),            # 4 = drift: reported as the result, not a crash
+         'harness/gametheory/gt_coherence.py': (0, 6),     # r34 WS1: 6 = sound, proofs UNMEASURED/PENDING (G37 judges)
+         MIRRORSYNC: (0, 5)}                               # r34: 5 = the mirror still drifts: the page gate judges it
 
 
 # r31 (B271, R31-3): the page-level gates on the regenerated pages, BEFORE any closing project-only run. The R30 closing
@@ -208,6 +249,21 @@ def gate_plan(root=ROOT, pubscrub=None, out_dir=None):
                   {'DERO_PDFSCAN': str(root / 'harness/kit/pdfscan.py')}))
     g.append(('doc currency', [PY, '-I', 'harness/intel/doc_currency.py'], None, {}))   # r31 (B332): round summaries reviewed
     g.append(('readme build', [PY, '-I', 'harness/intel/readme_build.py', '--check'], None, {}))   # r32a: build/run section current
+    if (root / MIRRORSYNC).is_file():                      # r34 (INF-H12): drift 0 at round close, with the fix named
+        g.append(('memory mirror', [PY, '-I', MIRRORSYNC, '--check'], None, {}))
+    if (root / REGENCLOSE).is_file():                     # r34 (GT-B52): no changed record with a stale page
+        g.append(('regen close', [PY, '-I', REGENCLOSE, '--worktree'], None, {}))
+    # R34 close (2026-11-22): 24 R34 KATs had no STEP_BUDGETS row and only the closing pipeline's registry check
+    # found it (as in R33, D-GT-33); the same audit now runs at every regen, so a KAT gets its row the round it lands
+    g.append(('kat registry', [PY, '-I', 'harness/intel/coherence_audit.py'], None, {}))
+    # R34 close (2026-11-22): full pipeline run 4 stopped at S3k (1 h 35 m in) on test_gt_backlog_sync_r34 GS1: the §7
+    # GT-B13 row was CARRIED while its §8.2 cell still started "DONE"; the rft's row-sync check now runs at every regen
+    g.append(('rft backlog sync', [PY, '-I', 'harness/kat/test_gt_backlog_sync_r34.py'], None, {}))
+    # R34 close (2026-11-22): the KATs that pin the tree's records (supply lock, call-plan integrate, census fixed point)
+    # failed only in S3k after new mainnet records landed (lesson 59); they run at every regen through one runner
+    g.append(('tree-pinned KATs', [PY, '-I', 'harness/kit/tree_kats.py'], None, {}))
+    # R34 close (2026-11-22): the full pipeline stopped at S2 on 3 unformatted R34 dvm test files; S2's rule now runs here
+    g.append(('gofmt (S2 rule)', [PY, '-I', 'harness/kit/gofmt_owned.py'], None, {}))
     g.append(('coherence', [PY, '-I', 'harness/intel/coherence.py'], None, {}))
     return g
 
@@ -239,7 +295,7 @@ def page_gates(root=ROOT, run=None, log=print, pubscrub=None, scratch=None):
 
 
 def plan(root=ROOT):
-    return [' '.join(s) for s in steps(root)]
+    return [' '.join(s) for s in pre_steps(root) + steps(root)]
 
 
 def apply(root=ROOT, run=None, log=print, clock=time.monotonic):
@@ -247,7 +303,7 @@ def apply(root=ROOT, run=None, log=print, clock=time.monotonic):
     injectable for the KAT."""
     run = run or (lambda argv, cwd: subprocess.run(['nice', '-n', '15', PY, '-I'] + argv, cwd=cwd).returncode)
     done = []
-    for s in steps(root):
+    for s in pre_steps(root) + steps(root):
         if any(f in s for f in CAPTURE_FLAGS):
             log(f'refused: {" ".join(s)} would read the live node')
             return 3, done
@@ -293,7 +349,7 @@ def main(argv):
             print(f'  gate {name}: ' + (' '.join(str(x).replace(str(Path.home()), '~') for x in argv_[1:5]) + (' ...' if len(argv_) > 5 else '') if argv_ else f'SKIP ({skip})'))
         return 0
     os.chdir(ROOT)
-    planned = len(steps(ROOT))                             # before the run: a detector re-run leaves the records fresh
+    planned = len(pre_steps(ROOT) + steps(ROOT))                             # before the run: a detector re-run leaves the records fresh
     rc, done = apply(ROOT)
     print(f"regen_round: {len(done)}/{planned} steps, {sum(d[2] for d in done):.0f} s · "
           f"{'coherence PASS' if rc in (0, FEED_STALE) else 'coherence DRIFT' if rc == 4 else 'FAILED'}"

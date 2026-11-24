@@ -128,6 +128,17 @@ def _nice15():
 
 
 def chrome_print(html_path, pdf_path, prof, dump=None):
+    """r34: one retry with a longer wait when the first render left no file. pipeline_20261119T083711 (project-only,
+    under the S7 load) recorded PP2 as an EXTRA catcher of a PP6 mutant ('mutations coupled 1', exit 4) that it does not
+    catch standalone (coupled 0): a render past the 90 s wait is Chrome's speed under contention, not the PDF's
+    content, which is what PP2 checks."""
+    for wait in (90, 240):
+        if _chrome_print_once(html_path, pdf_path, prof, dump, wait):
+            return True
+    return False
+
+
+def _chrome_print_once(html_path, pdf_path, prof, dump, wait):
     """headless Chrome print of one file (dump: --dump-dom into that file instead: the live DOM after the scripts ran,
     no beforeprint event); the process group is waited on and killed on timeout (no stray helper)."""
     out = [f'--print-to-pdf={pdf_path}'] if dump is None else ['--dump-dom']
@@ -137,7 +148,7 @@ def chrome_print(html_path, pdf_path, prof, dump=None):
     p = subprocess.Popen(cmd, stdout=sink, stderr=subprocess.DEVNULL, start_new_session=True,
                          preexec_fn=_nice15)
     try:
-        p.wait(timeout=90)
+        p.wait(timeout=wait)
     except subprocess.TimeoutExpired:
         pass
     finally:

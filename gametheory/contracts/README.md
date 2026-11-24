@@ -10,6 +10,12 @@ chain, called, and read back, plus each contract's rules and its security-audit 
 > predate the R33 security fixes and must not be used or funded (every R32 instance can be re-initialised by anyone,
 > audit finding GT-A01). Nothing here promises a return: a game pays what its contract rules and the other players'
 > deposits pay, and the block reward itself is unchanged by any contract.
+>
+> **R34 generations (installed on mainnet 2026-11-21).** The sources in `r34/` are the generations R34 installed after
+> independent re-audits reached 0 findings (child rft D-GT-59): step 1 `gt_attest_v4.bas`, `gt_audit_v34.bas`,
+> `gt_prize_v32.bas`, `gt_service_v31.bas` (run r34e-mainnet-v4, 118 calls, 0 reverts); step 2 `gt_pool_v4.bas` and
+> `gt_beacon_v3.bas` (run r34e-pool-mainnet-v4, pool epochs audited PASS). Each is a new contract with its own SCID; the
+> top-level `.bas` files are the v3 generation installed 2026-11-19 and stay byte-identical to their installs.
 
 ---
 
@@ -17,14 +23,22 @@ chain, called, and read back, plus each contract's rules and its security-audit 
 
 | File | Mechanism | What it does | Public entrypoints |
 |---|---|---|---|
-| `gt_pool.bas` | M5 verified mining pool (R33) | credits miniblocks a member really mined, checked in the contract against the block's own bytes; pays per epoch from sponsor deposits and entry fees; part of every inflow is burned (locked forever) | `Initialize`, `SetMcount`, `Register`, `Fund`, `Anchor`, `Lock`, `Unlock`, `ProveBlock`, `ProveParent`, `Claim`, `Rollover` |
-| `gt_beacon.bas` | M6 discovery beacon (R33) | the operator publishes the live games and measured figures with their height ranges; anyone may subscribe; holds no DERO | `Initialize`, `Publish`, `Subscribe`, `Unsubscribe` |
-| `gt_attest.bas` | M1 bonded mining attestation (R32, fixed R33) | a miner claims miniblocks with a bond; anyone may challenge; staked jurors decide by commit-reveal; superseded for mining credit by `gt_pool` | `Initialize`, `SetParams`, `Freeze`, `Claim`, `Challenge`, `Stake`, `Unstake`, `CommitVote`, `RevealVote`, `Finalize`, `ClaimJuror`, `WithdrawTreasury` |
-| `gt_service.bas` | M2 notary service with a fee rebate (R32, fixed R33) | pays a bounded rebate to fee payers of an epoch; a token boost | see `gametheory/mechanisms.json` M2 |
-| `gt_prize.bas` | M3 no-loss prize rounds (R32, fixed R33) | entrants deposit a principal, commit a number, reveal it; one weighted draw wins the sponsor prize; every principal is returned | see `gametheory/mechanisms.json` M3 |
-| `gt_audit.bas` | M4 audit bounty (R32a, fixed R33) | pays independent nodes that re-derive a public chain fact the sponsor committed to; a disagreement marks the round disputed and refunds everyone | see `gametheory/mechanisms.json` M4 |
+| `gt_pool.bas` | M5 verified mining pool (v3, R34; v2 frozen in `r33/`) | credits miniblocks a member really mined, checked in the contract against the block's own bytes (1- or 2-byte tx count, up to 280 txs); every inflow (entry fee, sponsor Fund, rollover) is spread over 8 epochs and booked by source on chain (inF/inS/outP/outC, Ff/Fs/Fr/Fp/Fo per epoch); part of every entry fee and Fund is burned (locked forever); a member registered after its block was proven takes the credit with Late inside the window; the prover fee goes only to members, within 50 % of an epoch's inflow | `Initialize`, `SetMcount` (private chains below height 1,000,000 only), `SweepAsset`, `Register`, `Fund`, `Anchor`, `Lock`, `Unlock`, `ProveBlock`, `ProveParent`, `ProveBlockC`, `ProveParentC`, `Late`, `Claim`, `Rollover` |
+| `gt_beacon.bas` | M6 discovery beacon (v2, R34) | the operator publishes measured figures with their height ranges, append-only (every earlier version kept as o<n>_<k>); anyone may subscribe (stored as the SHA3 of the key); ownership moves in two steps; holds no DERO | `Initialize`, `Publish`, `Subscribe`, `Unsubscribe`, `Transfer`, `Accept`, `SetHdr`, `SweepAsset` |
+| `gt_attest.bas` | M1 bonded mining attestation (R32, fixed R33, v3 R34, D-GT-41 R34 loop 3) | a miner claims miniblocks with a bond; anyone may challenge; staked jurors decide by commit-reveal; an undecided dispute burns a forfeit from BOTH sides (claimant ceil(b*slash/100), each challenger ceil(cb*slash/100)), so no veto is free (RR2-01); ReClaim escalates the bond by cb up to generation maxrc = 7 and then restarts the range (deposit cb, generation 0, `c<i>rz` = 1), so no honest range is lost for good (RR2-01/RR2-03); residuals stated in the source: 32-slot Sybil fill (RR2-02), commit preimage without SCID (RR2-04); superseded for mining credit by `gt_pool` | `Initialize`, `SetParams`, `Freeze`, `Claim`, `ReClaim`, `Challenge`, `Stake`, `Unstake`, `CommitVote`, `RevealVote`, `Finalize`, `ClaimJuror`, `ClaimJurorFor`, `WithdrawTreasury`, `SweepAsset` |
+| `r34/gt_attest_v4.bas` | M1 v4 (R34c, installed on mainnet 2026-11-21, R34 install step 1; select with `--attest-version 4`) | gt_attest with the GT-B42/B43/B44/B59/B60 fixes: an undecided dispute charges the claimant and each challenger the same `ceil(cb*slash/100)` at every generation (1:1); no challenger cap, challengers PULL their due after Finalize (`ClaimChallenger`; Finalize is O(1)); the juror commit starts with `HEX(SCID())`; every comment in `r34/gt_attest_v4.md` (14,966 of 20,000 install storage gas); the M1 rule stored as `m1rule`; audit round 1: `minfrom` (Claim refuses ranges below the cutover set by `SetMinFrom`), `ClaimChallengerFor` (anyone settles an unpulled challenger due after the timeout), a first-challenger reserve on a rejection, the SC's own MAT refused by every entrypoint; audit round 2: the reserve shared by the challengers of the first challenge block (a same-block front-run cannot take all of it), `SetMinFrom` bounded by the height and `Freeze` refusing `minfrom` 0, the dead key `c<i>inc` dropped; MAT is per SCID, never added across versions | `Initialize`, `SetParams`, `SetMinFrom`, `Freeze`, `Claim`, `ReClaim`, `Challenge`, `ClaimChallenger`, `ClaimChallengerFor`, `Stake`, `Unstake`, `CommitVote`, `RevealVote`, `Finalize`, `ClaimJuror`, `ClaimJurorFor`, `WithdrawTreasury`, `SweepAsset` |
+| `gt_service.bas` | M2 notary service with a fee rebate (R32, fixed R33, v3 R34) | pays a bounded rebate to fee payers of an epoch; a token boost; v3 notarization is commit-reveal bound to the signer (`Commit(h)` with the fee, then `Notarize(doc, salt)` within 200 blocks; the earliest commit wins), claims stay open max(10 epochs, 4800 blocks), an epoch with no fee payer refunds each known sponsor (`RefundSponsor`) | `Initialize`, `SetParams`, `SetMAT`, `Freeze`, `Commit`, `Notarize`, `Sponsor`, `RefundSponsor`, `StakeMAT`, `UnstakeMAT`, `ClaimRebate`, `WithdrawTreasury`, `Sweep`, `SweepAsset` |
+| `gt_prize.bas` | M3 no-loss prize rounds (R32, fixed R33, v3.1 R34) | entrants deposit a principal, commit a number, reveal it; one weighted draw wins the sponsor prize; every principal is returned; v3 caps the payout at MIN(prize, rbond, maxn × fee) and carries the rest to the next round, and v3.1 burns entry fees and forfeited reveal bonds (no treasury, no `WithdrawTreasury`) | `Initialize`, `SetParams`, `SetFees`, `SetMAT`, `Freeze`, `StakeMAT`, `UnstakeMAT`, `Fund`, `Enter`, `Reveal`, `Draw`, `Withdraw`, `SweepAsset` |
+| `gt_audit.bas` | M4 audit bounty (R32a, fixed R33; v3.3 R34) | pays independent nodes that re-derive a public chain fact the sponsor committed to. v3.2 (D-GT-41): each round's entry fee is `efee_r = max(efee, ceil(bounty / maxn))` (key `a<n>_efee`) and the Enter deposit is `bond + efee_r`, so a sponsor Sybil fill that completes the round no longer saves it anything. Stated residuals (header of the source): a partial fill still saves up to `bounty × (1 − √(h/maxn))²` with h honest revealers (accepted in v3.3, RA1-01 option b: the saving is k times one paid revealer's net, so it cannot be zero while honest entry pays; the quoted share is the stored guaranteed share `a<n>_gs = floor(bounty / maxn)`, never `floor(bounty / n)` at entry); one junk revealer sets `disp = 1` (read `nd` against `nr`); censorship needs many block producers | `Initialize`, `SetParams`, `SetFees`, `Freeze`, `Post`, `Enter`, `RevealSponsor`, `Reveal`, `Settle`, `Withdraw`, `Reclaim`, `SweepAsset` |
 
 `gt_audit_commit.md` documents the exact commit preimage of `gt_audit`.
+
+**gt_pool v3 notes (R34).** Fund(e) is accepted for the current epoch up to 8 ahead and is spread over e..e+7, so a
+sponsor's deposit pays 8 epochs of work. Rollover(e) spreads the leftover over the 8 epochs from e+6 (or from the next
+epoch when called later). A proof with ntx > 127 uses the 2-byte varint count. ProveBlockC/ProveParentC take the block
+as 22 Hash arguments ca..cv (32 bytes each, zero-padded) plus its length L <= 704, which cuts storage gas by about
+22-30 %. SweepAsset returns a non-DERO asset sent by mistake and can never send DERO. The pool keeps no owner
+withdrawal of DERO. Section 9 below describes the v2 flow; the v3 differences are the ones in this paragraph.
 
 ---
 
@@ -82,7 +96,7 @@ The DVM has an in-process simulator (`dvm/simulator.go`). The tests in `dvm/` in
 the block height, call entrypoints with deposits, and check every DERO the contract sends and holds:
 
 ```bash
-go test ./dvm/ -run 'R32GT|R32aAudit|R33' -count=1 -v
+go test ./dvm/ -run 'R32GT|R32aAudit|R33|R34' -count=1 -v
 ```
 
 - `dvm/r32_gametheory_test.go` has the harness (`gtNew`, `install`, `call`, `must`, `mustFail`, `at`, `read`, `held`).
@@ -244,11 +258,44 @@ it.
 
 ---
 
+## 10a. The M1 claim rule (gt_attest; GT-B60, settled R34c)
+
+The contract cannot read block headers, so what a claim's `k` must equal is a rule the claimant, every challenger and
+every juror apply off-chain. **The rule: `k` counts the claimant key's NORMAL miniblocks in `[from, upto]`, header
+slots 0..8 of a 10-miniblock block (`DERO.GetBlock` `miners`). The final slot 9 does not count.** Slot 9 is the
+integrator, filled from the miner tx (`cmd/derod/rpc/blockheader.go` `header_miners`), i.e. the assembling node's
+`--integrator-address`; the final miniblock's own `KeyHash` is the block-header hash (`blockchain/miner_block.go`
+`ConvertBlockToMiniblock`), so it names no miner. The full reasoning is in `r34/gt_attest_v4.md`; gt_attest v4 also
+stores the rule on chain (`m1rule`, with `ver` = 4).
+
+The tools apply it (`playbooks/gtlib.py` `m1_slots`; `gt_cycle.mined_counts`; `gt_playbook.count_miniblocks`;
+`harness/gametheory/gt_external.py` `chain_counts` + `b60_rule(k, counts, ver)`):
+
+1. For the claimant's key count **normal** (slots 0..8), **final** (slot 9) and unresolved (`unknown`) slots apart.
+2. `k <= normal`: **ok**, never challenged. Our own playbooks claim the normal count.
+3. `normal < k <= normal + unknown`: **unresolved**, never challenged (the unknown slots may be the key's).
+4. `normal + unknown < k <= normal + final + unknown` on a contract that did not state the rule when the claim was
+   made (v3 and older: no `ver` key): **final-band**, an over-claim under the rule that is reported and never
+   challenged (grandfathered). The outside claims c3 (k 20 = 18 + 2) and c4 (k 12 = 9 + 3) on the v3 gt_attest are in
+   this band.
+5. Anything above, and on v4 every `k > normal + unknown`: **over-claim**. The watcher (`playbooks/gt_watch.py`)
+   challenges it from one of our wallets inside the challenge window (200 blocks after the claim), and an honest
+   juror votes to reject it. On v4 the watcher also pulls the challenger's due after Finalize (`ClaimChallenger`).
+
+So a challenge is never false: on v3 it exceeds every miniblock the key could be named in, on v4 it exceeds the rule
+the contract publishes. MAT has no DERO value in our tools until the watcher's coverage (outside claims checked /
+outside claims) is measured near 1.
+
+---
+
 ## 11. The playbooks (Python, no LLM)
 
 `playbooks/` drives the whole flow against a private simulator chain or mainnet: `gt_playbook.py` (private chain:
 create wallets, mine, deploy, play), `gt_earn.py` (mine to the game wallets), `gt_cycle.py` / `gt_ladder.py` (a
 measured mainnet cycle), and `harness/gametheory/cycle_audit.py` (re-derive a cycle's payoffs from the chain).
+`gt_watch.py` checks every outside gt_attest claim against the headers (rule 10a) and challenges only a definite
+over-claim; `gt_sponsor.py` publishes a tip schedule on gt_beacon (the tip is the call's fee: it reaches whoever mines
+the block) and pre-funds pool epochs and a sponsor-only prize round before outsiders act (escrow).
 Mainnet runs need an explicit `--mainnet-confirm`. They refuse to use a banned wallet address.
 
 ---
@@ -267,5 +314,12 @@ Mainnet runs need an explicit `--mainnet-confirm`. They refuse to use a banned w
   rig a draw or lock principals), a silent juror or payer locking a remainder (`gt_attest`, `gt_service`), a rebate
   wrap at extreme parameters, a stray install deposit in `gt_pool`; all fixed (`Freeze` is one-time everywhere,
   `ClaimJurorFor`, `Sweep`).
-- **An independent re-audit of all six current contracts is still open**: treat them as unaudited for funds you
-  cannot afford to lose until it is recorded as done in the rft.
+- **R34 re-audit (2026-11-18/19)**: every v3 contract (`gt_pool` v3, `gt_beacon` v2, `gt_audit` v3.3, `gt_prize` v3,
+  `gt_attest` v3, `gt_service` v3) was re-audited by independent agents with a DVM proof of concept per finding, fixed
+  and re-audited until no critical, high or medium finding was open (child rft D-GT-37, D-GT-41). Stated low residuals
+  remain (rft §7 GT-B41..44, D-GT-42): read each contract's header before you put funds in. The R33 sources that ran on
+  mainnet are frozen in `r33/`. Audits by agents are not a professional audit: size stakes accordingly.
+- **R34 closure re-audits (2026-11-20, D-GT-59)**: `gt_attest` v4, `gt_audit` v3.4, `gt_prize` v3.2, `gt_service` v3.1,
+  `gt_beacon` v3 and the `gt_pool` v4 contract reached 0 findings before install; each has its design notes beside its
+  source in `r34/` (`*.md`). Install step 2 (pool v4, beacon v3) was gated on the re-audit of the pool tooling
+  (D-GT-59).

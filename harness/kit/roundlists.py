@@ -101,7 +101,9 @@ def problems(L):
     cur = L.get('current')
     if not cur or cur not in L['registry']:
         return [f'registry: current round {cur!r} is not a registry round']
-    nonplanned = [r for r in L['registry'] if r not in L['planned']]
+    # r34 (D-GT-43): the CURRENT round is listed everywhere even while still `planned` (r34 readiness is current so its
+    # build can run the full pipeline before the user's start); only planned rounds after it may be absent
+    nonplanned = [r for r in L['registry'] if r not in L['planned'] or r == cur]
     for rid in nonplanned:
         if rid not in L['areas']:
             out.append(f'areas: {rid} missing from {FILES["areas"]} rounds')

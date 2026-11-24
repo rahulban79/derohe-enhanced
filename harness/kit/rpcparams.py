@@ -32,6 +32,7 @@ FUNC_RX = re.compile(r'^func (\w+)\(ctx context\.Context(?:, \w+ (\[\]\w+|(?:rpc
 ALIAS_RX = re.compile(r'^type (\w+) (?:rpc\.)?(\w+)\s*(?://.*)?$', re.M)   # type GasEstimate_Params Transfer_Params
 STRUCT_RX = re.compile(r'^\s*(?:type\s+)?(\w+)\s+struct\s*\{', re.M)
 TAG_RX = re.compile(r'`json:"([^",]*)')
+EMBED_RX = re.compile(r'^\s*\*?(?:rpc\.)?([A-Z]\w*)\s*(?://.*)?$')   # r34: an embedded struct (GetSC_Paged_Params embeds rpc.GetSC_Params)
 
 
 POSITIONAL = 'positional'     # a handler taking a slice (Echo): a params LIST, never an object
@@ -53,8 +54,10 @@ def go_sources(root):
     return out
 
 
-def struct_tags(text):
-    """{struct name: [json tags]} of the struct literals in one Go file (a nested `struct {` field is skipped). Pure."""
+def struct_tags(text, embeds=None):
+    """{struct name: [json tags]} of the struct literals in one Go file (a nested `struct {` field is skipped). An
+    embedded field (a type name alone on its line, r34) is collected into `embeds` {struct name: [type]} when given;
+    go_params then adds the embedded type's tags (Go's json promotes them). Pure."""
     out = {}
     for m in STRUCT_RX.finditer(text):
         depth, i, tags = 1, m.end(), []
@@ -71,6 +74,9 @@ def struct_tags(text):
                     tm = TAG_RX.search(line)
                     if tm and tm.group(1) not in ('', '-'):
                         tags.append(tm.group(1))
+                    em = None if tm or embeds is None or line_start == m.end() else EMBED_RX.match(line)
+                    if em:
+                        embeds.setdefault(m.group(1), []).append(em.group(1))
                 line_start = i + 1
             i += 1
         if depth == 0:                       # the closing line ('Field T `json:"x"` }' on one line)
@@ -84,15 +90,25 @@ def struct_tags(text):
 def go_params(root):
     """{'DERO.<Name>': sorted json tags, or None when the handler takes no params}. Methods whose param struct is not
     found map to the string '?<Type>' (reported as a problem by check())."""
-    funcs, structs, alias = {}, {}, {}
+    funcs, structs, alias, embeds = {}, {}, {}, {}
     for p in go_sources(root):
         t = p.read_text(encoding='utf-8', errors='replace')
         for f, typ in FUNC_RX.findall(t):
             funcs.setdefault(f, typ.removeprefix('rpc.') if typ else None)
-        for k, v in struct_tags(t).items():
+        emb = {}
+        for k, v in struct_tags(t, emb).items():
             structs.setdefault(k, v)
+        for k, v in emb.items():
+            embeds.setdefault(k, v)
         for k, v in ALIAS_RX.findall(t):
             alias.setdefault(k, v)
+
+    def tags_of(typ, seen=()):
+        out = list(structs.get(typ, []))
+        for e in embeds.get(typ, []):
+            if e not in seen and e in structs:
+                out += [x for x in tags_of(e, seen + (typ,)) if x not in out]
+        return out
     out = {}
     for meth, f in go_methods(root).items():
         typ = funcs.get(f, '?')
@@ -104,7 +120,7 @@ def go_params(root):
         elif typ.startswith('[]'):
             out[meth] = POSITIONAL
         elif typ in structs:
-            out[meth] = sorted(structs[typ])
+            out[meth] = sorted(tags_of(typ))
         else:
             out[meth] = f'?{typ}'
     return out

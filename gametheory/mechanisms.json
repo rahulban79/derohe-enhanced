@@ -1,5 +1,5 @@
 {
- "_doc": "r32 mechanism registry (artifacts/dero-game-theory-rft.md §4, §9). GO = built as a DVM-BASIC contract, executed in the DVM (dvm/r32_gametheory_test.go), modelled in harness/gametheory/econsim.py and run by playbooks/gt_playbook.py. NO-GO = rejected with the reason; never re-proposed without new evidence. D-GT-3: a smart contract cannot change the protocol block reward, and no DVM builtin exposes the block's miner or integrator (harness/gametheory/gt_pipeline.py discovery stage).",
+ "_doc": "r32 mechanism registry (artifacts/dero-game-theory-rft.md §4, §9). GO = built as a DVM-BASIC contract, executed in the DVM (dvm/r32_gametheory_test.go), modelled in harness/gametheory/econsim.py and run by playbooks/gt_playbook.py. NO-GO = rejected with the reason; never re-proposed without new evidence. D-GT-3: a smart contract cannot change the protocol block reward, and no DVM builtin exposes the block's miner or integrator (harness/gametheory/gt_pipeline.py discovery stage). R34 (W34-10, D-GT-39): each NO-GO entry lists its researched alternatives (ALT-<N>-<x>); an alternative is GO-CANDIDATE (safe by an econsim check, not built), NEEDS-RESEARCH or NO-GO, with its reason and the econsim check that tests the property that makes it safe (harness/gametheory/econsim.py R34_CHECKS; gt_gate G35 and gt_pipeline implementation verify the links: econsim.mechanism_ledger_issues). Research and sources: gametheory/research/r34_nogo_alternatives.md. A GO-CANDIDATE is built only after its contract is written, DVM-tested and audited (GT-B21).",
  "mechanisms": [
   {
    "id": "M1",
@@ -18,21 +18,65 @@
     "RevealVote",
     "Finalize",
     "ClaimJuror",
-    "WithdrawTreasury"
+    "WithdrawTreasury",
+    "ReClaim",
+    "ClaimJurorFor",
+    "SweepAsset"
    ],
    "equilibrium": "Truthful claiming is the attractor iff bond > (1-c) * reward * v / c per miniblock, c = P(challenge) * P(jury correct) (econsim m1_critical_bond, replicator). Jurors: coherent voting earns a share of the loser's bond plus slashed stakes; incoherent or unrevealed jurors lose ceil(slash %) of their stake (Schelling point). R33: a juror's whole free stake is escrowed per dispute at CommitVote (GT-A02), so one stake backs one open dispute; the coherent jurors' pot is the losing side's unpaid bond plus floor(slash %) of the incoherent escrow, never more than the loser escrowed.",
-   "sustainability": "MAT is issued, not bought: its value is what fee payers and sponsors in M2/M3 pay for the boost. Bonds and slashes are zero-sum inside one dispute. Needs at least one honest verifier-challenger and juror participation. R33 GT-A07: up to 8 challengers per claim until claim height + window; an undecided dispute (yes == no, including no reveal) refunds every bond and mints nothing. Slashes no coherent juror can claim and floor remainders go to an owner-withdrawable treasury (GT-A13).",
+   "sustainability": "MAT is issued, not bought: its value is what fee payers and sponsors in M2/M3 pay for the boost. Bonds and slashes are zero-sum inside one dispute. Needs at least one honest verifier-challenger and juror participation. R33 GT-A07: up to 8 challengers per claim until claim height + window; an undecided dispute (yes == no, including no reveal) mints nothing and burns a forfeit from both sides (R34 D-GT-41, below). Slashes no coherent juror can claim and floor remainders go to an owner-withdrawable treasury (GT-A13).",
    "attacks": [
     "sybil: a miner may split into many addresses; claims are per address and per height range, so splitting gains nothing",
     "collusion / P+epsilon bribe of jurors (econsim m1_bribe_cost); mitigation: commit-reveal, slashing, stake caps; residual risk stated",
     "griefing: a challenger loses its bond to an upheld honest claim",
-    "front-running / copying: votes are committed as sha256(i:vote:salt:ADDRESS_STRING(SIGNER())) (R33 GT-A08), so a copied commit cannot be revealed; claims and challenges are public by design",
-    "gas DoS: every entrypoint O(1) except Finalize, which loops over at most maxch = 8 challengers",
-    "R33 GT-A09 (design, residual): an unchallenged claim mints after `window` blocks; MAT integrity needs a watcher online within every window. The contract default (20) is a test value: deployments set window >= 200 blocks (playbooks mainnet: 200, ~1 h); SetParams bounds window/commitw/revealw to <= 10^6.",
+    "front-running / copying: votes are committed as sha256(i:vote:salt:ADDRESS_STRING(SIGNER())) (R33 GT-A08), so a copied commit cannot be revealed; claims and challenges are public by design; v4 (R34c GT-B44) prefixes HEX(SCID()), so a salt reused on two deployments discloses nothing",
+    "gas DoS: every entrypoint O(1) except Finalize, which loops over at most maxch = 32 challengers (R34-AT-02); v4 (R34c GT-B43): no challenger cap and Finalize is O(1), challengers pull their due with ClaimChallenger",
+    "R33 GT-A09 (design, residual): an unchallenged claim mints after `window` blocks; MAT integrity needs a watcher online within every window. R34 v3 (AT-03/AT-06) enforces window >= 200 and commitw, revealw >= 50 in SetParams and Freeze (defaults 200/100/100); SetParams bounds window/commitw/revealw to <= 10^6.",
     "R33 GT-A17 (design, residual): the DVM cannot read block headers, so a claim is not bound to real mining; any address (incl. Sybils) may claim any past range. The only defence is the bonded challenge plus honest jurors (GT-A02/A07/A08 make that defence sound); bribed or Sybil juror majorities remain a stated risk.",
-    "R33 GT-A01/A12/A13/A15: Initialize runs once and never anonymously; no-deposit entrypoints refuse DERO; bond <= 10^12, reward <= 10^6, maxmb <= 100, minstake in (0, maxstake]; juror payout uses an exact product when it fits in 64 bits, else a 10^-6 scaled share."
+    "R33 GT-A01/A12/A13/A15: Initialize runs once and never anonymously; no-deposit entrypoints refuse DERO; bond <= 10^12, reward <= 10^6, maxmb <= 100, minstake in (0, maxstake]; juror payout uses an exact product when it fits in 64 bits, else a 10^-6 scaled share.",
+    "R34-AT-01 + D-GT-41 (tie rule, gt_attest v3 loop 3; RA1's 'an honest challenger pays nothing on a revealed tie / re-challenging is free of loss' is withdrawn): every undecided dispute burns a forfeit from BOTH sides (counted in 'burned', never sent). A juror-less veto (no reveal) costs the claimant and every challenger tf(cb) = ceil(cb * slash / 100) each; a revealed tie (yes == no > 0) pays the claimant b - tf with tf = ceil(b * slash / 100) and each challenger cb - tx with tx = ceil(cb * slash / 100) (c<i>tx = tf(cb); burned += tf + n * tx). ReClaim(i) re-opens an undecided claim: while c<i>g < maxrc = 7 the deposit is c<i>b + c<i>cb (escalated bond, generation g + 1); at g >= maxrc the deposit is exactly c<i>cb = k * bond and the range restarts (new claim b = cb, g = 0, a fresh window; c<i>rz = 1 marks the restarted claim; c<i>rc points to the new claim either way), so no honest range is lost for good (RR2-01/RR2-03). Per revealed tie the claimant pays tf((g + 1) * cb) and each challenger tf(cb) (econsim m1_tie_cost): 8 ties of one generation cycle cost the griefer 8 tf(cb) and the honest claimant 36 tf(cb), so a griefer who keeps paying holds an honest range un-minted at a 4.5:1 loss ratio against the claimant (re-audit RA1-01, stated residual). Proved by TestR34R3AttestTieVetoCostsGriefer, TestR34R3AttestTieEscapeClosed, TestR34R3AttestJurorlessChainRestarts, TestR34R3AttestRestartGuards, TestR34R3AttestTieEveryChallengerPays, TestR34R3AttestTieGas32 (Finalize at 32 challengers 3.84M compute) and TestR34R3ReauditAttest1TieGriefRatioUnbounded.",
+    "Stated residuals (gt_attest.bas header, re-audit loop 3): RR2-02, 32 claimant Sybils can fill every challenger slot, so a rejected false claim costs the claimant group b/2 and an honest challenger is locked out (TestR34R3ReauditAttest1SlotFillResidual); RR2-04, the juror commit preimage does not bind SCID(), so a salt and index reused on two deployments disclose the second vote once the first is revealed (TestR34R3ReauditAttest1CommitNotBoundToSCID).",
+    "R34 GT-B4 (residual, stated): a bribed stake majority decides a dispute; the briber's cheapest strict-majority set is the minimum-stake one (econsim m1_bribe_cost: 173,333.33 for stakes 300k/200k/100k, pool 200k, slash 10, matching the DVM's 173,333 in TestR34AttestJurorBriberyPE); under a P+epsilon bribe it costs the briber nothing. DVM storage is public, so weights cannot be hidden."
    ],
-   "observable": "the claim is checked OFF-chain against public block headers (DERO.GetBlock miners list); the DVM cannot read it"
+   "observable": "the claim is checked OFF-chain against public block headers (DERO.GetBlock miners list); the DVM cannot read it",
+   "superseded_by": "M5",
+   "superseded": "R33: M1's mining claim is superseded by M5's verified credit (GT-A07/A09/A17: the DVM cannot read headers, so an M1 claim is not bound to real mining); M1 stays only as the R32 record (child rft §8.1). Status stays GO for the R32 contract record and its tests.",
+   "claim_rule": "GT-B60 (settled R34c): k counts the claimant key's NORMAL miniblocks in [from, upto] (header slots 0..8 of a 10-miniblock block, DERO.GetBlock miners); the final slot 9 does not count: it is the integrator (Miner_TX.MinerAddress, the assembling node's --integrator-address, cmd/derod/rpc/blockheader.go header_miners), because the final miniblock's KeyHash is the block-header hash (blockchain/miner_block.go ConvertBlockToMiniblock). Tools: playbooks/gtlib.py m1_slots, gt_cycle.mined_counts, gt_playbook.count_miniblocks, gt_external.b60_rule(k, counts, ver): ok / unresolved / final-band (v3, no rule stated at claim time: reported, never challenged) / over-claim (challenged; on v4 every k > normal + unknown). gt_attest v4 stores the rule as m1rule.",
+   "v4": {
+    "contract": "r34/gt_attest_v4.bas",
+    "sidecar": "r34/gt_attest_v4.md",
+    "installed": false,
+    "select": "--attest-version 4 (playbooks/gtlib.py ATTEST_SRC)",
+    "entrypoints": [
+     "Initialize",
+     "SetParams",
+     "Freeze",
+     "Claim",
+     "Challenge",
+     "ClaimChallenger",
+     "Stake",
+     "Unstake",
+     "CommitVote",
+     "RevealVote",
+     "Finalize",
+     "ClaimJuror",
+     "WithdrawTreasury",
+     "ReClaim",
+     "ClaimJurorFor",
+     "SweepAsset",
+     "SetMinFrom",
+     "ClaimChallengerFor"
+    ],
+    "changes": [
+     "GT-B42 (RA1-01): every undecided outcome (revealed tie or no reveal) charges the claimant and each challenger tf(cb) = ceil(cb * slash / 100), whatever the ReClaim generation: 1:1 (dvm/r34_attest_v4_test.go TestR34CAttestV4TieOneToOne); the escalation of b is kept for a rejection (TestR34CAttestV4EscalationKeptOnReject)",
+     "GT-B43 (RA1-02 / RR2-02): no challenger cap; Finalize stores each challenger's due c<i>xr and the global owed, challengers pull it with ClaimChallenger(i); Finalize is O(1) (TestR34CAttestV4UncappedChallengers, TestR34CAttestV4FinalizeGasFlat). Stated limit: Sybil challengers dilute the challenger share of b/2; the claimant group still loses >= b - floor(b/2) and the honest challenger gets >= cb back",
+     "GT-B44 (RA1-03 / RR2-04): the juror commit is HEX(SHA256(HEX(SCID()) + \":\" + ITOA(i) + \":\" + ITOA(vote) + \":\" + salt + \":\" + ADDRESS_STRING(SIGNER()))) (TestR34CAttestV4CommitBoundToSCID; gtlib.commit_vote(..., scid=))",
+     "GT-B59: every comment in the sidecar; install storage gas 14,966 of 20,000 after audit r2 (14,865 after r1, 13,094 before) (v3 19,016) (TestR34InstallCapEveryContract, TestR34CAttestV3HeadroomPoC)",
+     "GT-B60: the claim rule stored as m1rule, ver = 4 (TestR34CAttestV4Outcomes, TestR34WatchDrillV4)",
+     "Audit round 1 (AUD-ATT4-R1-01..08, dvm/r34c_attest_v4_r1_test.go): minfrom + SetMinFrom (Claim refuses from < minfrom; set at install above every older range, gtlib.attest_minfrom / check_cutover, gt_cycle --attest-minfrom --attest-v3-run); ClaimChallengerFor (anyone settles an unpulled due after the ClaimJurorFor timeout); the first challenger keeps fb = floor(floor(b/2)/2) on a rejection (honest first challenger >= cb + b/4 whatever the Sybils); every public entrypoint refuses the SC's own MAT (minted = gross mint); ACCEPTED: forced ties 1:1, burned stays in the SC and the owner's treasury, the carried v3 residuals, and new ranges attested on both v3 and v4 (MAT is per SCID, never added across versions)",
+     "Audit round 2 (AUD-ATT4-R2-01..04, dvm/r34c_attest_v4_r2_test.go): the first-challenger reserve floor(floor(b/2)/2) is split equally over the challenges executed in the FIRST challenge block (c<i>h0, c<i>n0), so a fee-priority front-run in the watcher's block takes m/(m+1) of it, never all (TestR34CAttestV4R2SameBlockFrontRun; gt_watch alert shared-first-block); SetMinFrom refuses h > BLOCK_HEIGHT() and Freeze refuses minfrom 0 (TestR34CAttestV4R2MinFromBounded; gtlib.minfrom_ok); the sidecar states the round-2 due; the dead key c<i>inc is no longer stored"
+    ]
+   }
   },
   {
    "id": "M2",
@@ -49,14 +93,18 @@
     "StakeMAT",
     "UnstakeMAT",
     "ClaimRebate",
-    "WithdrawTreasury"
+    "WithdrawTreasury",
+    "Commit",
+    "RefundSponsor",
+    "Sweep",
+    "SweepAsset"
    ],
    "equilibrium": "No profitable wash trading iff rho * (100 + boost) <= 10000 (enforced in SetParams; econsim m2_wash_profitable grid). A sponsor subsidy S is a Tullock contest: equilibrium fee spend X* = S (n-1) / (n (1-rho)); the subsidy is dissipated, a fraction (n-1)/n going to the treasury as fees.",
-   "sustainability": "Rebates come only from the same epoch's fees and sponsor funds; pools close at the epoch end. A sponsor buys activity, not organic demand: subsidised activity must be reported as subsidised (NO-GO N3). R33 GT-A10: a pool whose epoch ended with no fee payer rolls into the next epoch with a Notarize or Sponsor call (R<e> records the target); Sponsor needs Freeze. The floor remainder of an epoch's rebates goes to the treasury with its last claim (GT-A13).",
+   "sustainability": "Rebates come only from the same epoch's fees and sponsor funds; pools close at the epoch end. A sponsor buys activity, not organic demand: subsidised activity must be reported as subsidised (NO-GO N3). R33 GT-A10: a pool whose epoch ended with no fee payer rolls into the next epoch with a Notarize or Sponsor call (R<e> records the target); Sponsor needs Freeze. The floor remainder of an epoch's rebates goes to the treasury with its last claim (GT-A13). R34 SV-05: claims stay open max(10 epochs, 4800 blocks) after the epoch ends, then the rest is swept (Sweep). R34 SV-06: a pool whose epoch ended with no fee payer is reclaimable by each known (non-anonymous) sponsor for its own part (RefundSponsor); only the rest rolls forward. SV-08 (client rule): never Sponsor anonymously (ring > 2) before Freeze.",
    "attacks": [
     "wash trading (bounded as above)",
     "MAT recycling across addresses: locked until the epoch end",
-    "first-writer-wins front-running of a document digest: the digest is public once sent (residual); R33 GT-A16 stores the submitter (by<doc>) next to the height (d<doc>), so the record shows who notarized",
+    "front-running a document digest (R34 SV-01 / GT-B6, closed): notarization is commit-reveal and bound to the signer: Commit(h) with the fee, h = HEX(SHA256(doc:ADDRESS_STRING(SIGNER()):salt)), then Notarize(doc, salt) in (commit height, commit height + rw], rw = 200; the earliest commit wins, so a copier who sees the doc in a Notarize commits later and loses; a record is final at its commit height + 200 (R33 GT-A16 by<doc>/d<doc> kept, d<doc> is the commit height)",
     "R33 GT-A01/A12/A13/A15: Initialize runs once and never anonymously; no-deposit entrypoints refuse DERO; fee <= 10^12, boost <= 1000, epoch <= 10^7; rebate = exact pool*w/W when it fits in 64 bits, else a 10^-5 scaled share"
    ]
   },
@@ -78,14 +126,14 @@
     "Draw",
     "Withdraw",
     "SetFees",
-    "WithdrawTreasury"
+    "SweepAsset"
    ],
-   "equilibrium": "Entry EV = prize * w / W - entry fee - tx fees >= 0 (principal and, if revealed, the reveal bond are returned); the MAT boost doubles a miner's weight. R33 GT-A05: a forfeited reveal bond goes to the treasury, never into the prize, so withholding k reveals costs k * rbond for at most the prize: unprofitable while prize <= rbond (a Sybil with k entries chooses among 2^k outcomes, so the bound is per withheld reveal, not rbond * (n-1)); deployments keep rbond >= the expected prize. R33 GT-A06: every entry pays a non-refundable fee (SetFees, default 1000) to the treasury and a principal >= minp (default 1000); a Sybil fill of maxn slots is unprofitable iff maxn * fee >= the prize. v2 (D-GT-10) draws from the revealed seed only: v1 mixed RANDOM (keyed by the block id), which let the Draw block's integrator withhold the block to re-roll at the cost of one integrator share (3,075 atomic on mainnet today); econsim m3_withholding.",
-   "sustainability": "Prizes are sponsor funds only (R33 GT-A05). Forfeited reveal bonds and entry fees go to an owner-withdrawable treasury; never another participant's principal.",
+   "equilibrium": "Entry EV = prize * w / W - entry fee - tx fees >= 0 (principal and, if revealed, the reveal bond are returned); the MAT boost doubles a miner's weight. R33 GT-A05: a forfeited reveal bond never goes into the prize (v3.1: it is burned), so withholding k reveals costs k * rbond for at most the prize: unprofitable while prize <= rbond (a Sybil with k entries chooses among 2^k outcomes, so the bound is per withheld reveal, not rbond * (n-1)); deployments keep rbond >= the expected prize. R33 GT-A06: every entry pays a non-refundable fee (SetFees, default 1000; v3.1: burned) and a principal >= minp (default 1000); a Sybil fill of maxn slots is unprofitable iff maxn * fee >= the prize. v2 (D-GT-10) draws from the revealed seed only: v1 mixed RANDOM (keyed by the block id), which let the Draw block's integrator withhold the block to re-roll at the cost of one integrator share (3,075 atomic on mainnet today); econsim m3_withholding. R34 v3 P1/P2 payout cap: Draw pays paid = MIN(prize, rbond, maxn * fee) and carries the rest into the next round, so a withheld reveal (cost rbond >= paid) and a Sybil fill (cost maxn * fee >= paid) cannot gain; withholding is profitable only iff paid > rbond (econsim m3_withholding, single-withhold bound).",
+   "sustainability": "Prizes are sponsor funds only (R33 GT-A05). Entry fees and forfeited reveal bonds are burned (v3.1, key burned; no treasury, no WithdrawTreasury; R34 re-audit RA-1/RA-2), so neither the owner nor anyone it pays back can recover them; never another participant's principal.",
    "attacks": [
     "last-revealer withholding: bounded by rbond per withheld reveal, the forfeit leaves the round (R33 GT-A05)",
     "v1 only: integrator block withholding to re-roll RANDOM (removed in v2)",
-    "reveal censorship (R33 GT-A14, design, residual): an integrator can leave a reveal tx out of its block, but the reveal window spans many blocks and integrators (12 distinct integrators in 60 live blocks, reward_analysis); the forfeited bond goes to the treasury, not to the censor's round; deployments size revealw from the measured confirmation latency (playbooks), bounded <= 10^6",
+    "reveal censorship (R33 GT-A14, design, residual): an integrator can leave a reveal tx out of its block, but the reveal window spans many blocks and integrators (12 distinct integrators in 60 live blocks, reward_analysis); the forfeited bond is burned (v3.1), not paid to the censor's round; deployments size revealw from the measured confirmation latency (playbooks), bounded <= 10^6",
     "gas DoS: maxn <= 64 entries per round, the v2 Draw loop measured at 1,774,800 compute gas for 32 entries of the 10,000,000 limit",
     "R33 GT-A01/A12/A13/A15: Initialize runs once and never anonymously; no-deposit entrypoints refuse DERO; rbond, fee, minp <= 10^12, boost <= 1000; a copied prize commit only gives the copier the same reveal option every entrant has (commit not address-bound, unchanged)"
    ]
@@ -98,6 +146,7 @@
    "entrypoints": [
     "Initialize",
     "SetParams",
+    "SetFees",
     "Freeze",
     "Post",
     "Enter",
@@ -105,68 +154,129 @@
     "Reveal",
     "Settle",
     "Withdraw",
-    "Reclaim"
+    "Reclaim",
+    "SweepAsset"
    ],
-   "equilibrium": "Honest auditing pays iff bounty / winners > the auditor's fees (econsim m4_auditor_ev); a lazy guess or a copied commit forfeits the bond (the commit is bound to ADDRESS_STRING(SIGNER())). R33 GT-A04: auditors whose answer equals the sponsor's revealed answer share the bounty only if no revealed answer differs; any differing answer sets disputed=1 (public detection signal), refunds every bond and returns the bounty to the sponsor (Reclaim). A majority never overrides the sponsor and never slashes a minority: Sybils can grief (dispute) but never profit. NOT prevented: collusion or bribery, a single entrant's grief-dispute.",
+   "equilibrium": "gt_audit v3.3 (R34). An honest auditor that matches the sponsor's revealed answer nets floor(bounty / nr) - efee_r, where efee_r = max(efee, ceil(bounty / maxn)) is the round's non-refundable entry fee (stored by Post as a<n>_efee; v3.2 D-GT-41) and nr the revealers; every paid share is at least the guaranteed share gs = floor(bounty / maxn) (a<n>_gs, v3.3), so the quoted share is gs - efee_r, never bounty / n at entry. A lazy guess or a copied commit forfeits the bond (the commit binds the round and ADDRESS_STRING(SIGNER())). Settle (v3 GA34-01): the sponsor reveals before any auditor; if it revealed, the m matching auditors split bounty * m / nr and dissenters get their bond back (disp = 1, nd stored); if it withheld, every revealer splits the whole bounty; only a round nobody revealed returns the bounty to the sponsor (sb, Reclaim). Every unpaid amount is burned. NOT prevented (stated residuals, gt_audit.bas header): R1 a partial Sybil fill by the sponsor saves k * (floor(b / (h + k)) - efee_r) <= b * (1 - sqrt(h / maxn))^2 (25,000 at h 4, 56,250 at h 1 for b 100,000, maxn 16; TestR34R3RA1PartialFillBounded); R2 a wrong answer matched by the sponsor's own entrants; R3 one junk revealer sets disp = 1 (read nd against nr); R4 censorship by block producers; R5 collusion and squatting.",
    "research": "scratchpad r32a research_web.md Q3-Q4 (Truebit verifier's dilemma, Chainlink alert bounty, supply turnstiles); security_inventory.md groups 1-2 (detection only: a contract cannot verify consensus or see value an unsound proof created)",
-   "sustainability": "Bounties are the sponsor's own funds per round plus bonds forfeited by non-revealers and remainders (a rollover, 'carry', funded by earlier rounds); never another participant's bond or a later deposit (econsim ledger_m4, stop-inflow PASS). A disputed or sponsor-withheld round refunds every bond and returns the bounty to the sponsor (R33 GT-A04). An honest auditor gains iff bounty / winners exceeds its own fees (econsim M4 checks).",
+   "sustainability": "Each round's bounty is exactly the sponsor's own Post deposit (no carry since v3.1 GA34R-01); entry fees, forfeited bonds, the dissent portion, an unmatched bounty and the rounding are added to 'burned', which no entrypoint spends. Payouts come only from the same round's bounty and the payee's own bond, never from another participant's deposit or a later round (econsim ledger_m4, stop-inflow PASS). A sponsor Sybil fill that completes the round saves nothing (each slot costs efee_r >= the share it takes; TestR34R3GtAuditSybilFillRR201). A sponsor that wants every honest entry to break even posts a bounty that is a multiple of maxn and at least efee * maxn (econsim m4_auditor_ev_v3).",
    "attacks": [
-    "Copying a commit: refused, the commit is bound to ADDRESS_STRING(SIGNER()) and Reveal recomputes it (DVM test CopyAttack).",
-    "Lazy guessing: a 64-hex digest cannot be guessed; a non-revealer forfeits its bond; a wrong revealed answer disputes the round (refund, no profit; R33 GT-A04).",
-    "Sponsor withholding: every bond is refunded (refund=1); the bounty returns to the sponsor only after the timeout (SponsorNoReveal).",
-    "Sybil majority against a revealed sponsor answer (R33 GT-A04): disputed=1, every bond refunded, bounty back to the sponsor; the Sybils gain nothing (TestR33AuditA04SybilMajority).",
-    "Gas / storage-gas lock (R33 GT-A03): answers are 1..256 bytes and tallied per HEX(SHA3256(answer)) at Reveal; Settle is O(n), measured 3.1M compute gas at maxn = 32 (TestR33AuditA03SettleLineLimit). A round never settled times out at start + commitw + revealw + tmo (2000): entrants pull their bonds back with Withdraw, the sponsor the bounty with Reclaim.",
-    "NOT prevented: collusion or bribery among auditors who all repeat a wrong sponsor answer; any single entrant can force a dispute (grief, at the cost of its locked bond and fees).",
-    "R33 GT-A01/A12/A13/A15: Initialize runs once and never anonymously; no-deposit entrypoints refuse DERO; bond <= 10^12, windows <= 10^6, maxn <= 32."
+    "Copying a commit: refused, the commit is bound to the round and ADDRESS_STRING(SIGNER()); Reveal recomputes it (TestR34R3PortAuditRevealForOther).",
+    "Lazy guessing: answers are exactly 64 lower-case hex characters; a non-revealer forfeits its bond (burned); a wrong revealed answer gets only its bond back and loses efee_r.",
+    "Sponsor withholding (GA34-01 a): every revealer splits the whole bounty; withholding never returns the bounty (TestR34R3PortAuditSponsorFreeOptionClosed).",
+    "Sponsor Sybil fill (RR2-01, v3.2): a full fill saves nothing; a partial fill is the accepted residual R1, bounded by b * (1 - sqrt(h / maxn))^2 and paid by the honest auditors' smaller shares, never below gs (v3.3, TestR34R3RA1PartialFillBounded, TestR34R3RA2GuaranteedShareRandom).",
+    "Dispute spoof (RR2-02 / R3): one junk revealer sets disp = 1 for efee_r, shrinks the matchers' pool by ceil(b / nr) and makes Settle burn floor(b / nr) + (b mod nr) (E2-01); disp alone is not evidence (TestR34R3GtAuditDisputeSpoofRR202).",
+    "Squatting (R5, re-audit RA2-01): an entrant that computes the answer can fill all maxn slots and lock honest auditors out of a round at a net cost of at most maxn atomic units of rounding plus fees (TestR34R3RA2SquatFreeWithAnswer); it gains nothing.",
+    "Gas: Settle is O(n), n <= 32; measured 3.5M compute gas at n = 32 with 16 distinct dissents (TestR34R3PortAuditInvariants). There is no timeout path (GA34-03): Settle is permissionless.",
+    "NOT prevented: collusion where every auditor repeats a wrong sponsor answer; censorship of the reveal windows by a party that produces every block (R4).",
+    "R33 GT-A01/A12/A13/A15 + v3: Initialize runs once and never anonymously; no-deposit entrypoints refuse DERO; bond <= 10^12, windows <= 10^6, maxn <= 32, efee in [1, 10^12]; SweepAsset sends only non-DERO assets to the owner."
    ]
   },
   {
    "id": "N1",
    "name": "Referral pyramid / pay-earlier-from-later deposits (M-NOGO-1)",
    "status": "NO-GO",
-   "reason": "Ponzi-shaped: every return is funded by a later participant's deposit (econsim stop_inflow_check flags it; planted positive of the PONZI check)."
+   "reason": "Ponzi-shaped: every return is funded by a later participant's deposit (econsim stop_inflow_check flags it; planted positive of the PONZI check).",
+   "alternatives": [
+    "ALT-N1-a",
+    "ALT-N1-b",
+    "ALT-N1-c"
+   ]
   },
   {
    "id": "N2",
    "name": "SC-native proof-of-work faucet (sha256 nonce bound to SIGNER)",
    "status": "NO-GO",
-   "reason": "It proves hashing, but hashing diverted from AstroBWT mining lowers network hashrate: the opposite of the goal."
+   "reason": "It proves hashing, but hashing diverted from AstroBWT mining lowers network hashrate: the opposite of the goal.",
+   "alternatives": [
+    "ALT-N2-a",
+    "ALT-N2-b",
+    "ALT-N2-c"
+   ]
   },
   {
    "id": "N3",
    "name": "Marketing subsidised SC activity as organic usage",
    "status": "NO-GO",
-   "reason": "Misleading to third parties: M2 sponsor-funded activity is dissipated subsidy (Tullock), not demand."
+   "reason": "Misleading to third parties: M2 sponsor-funded activity is dissipated subsidy (Tullock), not demand.",
+   "alternatives": [
+    "ALT-N3-a",
+    "ALT-N3-b",
+    "ALT-N3-c"
+   ]
   },
   {
    "id": "N4",
    "name": "A contract that raises or redirects the protocol block reward",
    "status": "NO-GO",
-   "reason": "Infeasible and consensus: the reward is CalcBlockReward(height) in blockchain code (harness/gametheory/reward_anchors.json); a DVM contract can only send DERO it holds (D-GT-3, D-21)."
+   "reason": "Infeasible and consensus: the reward is CalcBlockReward(height) in blockchain code (harness/gametheory/reward_anchors.json); a DVM contract can only send DERO it holds (D-GT-3, D-21).",
+   "alternatives": [
+    "ALT-N4-a",
+    "ALT-N4-b",
+    "ALT-N4-c",
+    "ALT-N4-d"
+   ]
   },
   {
    "id": "N5",
    "name": "Emission-funded yield / liquidity mining paid in a freshly minted token with promised returns",
    "status": "NO-GO",
-   "reason": "Value comes only from later buyers; documented collapse when programs end (gametheory/research/dossier.md, design implication 8)."
+   "reason": "Value comes only from later buyers; documented collapse when programs end (gametheory/research/dossier.md, design implication 8).",
+   "alternatives": [
+    "ALT-N5-a",
+    "ALT-N5-b",
+    "ALT-N5-c",
+    "ALT-N5-d"
+   ]
   },
   {
    "id": "N6",
    "name": "Quadratic funding without sybil resistance",
    "status": "NO-GO",
-   "reason": "DERO accounts are anonymous and cheap to register; QF's identity assumption fails (dossier implication 9)."
+   "reason": "DERO accounts are anonymous and cheap to register; QF's identity assumption fails (dossier implication 9).",
+   "alternatives": [
+    "ALT-N6-a",
+    "ALT-N6-b",
+    "ALT-N6-c",
+    "ALT-N6-d"
+   ]
   },
   {
    "id": "N7",
    "name": "Orphan-insurance contract (pay miners for orphaned miniblocks)",
    "status": "NO-GO",
-   "reason": "Research Q5 (gametheory/research/r32a_research_web.md): Ethereum's uncle rewards lowered the selfish-mining profit threshold from 0.25 to about 0.185; paying for orphans subsidises withholding, the attack it would seem to insure against."
+   "reason": "Research Q5 (gametheory/research/r32a_research_web.md): Ethereum's uncle rewards lowered the selfish-mining profit threshold from 0.25 to about 0.185; paying for orphans subsidises withholding, the attack it would seem to insure against.",
+   "alternatives": [
+    "ALT-N7-a",
+    "ALT-N7-b",
+    "ALT-N7-c",
+    "ALT-N7-d"
+   ]
   },
   {
    "id": "N8",
    "name": "Superlinear loyalty / streak bonuses, or a stipend per identity",
    "status": "NO-GO",
-   "reason": "Research Q1 (pool-payout game theory): consensus already pays linearly per accepted miniblock; a superlinear or streak bonus rewards consolidation, and a per-identity stipend rewards Sybil identities. The R32a claim is linear per accepted miniblock (D-GT-13)."
+   "reason": "Research Q1 (pool-payout game theory): consensus already pays linearly per accepted miniblock; a superlinear or streak bonus rewards consolidation, and a per-identity stipend rewards Sybil identities. The R32a claim is linear per accepted miniblock (D-GT-13).",
+   "alternatives": [
+    "ALT-N8-a",
+    "ALT-N8-b",
+    "ALT-N8-c",
+    "ALT-N8-d"
+   ]
+  },
+  {
+   "id": "N9",
+   "name": "Batched gt_pool block proofs as a fee saving",
+   "status": "NO-GO",
+   "reason": "GT-B33 (measured 2026-11-17): a proof's storage gas is about its SCDATA length (~2 gas per block byte as hex, dvm/sc.go:261-263), so batching moves the same bytes. R34 nogo-3 adds the stronger measured reasons: each call also pays a fixed 200 atomic (fee = gasstorage + 200), so a pair saves at most ~5.7 %, and one proof needs 5.35-5.42M compute in the DVM test (mainnet estimates 4.66-5.07M) against the 10M limit, so two proofs per call do not fit (econsim n9b_batch_compute). The lever is fewer bytes per proof (ALT-N9-a) and fewer proofs (GT-B34).",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N9",
+   "alternatives": [
+    "ALT-N9-a",
+    "ALT-N9-b",
+    "ALT-N9-c",
+    "ALT-N9-d"
+   ]
   },
   {
    "id": "M5",
@@ -184,7 +294,11 @@
     "ProveBlock",
     "ProveParent",
     "Claim",
-    "Rollover"
+    "Rollover",
+    "Late",
+    "ProveBlockC",
+    "ProveParentC",
+    "SweepAsset"
    ],
    "equilibrium": "mining for a member is verified in-contract (anchored BLID + SHA3256 of the block bytes + the miniblock Flags tag), so credit needs real accepted work; W_i = w_i(1 + min(s_i/S, 1)) is linear in work and never gains from splitting work or stake (dvm/r33_pool_test.go TestR33PoolSplitNeutral); a share cap bounds any one member",
    "observable": "GetSC: burned, P<e>, TW<e>, W<e>_<tag>, w<e>_<tag>, c<e>_<tag>, t<h>, k/kn/km census per epoch",
@@ -212,7 +326,11 @@
     "Initialize",
     "Publish",
     "Subscribe",
-    "Unsubscribe"
+    "Unsubscribe",
+    "Transfer",
+    "Accept",
+    "SetHdr",
+    "SweepAsset"
    ],
    "equilibrium": "pull-only discovery (D-GT-22): the owner publishes measured figures with height ranges; users opt in",
    "observable": "GetSC: nameHdr, descrHdr, v_<k>, r_<k>, h_<k>, nsub",
@@ -221,6 +339,419 @@
     "misleading figures: each must carry a height range and be reproducible (OR-4); future ranges refused",
     "spam subscriptions: cost the subscriber a fee, harm nobody"
    ]
+  },
+  {
+   "id": "ALT-N1-a",
+   "name": "Single-level, work-matched referral credit from a sponsor-only pot (gt_pool v3)",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N1",
+   "reason": "Depth 1 only (outside the Babaioff et al. depth-3 impossibility); credit is rho x the referee's verified miniblocks; the pot is sponsor Fund only, never a referee's Register fee. Self-referral only turns sponsor money into a linear work bonus. Limits: a referrer cannot prove it recruited anyone (a participation bonus, not causal recruitment); needs a re-measured proof gas and pfee (pfee margin 73 over 1,927 storage gas).",
+   "econsim_check": "n1a_referral",
+   "consensus_class": "NON-CONSENSUS (new gt_pool SCID)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N1",
+   "crit10_rank": 8
+  },
+  {
+   "id": "ALT-N1-b",
+   "name": "Retroactive outcome bounty for outreach, settled by a gt_audit round",
+   "status": "NEEDS-RESEARCH",
+   "alternative_to": "N1",
+   "reason": "Pays only for a measured past rise of outside verified miniblocks, from a sponsor; attribution is fakeable by an operator holding both keys and the measured rise exists only off-chain (gt_audit jury). Collusion bound not modelled yet.",
+   "econsim_check": "n1b_retro_bounty",
+   "consensus_class": "NON-CONSENSUS",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N1"
+  },
+  {
+   "id": "ALT-N1-c",
+   "name": "Decentralisation-indexed sponsor release (census km/kn as a payout input)",
+   "status": "NO-GO",
+   "alternative_to": "N1",
+   "reason": "The census is per KeyHash, not per operator: splitting one miner over k keys raises the index and the payout (econsim n1c_census_index_sybil, planted). The census stays a public signal only (D-GT-23).",
+   "econsim_check": "n1c_census_index_sybil",
+   "consensus_class": "n/a",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N1"
+  },
+  {
+   "id": "ALT-N2-a",
+   "name": "Fee-on-claim: join gt_pool with no upfront deposit; the fee is deducted from the first claim",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N2",
+   "reason": "A newcomer's first DERO comes from its own AstroBWT work; no SHA work is diverted. The deduction needs check-before-subtract (DVM uint64 wraps) and goes to the CURRENT epoch via inflow(). The cap-split gain is unchanged for every identity that is paid at least the fee.",
+   "econsim_check": "n2a_fee_on_claim",
+   "consensus_class": "NON-CONSENSUS (new gt_pool SCID)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N2",
+   "crit10_rank": 9
+  },
+  {
+   "id": "ALT-N2-b",
+   "name": "Observed KeyHash-to-tag binding and the 30 % cap per KeyHash group",
+   "status": "NEEDS-RESEARCH",
+   "alternative_to": "N2",
+   "reason": "One key mining several tags gains nothing around the cap, but k wallet keys restore the gain at k registration PoWs; it may penalise a shared rig and needs more per-proof storage (pfee would have to rise).",
+   "econsim_check": "n2b_cap_by_keyhash",
+   "consensus_class": "contract NON-CONSENSUS; a BLAKE2S builtin would be CONSENSUS (proposal only, D-21)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N2"
+  },
+  {
+   "id": "ALT-N2-c",
+   "name": "Simulator/testnet learn-to-mine onboarding kit (tooling only)",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N2",
+   "reason": "Uses the existing off-mainnet registration grant (transaction_execute.go: !globals.IsMainnet() || chain.simulator); routes no real DERO and diverts no mainnet hashing; the kit refuses mainnet endpoints and is never reported as a result (D-GT-5).",
+   "econsim_check": "n2c_testnet_only",
+   "consensus_class": "NON-CONSENSUS (playbook and docs)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N2",
+   "crit10_rank": 10
+  },
+  {
+   "id": "ALT-N3-a",
+   "name": "On-chain inflow provenance in gt_pool v3 (entry fees, sponsor Fund, fee-on-claim deductions, prover fees in separate keys)",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N3",
+   "reason": "The subsidy is recorded by the contract where it enters, so it cannot be relabelled later; anyone computes the organic share from DERO.GetSC. Operator Sybils outside the committed opset can still pose as organic.",
+   "econsim_check": "n3a_inflow_provenance",
+   "consensus_class": "NON-CONSENSUS (new gt_pool SCID)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N3",
+   "crit10_rank": 11
+  },
+  {
+   "id": "ALT-N3-b",
+   "name": "Net-of-subsidy publishing gate for the beacon, the page and the announcement",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N3",
+   "reason": "Every published activity figure carries gross, sponsor-funded, operator share and organic = gross - sponsor - operator, with a past height range; the gate fails closed (Token Terminal earnings = revenue - incentives; FTC 16 CFR 255.5 material-connection disclosure as analogues).",
+   "econsim_check": "n3b_net_of_subsidy",
+   "consensus_class": "NON-CONSENSUS (off-chain)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N3",
+   "crit10_rank": 12
+  },
+  {
+   "id": "ALT-N3-c",
+   "name": "Self-applied wash-trading forensics on game activity",
+   "status": "NEEDS-RESEARCH",
+   "alternative_to": "N3",
+   "reason": "gt_pool fees are fixed (1000 / 2000), so amount-based tests carry no information; 453 mainnet game calls in total. Power is likely too low at current volume; prefer ALT-N3-a/b.",
+   "econsim_check": "n3c_wash_forensics_power",
+   "consensus_class": "NON-CONSENSUS (off-chain)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N3"
+  },
+  {
+   "id": "ALT-N4-a",
+   "name": "Protocol-native miner tip: a fee above the floor on an ordinary transaction",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N4",
+   "reason": "Consensus adds every fee to full_reward and splits it per miniblock (transaction_execute.go:127-134): linear, split-neutral, 100 % delivered, no contract. It reaches ALL miners: members get only their share (1.23 % at W13; ~81 sponsor atomic per member atomic). UNVERIFIED: wallet send of a large fee, inclusion, undercutting threshold for the /10 split (keep tip/reward <= 0.1).",
+   "econsim_check": "n4a_tip_split_neutral",
+   "consensus_class": "NON-CONSENSUS (existing fee rule)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N4",
+   "crit10_rank": 6
+  },
+  {
+   "id": "ALT-N4-b",
+   "name": "Tip schedule (budget spread over many blocks) plus a beacon attestation of the tip txids",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N4",
+   "reason": "Spreading B over n blocks keeps the expected income and divides a miner's variance by n, and keeps each block's fee share small (the Carlsten et al. fee-only regime); the beacon records measured txids, promises nothing.",
+   "econsim_check": "n4b_tip_spread_variance",
+   "consensus_class": "NON-CONSENSUS (playbook + gt_beacon)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N4",
+   "crit10_rank": 7
+  },
+  {
+   "id": "ALT-N4-c",
+   "name": "gt_pool Fund(e) for future epochs as a targeted top-up",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N4",
+   "reason": "Moves only DERO the contract holds (D-GT-3); reaches members at 80 % after the burn vs 1.23 % for a tip (x65 targeting). A pool run every epoch in follow mode needs about 4.3 DERO/day of sponsorship before members net positive (econsim r34 pool_breakeven).",
+   "econsim_check": "n4c_fund_targeting",
+   "consensus_class": "NON-CONSENSUS (existing contract)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N4",
+   "crit10_rank": 1
+  },
+  {
+   "id": "ALT-N4-d",
+   "name": "Tail emission or another reward-curve change",
+   "status": "NO-GO",
+   "alternative_to": "N4",
+   "reason": "Changes CalcBlockReward and the 21 M supply claim: consensus, never implemented here.",
+   "econsim_check": "n4d_reward_curve_consensus",
+   "consensus_class": "CONSENSUS (D-21; proposal to the Foundation at most)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N4"
+  },
+  {
+   "id": "ALT-N5-a",
+   "name": "Real yield: same-epoch fee share, published as realized figures only",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N5",
+   "reason": "Paid only from fees of the same epoch (fees_same_epoch passes the stop-inflow test); wash stays unprofitable inside rho(100+boost) <= 10000; any APR or projection is refused by the publishing gate.",
+   "econsim_check": "n5a_realized_yield",
+   "consensus_class": "NON-CONSENSUS (existing gt_service rule + publishing gate)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N5",
+   "crit10_rank": 13
+  },
+  {
+   "id": "ALT-N5-b",
+   "name": "Pre-committed finite sponsor schedule (Fund(e..e+N) locked up front)",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N5",
+   "reason": "The money exists before anyone joins (amount replay: 0 later-funded, 0 insolvent); the end epoch is public. Miners leave at the end (dossier F8): a disclosure item.",
+   "econsim_check": "n5b_schedule_prefunded",
+   "consensus_class": "NON-CONSENSUS (existing contract)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N5",
+   "crit10_rank": 2
+  },
+  {
+   "id": "ALT-N5-c",
+   "name": "Close the econsim gap where token_issuance passed the Ponzi check",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N5",
+   "reason": "stop_inflow_check now flags an issuance-funded payout without a named outside buyer (the planted N5 emission yield); M1 is tagged with its buyer (M2/M3 boost demand).",
+   "econsim_check": "n5c_issuance_yield",
+   "consensus_class": "NON-CONSENSUS (harness)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N5",
+   "crit10_rank": 14
+  },
+  {
+   "id": "ALT-N5-d",
+   "name": "Lock-up commitment without yield (stake as a weight, as built in M5)",
+   "status": "NO-GO",
+   "alternative_to": "N5",
+   "reason": "Stake YIELD stays NO-GO; the existing M5 boost already turns locked stake into a capped weight (stake without work earns 0, at most 3 - 2 sqrt 2 of a pot moves). Listed so R34 does not re-propose stake yield.",
+   "econsim_check": "n5d_stake_weight_only",
+   "consensus_class": "n/a",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N5"
+  },
+  {
+   "id": "ALT-N6-a",
+   "name": "Linear, capped matching pool for miner public goods",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N6",
+   "reason": "A linear match gains nothing from splitting (exact over random splits); self-matching leaks at most min(r c, project cap), so r <= 1/2 and a per-project cap. Plutocratic weighting is inherent.",
+   "econsim_check": "n6a_linear_match",
+   "consensus_class": "NON-CONSENSUS (new contract, full audit)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N6",
+   "crit10_rank": 15
+  },
+  {
+   "id": "ALT-N6-b",
+   "name": "Dominant assurance contract (Tabarrok) for miner public goods",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N6",
+   "reason": "With a sponsor bonus b > 0 no failing equilibrium exists; refund and bonus are linear (split-neutral); a failed round is solvent when the sponsor locks b x threshold. Pledges must be non-anonymous to be refundable.",
+   "econsim_check": "n6b_dac_dominance",
+   "consensus_class": "NON-CONSENSUS (new contract, full audit)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N6",
+   "crit10_rank": 16
+  },
+  {
+   "id": "ALT-N6-c",
+   "name": "Work-weighted linear retro-funding by verified gt_pool members",
+   "status": "NEEDS-RESEARCH",
+   "alternative_to": "N6",
+   "reason": "Work weight is split-neutral like M5, but voter bribery and collusion (the GT-B4 juror problem) and large-miner plutocracy are not modelled.",
+   "econsim_check": "n6c_work_weight_split",
+   "consensus_class": "NON-CONSENSUS",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N6"
+  },
+  {
+   "id": "ALT-N6-d",
+   "name": "Pairwise-bounded QF or COCM on DERO",
+   "status": "NO-GO",
+   "alternative_to": "N6",
+   "reason": "QF pays a k-way split (k-1) c (81,000 net at k = 10, fee 1,000); the pairwise bound k(k-1)M grows with the number of Sybils; COCM needs known group membership, which anonymous accounts cannot provide.",
+   "econsim_check": "n6d_qf_sybil",
+   "consensus_class": "n/a",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N6"
+  },
+  {
+   "id": "ALT-N7-a",
+   "name": "Variance insurance without orphan pay: a multi-epoch (PPLNS-style) window in gt_pool v3",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N7",
+   "reason": "Still pays only proven main-chain miniblocks (orphan pay 0, the selfish-mining threshold stays 1/3 at gamma 0); an N = 8 window cuts the per-credit pay CV about 4x, linear in work. Payouts are delayed N epochs; the cap becomes per window.",
+   "econsim_check": "n7a_window_variance",
+   "consensus_class": "NON-CONSENSUS (new gt_pool SCID; one change with ALT-N8-a)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N7",
+   "crit10_rank": 4
+  },
+  {
+   "id": "ALT-N7-b",
+   "name": "Buy lower latency, do not insure it: p2p levers documented and the alt-block rate on the beacon",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N7",
+   "reason": "No DERO moves on an orphan, so the SM1 threshold is unchanged (model = Eyal-Sirer closed form); the figure is measured-only (D-GT-22).",
+   "econsim_check": "n7b_no_orphan_pay",
+   "consensus_class": "NON-CONSENSUS (off-chain + gt_beacon)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N7",
+   "crit10_rank": 17
+  },
+  {
+   "id": "ALT-N7-c",
+   "name": "Bounded, oracle-attested orphan rebate",
+   "status": "NO-GO",
+   "alternative_to": "N7",
+   "reason": "A side block can never be proven in-contract (needs a trusted attester: GT-A07/A09), and any rebate x lowers the selfish-mining threshold (gamma 0: 0.333 -> 0.308 at x = 0.2, 0.25 at 0.5; Ritz-Zugenmaier).",
+   "econsim_check": "n7c_orphan_rebate",
+   "consensus_class": "n/a",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N7"
+  },
+  {
+   "id": "ALT-N7-d",
+   "name": "Fork-choice change (Publish-or-Perish-style weighting)",
+   "status": "NEEDS-RESEARCH",
+   "alternative_to": "N7",
+   "reason": "Changes which block becomes main; DERO's single-tip header has no field for competitor links (hard fork). Proposal or disclosure only.",
+   "econsim_check": "n7d_forkchoice_consensus",
+   "consensus_class": "CONSENSUS (D-21; proposal only)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N7"
+  },
+  {
+   "id": "ALT-N8-a",
+   "name": "PPLNS window with Fund smoothing (loyalty by hop-resistance, still linear)",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N8",
+   "reason": "Today's fixed announced per-epoch pot is not hopping-proof (Rosenfeld): a pot-hopper earns x1.569 per credit in the model; N = M = 8 cuts it to x1.027, linear and split-neutral; smoothing only feeds epochs at or after the deposit (never pay epoch e from a deposit made after its claims open).",
+   "econsim_check": "n8a_hop_resistance",
+   "consensus_class": "NON-CONSENSUS (new gt_pool SCID)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N8",
+   "crit10_rank": 5
+  },
+  {
+   "id": "ALT-N8-b",
+   "name": "Stake maturity as the loyalty signal (capped, linear)",
+   "status": "NEEDS-RESEARCH",
+   "alternative_to": "N8",
+   "reason": "Keeps the weight <= 2x work and stake without work earns 0, but it rewards capital lock rather than mining steadiness: a design choice for the user.",
+   "econsim_check": "n8b_stake_maturity_bound",
+   "consensus_class": "NON-CONSENSUS",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N8"
+  },
+  {
+   "id": "ALT-N8-c",
+   "name": "Fee-bounded welcome rebate (a stipend made \"Sybil-neutral\")",
+   "status": "NO-GO",
+   "alternative_to": "N8",
+   "reason": "The entry fee is the only Sybil cost on the 30 % cap; a rebate removes it and still pays per identity (cap-split gain 299,000 -> 300,000 on a 10 DERO pot).",
+   "econsim_check": "n8c_welcome_rebate",
+   "consensus_class": "n/a",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N8"
+  },
+  {
+   "id": "ALT-N8-d",
+   "name": "Non-monetary continuity reputation on the beacon (epochs with >= 1 verified credit per tag)",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N8",
+   "reason": "No payout reads it, and splitting never raises any identity's count; must not be presented as a promise of returns (D-GT-22).",
+   "econsim_check": "n8d_reputation_split",
+   "consensus_class": "NON-CONSENSUS (off-chain + gt_beacon)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N8",
+   "crit10_rank": 18
+  },
+  {
+   "id": "ALT-N9-a",
+   "name": "Raw 32-byte chunk arguments instead of hex (halve the bytes, not the count)",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N9",
+   "reason": "Measured (TestR34Nogo3ChunkProof, two real mainnet blocks, credits identical): storage gas 1,540 -> 1,181 and 1,729 -> 1,178; fee 20.6-28.6 % lower; compute +32,600 (< 10M). The SHA3256 binding still covers the bytes. UNVERIFIED: the live wallet send of Hash-typed sc args.",
+   "econsim_check": "n9a_chunk_fee",
+   "consensus_class": "NON-CONSENSUS (new gt_pool entrypoint, no Go change)",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N9",
+   "crit10_rank": 3
+  },
+  {
+   "id": "ALT-N9-b",
+   "name": "Two blocks per call to amortise the fixed 200 atomic per tx",
+   "status": "NO-GO",
+   "alternative_to": "N9",
+   "reason": "Two proofs need 10.7M compute (> the 10M limit) for at most a 5.7 % saving: N9 confirmed, on compute.",
+   "econsim_check": "n9b_batch_compute",
+   "consensus_class": "n/a",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N9"
+  },
+  {
+   "id": "ALT-N9-c",
+   "name": "Optimistic credit claims with fraud proofs",
+   "status": "NEEDS-RESEARCH",
+   "alternative_to": "N9",
+   "reason": "The refutation needs an anchor and a chain-back walk (many proofs), so the bond must exceed the walk cost; unchallenged-by-default minting is the GT-A07/A09 class.",
+   "econsim_check": "n9c_optimistic_claims",
+   "consensus_class": "NON-CONSENSUS",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N9"
+  },
+  {
+   "id": "ALT-N9-d",
+   "name": "Pay prover link costs only when the walk reaches credited work",
+   "status": "NEEDS-RESEARCH",
+   "alternative_to": "N9",
+   "reason": "Linear in useful proofs, but long walks to one tiny credit drain the pot unless depth-bounded (GT-B34); prover break-even at 0.20 credits per proof is not modelled.",
+   "econsim_check": "n9d_link_pay",
+   "consensus_class": "NON-CONSENSUS",
+   "research": "gametheory/research/r34_nogo_alternatives.md §N9"
+  },
+  {
+   "id": "N10",
+   "name": "Lock-up yield: a return promised on locked DERO (an APR-style rate), paid from new issuance, a receipt token or later lockers' principal",
+   "status": "NO-GO",
+   "reason": "The user's lock-up objective (2026-11-20) is met only by taking DERO out of the circulating float; a promised rate on capital needs money from somewhere, and in a contract that money can only be later lockers (pay-earlier-from-later, NO-GO N1/N5 Ponzi gap) or an unbought token (N5). Locks reduce CIRCULATING supply for their duration, never the emission schedule (consensus, D-21); only burns remove DERO for good. The researched alternative pays a lock only as a capped boost on proven work, from the sponsor Fund and the epoch's fees (ALT-N10-a).",
+   "research": "harness/gametheory/econsim.py R34 WS4 lock gates (D-GT-48); artifacts/dero-game-theory-rft.md §4 (the lock-up objective)",
+   "alternatives": [
+    "ALT-N10-a",
+    "ALT-N10-b",
+    "ALT-N10-c",
+    "ALT-N10-d",
+    "ALT-N10-e"
+   ]
+  },
+  {
+   "id": "ALT-N10-a",
+   "name": "Time-tiered lock boost on proven work (gt_pool v4 envelope): tiers by REMAINING commitment to an unlock height ul, each <= 2x work, decaying to 0 at ul, paid only from the sponsor Fund and the same epoch's fees",
+   "status": "GO-CANDIDATE",
+   "alternative_to": "N10",
+   "reason": "econsim: split-neutral over random (work, stake, commitment) splits for every candidate tier table; capital without work earns 0; one member claims <= 30 % (its capped boost moves at most 12.35 % of a pot to it) and the 40 % census alarm reads KeyHashes only; lock_leverage gives lock-DERO-days per atomic of sponsor transfer over S and the tier tables (WS5 picks v4's S and tiers from it). It adds 0 new money: the boost redistributes the pot by proven work, and with every member ours it moves coins between our own wallets. Built only after the v4 contract is written, DVM-tested, under the 20,000 install storage-gas cap and re-audited to 0 medium+ (D-GT-37).",
+   "econsim_check": "lock_tier_split_neutral",
+   "consensus_class": "NON-CONSENSUS (gt_pool v4, new SCID)",
+   "research": "harness/gametheory/econsim.py R34 WS4 lock gates (D-GT-48); artifacts/dero-game-theory-rft.md §4 (the lock-up objective)",
+   "crit10_rank": 9
+  },
+  {
+   "id": "ALT-N10-b",
+   "name": "Lock tiers above 2x work (k = 3 or 4) for long commitments",
+   "status": "NO-GO",
+   "alternative_to": "N10",
+   "reason": "A weight-k boost moves up to (sqrt k - 1)/(sqrt k + 1) of a pot from unboosted to boosted work: 0.268 at k = 3 and 0.333 at k = 4, past the 3 - 2 sqrt 2 = 0.1716 bound gt_pool is audited against; long locks are rewarded by staying in the top tier longer, not by a larger multiplier (econsim lock_tier_transfer_bound, planted).",
+   "econsim_check": "lock_tier_transfer_bound",
+   "consensus_class": "n/a",
+   "research": "harness/gametheory/econsim.py R34 WS4 lock gates (D-GT-48); artifacts/dero-game-theory-rft.md §4 (the lock-up objective)"
+  },
+  {
+   "id": "ALT-N10-c",
+   "name": "Lock yield funded from the pooled principal of later lockers",
+   "status": "NO-GO",
+   "alternative_to": "N10",
+   "reason": "The amount replay finds every such yield pay-earlier-from-later (190,000 later-funded and 260,000 insolvent in the planted 4-locker model); the envelope keeps each principal 'own' and pays the boost only from the sponsor and the epoch's fees (econsim lock_funding_replay).",
+   "econsim_check": "lock_funding_replay",
+   "consensus_class": "n/a",
+   "research": "harness/gametheory/econsim.py R34 WS4 lock gates (D-GT-48); artifacts/dero-game-theory-rft.md §4 (the lock-up objective)"
+  },
+  {
+   "id": "ALT-N10-d",
+   "name": "Lock reward in MAT or in a receipt token minted per lock-block",
+   "status": "NO-GO",
+   "alternative_to": "N10",
+   "reason": "Issuance is value only when a named outside buyer pays for it (ALT-N5-c); no buyer of a lock token is measured, so the reward is the N5 shape and routes 0 real DERO to miners (econsim lock_no_issuance_yield).",
+   "econsim_check": "lock_no_issuance_yield",
+   "consensus_class": "n/a",
+   "research": "harness/gametheory/econsim.py R34 WS4 lock gates (D-GT-48); artifacts/dero-game-theory-rft.md §4 (the lock-up objective)"
+  },
+  {
+   "id": "ALT-N10-e",
+   "name": "A boost from the commitment made at lock time (paid after ul, or above the commitment that remains)",
+   "status": "NO-GO",
+   "alternative_to": "N10",
+   "reason": "A free option: the locker keeps the boost while it may leave at any block, so the circulating float is not reduced for the boosted time. gt_pool v3 as built has this residual after since + lockh (2,000 blocks); v4 must take the tier from ul - h and pay 0 at and after ul (econsim lock_decay_free_option).",
+   "econsim_check": "lock_decay_free_option",
+   "consensus_class": "n/a",
+   "research": "harness/gametheory/econsim.py R34 WS4 lock gates (D-GT-48); artifacts/dero-game-theory-rft.md §4 (the lock-up objective)"
   }
  ]
 }

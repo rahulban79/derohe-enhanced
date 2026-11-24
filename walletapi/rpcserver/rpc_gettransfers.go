@@ -18,8 +18,6 @@ package rpcserver
 
 import (
 	"context"
-	"fmt"
-	"runtime/debug"
 
 	"github.com/deroproject/derohe/rpc"
 )
@@ -27,7 +25,7 @@ import (
 func GetTransfers(ctx context.Context, p rpc.Get_Transfers_Params) (result rpc.Get_Transfers_Result, err error) {
 	defer func() { // safety so if anything wrong happens, we return error
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic occured. stack trace %s", debug.Stack())
+			err = handler_panic("GetTransfers", r) // r34 INF-G7: no goroutine stack in the answer
 		}
 	}()
 
@@ -63,7 +61,7 @@ const GetTransfersPagedMax = 10000
 func GetTransfersPaged(ctx context.Context, p GetTransfersPaged_Params) (result GetTransfersPaged_Result, err error) {
 	defer func() { // safety so if anything wrong happens, we return error
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic occured. stack trace %s", debug.Stack())
+			err = handler_panic("GetTransfersPaged", r) // r34 INF-G7: no goroutine stack in the answer
 		}
 	}()
 

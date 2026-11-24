@@ -12,6 +12,11 @@ rule as code), and harness/loop/STEP_BUDGETS.json is re-derived from the three n
   SB3  the tree's STEP_BUDGETS.json equals derive() of the three records its _doc names (plus its landed steps)
   SB4  the newest project-only PASS record has no step without a row, and stays inside its wall budget
   SB5  the r26 regression record (frontend2 KAT 858 s) is still flagged at step level under the re-derived budgets
+  SB7  r34 (GT-B57) --rederive-rows: over_keys() names exactly the rows a forged record overran; rows_rederive() gives
+       max(30, 1.5 x slowest, up to 10 s) over the three records and refuses a key no record measured; rows_from_doc()
+       reads back what the note states; SB3 applies the note, so the file still equals its rule
+  SB8  r34 (GT-B122): report() judges a step against budget x the stage's contention factor (clamped to 1..3), keeps
+       the unstretched overruns in over_raw; a record without the factor is judged at x1
 
   python3 -I harness/kat/test_stepbudget_r29.py      # KATs, then the mutations; exit 0 · 3 KAT failed · 4 mutation missed
 """
@@ -75,14 +80,19 @@ def kat_sb2(over):
 def kat_sb3(over):
     SB = load(over)
     doc = json.loads(P(over, 'budgets').read_text())
-    names = re.findall(r'pipeline_\d{8}T\d{6}\.jsonl', doc.get('_doc', ''))
+    names = re.findall(r'pipeline_\d{8}T\d{6}\.jsonl', SB.ROWS_RX.sub('', doc.get('_doc', '')))   # r34: not the GT-B57 note's
     # r30 post-close (D-26): a landed step may live under artifacts/ (artifacts/src/gen_enhancements.py --check)
     # r30: a landed S7 step may carry its arguments ('harness/intel/hashrate_objective.py --write 1 s'), as derive() keys do
-    landed = dict((k, float(v)) for k, v in re.findall(r'((?:harness|artifacts)/\S+\.py(?: --?[\w-]+| [a-z]+)*) ([\d.]+) s',
-                                                        doc.get('_doc', '').split('landed:')[-1]))
+    landed = dict((k, float(v)) for k, v in re.findall(r'((?:harness|artifacts|playbooks)/\S+\.py(?: --?[\w-]+| [a-z]+)*) ([\d.]+) s',
+                                                        SB.ROWS_RX.sub('', doc.get('_doc', '')).split('landed:')[-1]))
     if len(names) != 3:
         return False, f'_doc names {len(names)} records'
     got = SB.derive([records(f'harness/loop/runs/{n}') for n in names], landed, doc.get('default_s', 60))
+    rrecs, _rows = SB.rows_from_doc(doc)                # r34 (GT-B57): the rows the note re-derived over newer records
+    if rrecs:
+        got['steps'].update(SB.rows_rederive([records(f'harness/loop/runs/{n}') for n in rrecs], list(_rows)))
+        if any(got['steps'][k] != v for k, v in _rows.items()):
+            return False, f'the GT-B57 note states rows its records do not give: {_rows}'
     body = {k: v for k, v in doc.items() if k != '_doc'}
     if got != body:
         diff = [k for k in set(got['steps']) | set(body.get('steps', {})) if got['steps'].get(k) != body.get('steps', {}).get(k)]
@@ -123,8 +133,47 @@ def kat_sb5(over):
     return ok, f"r26 record over: {r['over'][:2]}"
 
 
-KATS = [('SB1', kat_sb1), ('SB2', kat_sb2), ('SB3', kat_sb3), ('SB4', kat_sb4), ('SB5', kat_sb5), ('SB6', kat_sb6)]
-OWNERS = {'B192': ['SB1', 'SB2', 'SB3', 'SB4', 'SB5'], 'B262': ['SB4', 'SB6']}
+def kat_sb7(over):
+    """r34 (GT-B57): the row re-derivation on forged records"""
+    SB = load(over)
+    doc = {'default_s': 60, 'steps': {'a.py': 30, 'b.py': 30, 'c.py': 100}}
+    r1, r2, r3 = ev_of([('a.py', 46.1), ('b.py', 10), ('c.py', 90)]), ev_of([('a.py', 45.8), ('b.py', 29)]), ev_of([('a.py', 20), ('c.py', 101)])
+    ok_over = SB.over_keys([r1, r2, r3], doc) == ['a.py', 'c.py']
+    rows = SB.rows_rederive([r1, r2, r3], ['a.py', 'c.py'])
+    ok_rows = rows == {'a.py': 70, 'c.py': 160}
+    try:
+        SB.rows_rederive([r1, r2, r3], ['z.py'])
+        ok_refuse = False
+    except KeyError:
+        ok_refuse = True
+    note = {'_doc': 'x. r34 (GT-B57) rows re-derived by the same rule over pipeline_20261118T103001.jsonl, '
+                    'pipeline_20261119T093319.jsonl, pipeline_20261119T115219.jsonl: a/b.py -> 70 s, c/d.py --x -> 160 s.'}
+    rr = SB.rows_from_doc(note)
+    ok_read = rr == (['pipeline_20261118T103001.jsonl', 'pipeline_20261119T093319.jsonl', 'pipeline_20261119T115219.jsonl'],
+                     {'a/b.py': 70, 'c/d.py --x': 160})
+    return ok_over and ok_rows and ok_refuse and ok_read, f'over {ok_over} rows {rows} refuse {ok_refuse} read {ok_read}'
+
+
+
+def kat_sb8(over):
+    """r34 (GT-B122): the contention factor stretches the report's budget like the hard limit"""
+    SB = load(over)
+    doc = {'default_s': 60, 'project_wall_s': 1000, 'steps': {'a.py': 60, 'b.py': 30, 'c.py': 100}}
+    st = [('a.py', 99.8), ('b.py', 60.2), ('c.py', 350.0)]
+    ev = ev_of(st)
+    ev.insert(1, {'t': ev[0]['t'], 'stage': 'project', 'status': 'INFO', 'contention_factor': 2.07})
+    r = SB.report(ev, doc)
+    ok_cf = r.get('contention_factor') == 2.07 and r['over'] == ['c.py 350s > 207s']
+    ok_raw = r.get('over_raw') == ['c.py 350s > 100s', 'a.py 99.8s > 60s', 'b.py 60.2s > 30s']
+    ok_none = SB.report(ev_of(st), doc)['over'] == r['over_raw']
+    ev9 = ev_of(st)
+    ev9.insert(1, {'t': ev9[0]['t'], 'stage': 'project', 'status': 'INFO', 'contention_factor': 9.0})
+    ok_cap = SB.report(ev9, doc)['contention_factor'] == 3.0 and SB.report(ev9, doc)['over'] == ['c.py 350s > 300s']
+    return ok_cf and ok_raw and ok_none and ok_cap, f"cf {ok_cf} {r['over']} raw {ok_raw} none {ok_none} cap {ok_cap}"
+
+
+KATS = [('SB1', kat_sb1), ('SB2', kat_sb2), ('SB3', kat_sb3), ('SB4', kat_sb4), ('SB5', kat_sb5), ('SB6', kat_sb6), ('SB7', kat_sb7), ('SB8', kat_sb8)]
+OWNERS = {'B192': ['SB1', 'SB2', 'SB3', 'SB4', 'SB5'], 'B262': ['SB4', 'SB6'], 'r34 GT-B57': ['SB3', 'SB7'], 'r34 GT-B122': ['SB8']}
 # r29 merge: the hand-edit mutation reads the file's current wall (it pinned 2990 and went stale when the merge re-derived)
 _WALL = json.loads((ROOT / 'harness/loop/STEP_BUDGETS.json').read_text())['project_wall_s']
 MUTATIONS = [
@@ -135,13 +184,26 @@ MUTATIONS = [
      "            'steps': {k: max(0, _up10(1.5 * n)) for k, n in sorted(slow.items())}}", 'B192: the 30 s floor is lost'),
     ('sb', "        if k not in slow:\n            extra += float(n)", "        if False:\n            extra += float(n)",
      'B192: a landed step is left out of the wall budget'),
-    ('sb', "            'over': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc)], 'unbudgeted': unbudgeted(st, doc)}",
-     "            'over': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc)], 'unbudgeted': []}", 'B192: report() drops the steps without a row'),
+    ('sb', "            'over': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc, cf)], 'unbudgeted': unbudgeted(st, doc),",
+     "            'over': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc, cf)], 'unbudgeted': [],", 'B192: report() drops the steps without a row'),
     ('budgets', f'"project_wall_s": {_WALL}', f'"project_wall_s": {_WALL + 10}', 'B192: the wall budget is edited by hand'),
     ('sb', "        if any(o.get('stage') == 'build' for o in ev):\n            continue", "        if False:\n            continue",
      'B262: a full run is judged as the project-only record'),
     ('sb', "        if any(o.get('stage') == 'project' and o.get('status') == 'PASS' for o in ev):\n            return i",
      "        if any(o.get('stage') == 'project' for o in ev):\n            return i", 'B262: a FAIL record is judged as a PASS'),
+    ('sb', "    return {norm(k): max(30, _up10(1.5 * slow.get(norm(k), 0.0))) for k in keys}",
+     "    return {norm(k): max(30, _up10(1.2 * slow.get(norm(k), 0.0))) for k in keys}", 'r34 GT-B57: a re-derived row drifts from the rule'),
+    ('sb', "    return sorted({k for ev in records for k, _, _ in over(step_secs(ev), doc)})",
+     "    return sorted({k for ev in records[:1] for k, _, _ in over(step_secs(ev), doc)})", 'r34 GT-B57: an overrun in a later record is not re-derived'),
+    ('sb', "    if missing:\n        raise KeyError(f'no record measured {missing}')", "    if False:\n        raise KeyError(f'no record measured {missing}')",
+     'r34 GT-B57: a row is re-derived from no measurement'),
+    ('sb', "            'over': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc, cf)], 'unbudgeted': unbudgeted(st, doc),",
+     "            'over': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc)], 'unbudgeted': unbudgeted(st, doc),",
+     'r34 GT-B122: the report ignores the contention factor'),
+    ('sb', "            return min(CF_MAX, max(1.0, float(o['contention_factor'])))",
+     "            return max(1.0, float(o['contention_factor']))", 'r34 GT-B122: the factor is not capped'),
+    ('sb', "            'over_raw': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc)]}",
+     "            'over_raw': []}", 'r34 GT-B122: the unstretched overruns are hidden'),
 ]
 
 

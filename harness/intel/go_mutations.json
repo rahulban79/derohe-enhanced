@@ -8915,8 +8915,8 @@
    "file": "cmd/derod/rpc/rpc_dero_getsc.go",
    "pkg": "./cmd/derod/rpc/",
    "test": "TestR25PrunedRecordShapeRefused",
-   "find": "if err == nil && crypto.Hash(toporecord.BLOCK_ID).IsZero() {",
-   "replace": "if err == nil && crypto.Hash(toporecord.BLOCK_ID).IsZero() && false {"
+   "find": "\tif crypto.Hash(toporecord.BLOCK_ID).IsZero() { // r25 B85: a record that names no block",
+   "replace": "\tif crypto.Hash(toporecord.BLOCK_ID).IsZero() && false { // r25 B85: a record that names no block"
   },
   {
    "id": "gm-r25-rpcrobust-warn-ratelimit",
@@ -12919,8 +12919,8 @@
    "file": "walletapi/rpcserver/rpc_transfer.go",
    "pkg": "./walletapi/rpcserver/",
    "test": "TestR29ScInvokeFeesReachThePoolOnASimulatorChain",
-   "find": "\t\ttx, err = w.wallet.TransferPayload0(p.Transfers, p.Ringsize, false, p.SC_RPC, p.Fees, false)",
-   "replace": "\t\ttx, err = w.wallet.TransferPayload0(p.Transfers, p.Ringsize, false, p.SC_RPC, 0, false) // r29 mutated: Transfer drops Fees (B178)"
+   "find": "\t\ttx, berr := w.wallet.TransferPayload0(p.Transfers, p.Ringsize, false, p.SC_RPC, p.Fees, false)",
+   "replace": "\t\ttx, berr := w.wallet.TransferPayload0(p.Transfers, p.Ringsize, false, p.SC_RPC, 0, false) // r29 mutated: Transfer drops Fees (B178)"
   },
   {
    "id": "gm-r29-fx-sc-export-all-blocks",
@@ -13581,16 +13581,16 @@
   {
    "id": "gm-r31-dvm-metrics-exec-panic-reason",
    "file": "glue/dvmobs/dvmobs.go",
-   "find": "\tcase p.panicked:\n\t\treason = \"exec_panic\"",
-   "replace": "\tcase false:\n\t\treason = \"exec_panic\" // r31 mutated",
+   "find": "\t\tcase p.panicked:\n\t\t\treason = \"exec_panic\"",
+   "replace": "\t\tcase false:\n\t\t\treason = \"exec_panic\" // r31 mutated",
    "test": "TestR31DVMObsCounters",
    "pkg": "./glue/dvmobs/"
   },
   {
    "id": "gm-r31-dvm-metrics-parse-reason",
    "file": "glue/dvmobs/dvmobs.go",
-   "find": "\tcase p.parse:\n\t\treason = \"parse\"",
-   "replace": "\tcase false:\n\t\treason = \"parse\" // r31 mutated",
+   "find": "\t\tcase p.parse:\n\t\t\treason = \"parse\"",
+   "replace": "\t\tcase false:\n\t\t\treason = \"parse\" // r31 mutated",
    "test": "TestR31DVMObsCounters",
    "pkg": "./glue/dvmobs/"
   },
@@ -13645,8 +13645,8 @@
   {
    "id": "gm-r31-dvm-metrics-gas-histogram",
    "file": "glue/dvmobs/dvmobs.go",
-   "find": "\t\tGasCompute.Update(float64(g))",
-   "replace": "\t\t_ = g // r31 mutated",
+   "find": "\t\tGasCompute.Update(float64(gc))",
+   "replace": "\t\t_ = gc // r31 mutated",
    "test": "TestR31DVMObsHistograms",
    "pkg": "./glue/dvmobs/"
   },

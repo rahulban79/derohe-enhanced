@@ -19,7 +19,6 @@ package dvm
 import "fmt"
 import "go/ast"
 import "strconv"
-import "strings"
 import "crypto/sha256"
 import "encoding/hex"
 import "golang.org/x/crypto/sha3"
@@ -97,7 +96,7 @@ func init() {
 // this will handle all internal functions which may be required/necessary to expand DVM functionality
 func (dvm *DVM_Interpreter) Handle_Internal_Function(expr *ast.CallExpr, func_name string) (handled bool, result interface{}) {
 
-	if func_data_array, ok := func_table[strings.ToLower(func_name)]; ok {
+	if func_data_array, ok := func_table[r34ToLower(func_name)]; ok { // R34 DVM-P7
 		for _, f := range func_data_array {
 			if f.Range(dvm.Version) {
 				dvm.State.ConsumeGas(f.ComputeCost)

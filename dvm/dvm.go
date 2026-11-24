@@ -23,7 +23,6 @@ import "strconv"
 import "unicode"
 import "unicode/utf8"
 import "go/ast"
-import "go/parser"
 import "go/token"
 import "math"
 
@@ -66,6 +65,8 @@ type Function struct {
 	// map from line number to array index below
 	LinesNumberIndex map[uint64]uint64 `cbor:"LI,omitempty" json:"LI,omitempty"` // a map is used to avoid sorting/searching
 	LineNumbers      []uint64          `cbor:"LN,omitempty" json:"LN,omitempty"`
+
+	r34 *r34Func // R34 DVM-P6/P8: parse-time side table (unexported: never serialised); nil = the legacy paths
 }
 
 const LIMIT_interpreted_lines = 2000 // testnet has hardcoded limit
@@ -100,7 +101,13 @@ func ParseSmartContract(src_code string) (SC SmartContract, pos string, err erro
 	SC.Functions = map[string]Function{}
 
 	for tok := s.Scan(); tok != scanner.EOF; tok = s.Scan() {
-		pos := s.Position.String()
+		// R34 DVM-P1: the position string was built for every token (59% of parse CPU) but is read only on the error
+		// return below; it is now built there, from the same s.Position (no Scan happens in between), so the returned
+		// pos is byte-identical. The legacy path keeps the eager build for the differential test.
+		var pos string
+		if r34Legacy {
+			pos = s.Position.String()
+		}
 		txt := s.TokenText()
 
 		if strings.HasPrefix(txt, ";") || strings.HasPrefix(txt, "REM") { // skip  line, if this is the first word
@@ -123,6 +130,9 @@ func ParseSmartContract(src_code string) (SC SmartContract, pos string, err erro
 			line_tokens = append(line_tokens, txt)
 		} else { // if new line found, process previous line
 			if err = parse_function_line(&SC, &current_function, line_tokens); err != nil {
+				if !r34Legacy {
+					pos = s.Position.String()
+				}
 				return SC, pos, err
 			}
 			line_tokens = line_tokens[:0]
@@ -181,6 +191,9 @@ func parse_function_line(SC *SmartContract, function **Function, line []string) 
 		var f Function
 		f.Lines = map[uint64][]string{} // initialize line map
 		f.LinesNumberIndex = map[uint64]uint64{}
+		if !r34Legacy {
+			f.r34 = &r34Func{} // R34 DVM-P6/P8
+		}
 
 		if len(line) < (pos + 1) {
 			return fmt.Errorf("function name missing")
@@ -246,6 +259,9 @@ func parse_function_line(SC *SmartContract, function **Function, line []string) 
 		*function = &f
 		return nil
 	} else if strings.EqualFold(line[pos], "End") && strings.EqualFold(line[pos+1], "Function") {
+		if (*function).r34 != nil { // R34 DVM-P6/P8: the function is complete; one memo slot per line
+			(*function).r34.seal()
+		}
 		SC.Functions[(*function).Name] = **function
 		*function = nil
 	} else if strings.EqualFold(line[pos], "Function") {
@@ -271,6 +287,9 @@ func parse_function_line(SC *SmartContract, function **Function, line []string) 
 		(*function).Lines[line_number] = line_copy // we need to copy and add ( since line is reused)
 		(*function).LinesNumberIndex[line_number] = uint64(len((*function).LineNumbers))
 		(*function).LineNumbers = append((*function).LineNumbers, line_number)
+		if (*function).r34 != nil { // R34 DVM-P8: lines[k] is Lines[LineNumbers[k]], the same slice
+			(*function).r34.lines = append((*function).r34.lines, line_copy)
+		}
 
 		// fmt.Printf("%s %d %+v\n", (*function).Name, line_number, line[0:])
 		// fmt.Printf("%s %d %+v\n", (*function).Name, line_number, (*function).Lines[line_number])
@@ -295,6 +314,9 @@ func runSmartContract_internal(SC *SmartContract, EntryPoint string, state *Shar
 	dvm.SC = SC
 	dvm.f = function_call
 	dvm.Locals = map[string]Variable{}
+	if !r34Legacy {
+		dvm.r34f = function_call.r34 // R34 DVM-P6/P8 (nil for a Function that did not come from ParseSmartContract)
+	}
 
 	dvm.State = state // set state to execute current function
 
@@ -310,11 +332,17 @@ func runSmartContract_internal(SC *SmartContract, EntryPoint string, state *Shar
 		// now lets parse the data,Uint64,Address,String,Blob
 		switch p.Type {
 		case Uint64:
-			if variable.ValueUint64, err = strconv.ParseUint(value.(string), 0, 64); err != nil {
+			if u, isU := value.(uint64); isU && !r34Legacy { // R34 DVM-P9: ParseUint(Sprintf("%d", u), 0, 64) == u
+				variable.ValueUint64 = u
+			} else if variable.ValueUint64, err = strconv.ParseUint(value.(string), 0, 64); err != nil {
 				return
 			}
 		case String:
-			variable.ValueString = value.(string)
+			if u, isU := value.(uint64); isU && !r34Legacy { // R34 DVM-P9: a duplicate parameter name, see r34_perf.go
+				variable.ValueString = strconv.FormatUint(u, 10)
+			} else {
+				variable.ValueString = value.(string)
+			}
 
 		default:
 			panic("unknown parameter type cannot have parameters")
@@ -473,9 +501,14 @@ type DVM_Interpreter struct {
 
 	store *TX_Storage // mechanism to access a data store, can discard changes
 
+	r34f   *r34Func // R34 DVM-P6/P8: f.r34 when the R34 paths are on, else nil
+	r34idx uint64   // R34 DVM-P8: index into f.LineNumbers of the current line (valid when IP != 0)
 }
 
 func (i *DVM_Interpreter) incrementIP(newip uint64) (line []string, err error) {
+	if i.r34f != nil {
+		return i.r34IncrementIP(newip) // R34 DVM-P8
+	}
 	var ok bool
 
 try_again:
@@ -537,6 +570,37 @@ func (i *DVM_Interpreter) interpret_SmartContract() (err error) {
 		}
 
 		//fmt.Printf("received line to interpret %+v err\n", line, err)
+		if i.r34f != nil { // R34 DVM-P8: the same handler, chosen from the line's memoised class
+			switch i.r34Kind(line) {
+			case r34KDim:
+				newIP, err = i.interpret_DIM(line[1:])
+			case r34KLet:
+				newIP, err = i.interpret_LET(line[1:])
+			case r34KGoto:
+				newIP, err = i.interpret_GOTO(line[1:])
+			case r34KIf:
+				newIP, err = i.interpret_IF(line[1:])
+			case r34KReturn:
+				newIP, err = i.interpret_RETURN(line[1:])
+			case r34KPrint:
+				newIP, err = i.interpret_PRINT(line[1:])
+			default:
+				expr := i.r34Expr()
+				if expr == nil {
+					var err1 error
+					if expr, err1 = parseExprCached(replacer.Replace(strings.Join(line, " "))); err1 != nil {
+						err = err1
+						return
+					}
+					i.r34Remember(expr)
+				}
+				if _, ok := expr.(*ast.CallExpr); !ok {
+					return fmt.Errorf("not a function call line %+v\n", line)
+				}
+				i.eval(expr)
+			}
+			goto r34_dispatched
+		}
 		switch {
 		case strings.EqualFold(line[0], "DIM"):
 			newIP, err = i.interpret_DIM(line[1:])
@@ -562,7 +626,7 @@ func (i *DVM_Interpreter) interpret_SmartContract() (err error) {
 			// we should try to evaluate expression and make sure it's  a function call
 			// now lets evaluate the expression
 
-			expr, err1 := parser.ParseExpr(replacer.Replace(strings.Join(line, " ")))
+			expr, err1 := parseExprCached(replacer.Replace(strings.Join(line, " "))) // R34 DVM-P3
 			if err1 != nil {
 				err = err1
 				return
@@ -574,6 +638,7 @@ func (i *DVM_Interpreter) interpret_SmartContract() (err error) {
 			i.eval(expr)
 
 		}
+	r34_dispatched:
 
 		if i.State.Trace {
 			fmt.Printf("interpreting line %+v   err:'%v'\n", line, err)
@@ -681,9 +746,12 @@ func (dvm *DVM_Interpreter) interpret_LET(line []string) (newIP uint64, err erro
 	}
 	result := dvm.Locals[line[0]]
 
-	expr, err := parser.ParseExpr(strings.Join(line[2:], " "))
-	if err != nil {
-		return
+	expr := dvm.r34Expr() // R34 DVM-P6: the parsed expression of this line, if memoised
+	if expr == nil {
+		if expr, err = parseExprCached(strings.Join(line[2:], " ")); err != nil { // R34 DVM-P3
+			return
+		}
+		dvm.r34Remember(expr)
 	}
 
 	expr_result := dvm.eval(expr)
@@ -771,9 +839,12 @@ func (dvm *DVM_Interpreter) interpret_IF(line []string) (newIP uint64, err error
 
 	// now lets evaluate the expression
 
-	expr, err := parser.ParseExpr(replacer.Replace(strings.Join(line, " ")))
-	if err != nil {
-		return
+	expr := dvm.r34Expr() // R34 DVM-P6: the parsed expression of this line, if memoised
+	if expr == nil {
+		if expr, err = parseExprCached(replacer.Replace(strings.Join(line, " "))); err != nil { // R34 DVM-P3
+			return
+		}
+		dvm.r34Remember(expr)
 	}
 
 	expr_result := dvm.eval(expr)
@@ -813,9 +884,12 @@ func (dvm *DVM_Interpreter) interpret_RETURN(line []string) (newIP uint64, err e
 	}
 
 	// we may be returning an expression which must be solved
-	expr, err := parser.ParseExpr(replacer.Replace(strings.Join(line, " ")))
-	if err != nil {
-		return
+	expr := dvm.r34Expr() // R34 DVM-P6: the parsed expression of this line, if memoised
+	if expr == nil {
+		if expr, err = parseExprCached(replacer.Replace(strings.Join(line, " "))); err != nil { // R34 DVM-P3
+			return
+		}
+		dvm.r34Remember(expr)
 	}
 
 	expr_result := dvm.eval(expr)
@@ -882,6 +956,20 @@ func (dvm *DVM_Interpreter) eval(exp ast.Expr) interface{} {
 	case *ast.BinaryExpr:
 		return dvm.evalBinaryExpr(exp)
 	case *ast.Ident: // it's a variable,
+		if !r34Legacy { // R34 DVM-P5: one map lookup instead of three; same panics, same values
+			v, ok := dvm.Locals[exp.Name]
+			if !ok {
+				panic(fmt.Sprintf("function name \"%s\", variable name \"%s\"  is used without definition", dvm.f.Name, exp.Name))
+			}
+			switch v.Type {
+			case Uint64:
+				return v.ValueUint64
+			case String:
+				return v.ValueString
+			default:
+				panic("unexpected data type")
+			}
+		}
 		if _, ok := dvm.Locals[exp.Name]; !ok {
 			panic(fmt.Sprintf("function name \"%s\", variable name \"%s\"  is used without definition", dvm.f.Name, exp.Name))
 
@@ -921,7 +1009,11 @@ func (dvm *DVM_Interpreter) eval(exp ast.Expr) interface{} {
 		for i, p := range function_call.Params {
 			switch p.Type {
 			case Uint64:
-				arguments[p.Name] = fmt.Sprintf("%d", dvm.eval(exp.Args[i]).(uint64))
+				if r34Legacy {
+					arguments[p.Name] = fmt.Sprintf("%d", dvm.eval(exp.Args[i]).(uint64))
+				} else {
+					arguments[p.Name] = dvm.eval(exp.Args[i]).(uint64) // R34 DVM-P9: no decimal round trip
+				}
 			case String:
 				arguments[p.Name] = dvm.eval(exp.Args[i]).(string)
 			}
@@ -989,6 +1081,25 @@ func IsZero(value interface{}) uint64 {
 	return 0
 }
 
+const (
+	r34TNil = iota
+	r34TUint64
+	r34TString
+	r34TOther
+)
+
+func r34TypeClass(x interface{}) int {
+	switch x.(type) {
+	case nil:
+		return r34TNil
+	case uint64:
+		return r34TUint64
+	case string:
+		return r34TString
+	}
+	return r34TOther
+}
+
 func (dvm *DVM_Interpreter) evalBinaryExpr(exp *ast.BinaryExpr) interface{} {
 
 	dvm.State.ConsumeGas(800) // every expr evaluation has some cost
@@ -998,13 +1109,35 @@ func (dvm *DVM_Interpreter) evalBinaryExpr(exp *ast.BinaryExpr) interface{} {
 
 	//fmt.Printf("left '%+v  %T' %+v  right '%+v  %T'\n", left, left, exp.Op, right, right)
 
-	// special case to append uint64 to strings
-	if fmt.Sprintf("%T", left) == "string" && fmt.Sprintf("%T", right) == "uint64" {
-		return left.(string) + fmt.Sprintf("%d", right)
-	}
+	// R34 DVM-P4: the operand types were compared as fmt.Sprintf("%T") strings (four reflective Sprintf calls per
+	// binary op). eval returns only uint64, string or nil (dvm.go eval/Handle_Internal_Function); for those three
+	// r34TypeClass gives the same equalities as the %T strings ("uint64", "string", "<nil>"), and any other dynamic
+	// type falls back to the %T comparison, so the same branch is taken for every operand pair.
+	// strconv.FormatUint(x, 10) is the same text as fmt.Sprintf("%d", x) for a uint64.
+	leftString := false
+	if r34Legacy {
+		// special case to append uint64 to strings
+		if fmt.Sprintf("%T", left) == "string" && fmt.Sprintf("%T", right) == "uint64" {
+			return left.(string) + fmt.Sprintf("%d", right)
+		}
 
-	if fmt.Sprintf("%T", left) != fmt.Sprintf("%T", right) {
-		panic(fmt.Sprintf("Expressions cannot be different type(String/Uint64) left (val %+v %+v)   right (%+v %+v)", left, exp.X, right, exp.Y))
+		if fmt.Sprintf("%T", left) != fmt.Sprintf("%T", right) {
+			panic(fmt.Sprintf("Expressions cannot be different type(String/Uint64) left (val %+v %+v)   right (%+v %+v)", left, exp.X, right, exp.Y))
+		}
+		leftString = fmt.Sprintf("%T", left) == "string"
+	} else {
+		lc, rc := r34TypeClass(left), r34TypeClass(right)
+		if lc == r34TString && rc == r34TUint64 {
+			return left.(string) + strconv.FormatUint(right.(uint64), 10)
+		}
+		same := lc == rc
+		if lc == r34TOther || rc == r34TOther {
+			same = fmt.Sprintf("%T", left) == fmt.Sprintf("%T", right)
+		}
+		if !same {
+			panic(fmt.Sprintf("Expressions cannot be different type(String/Uint64) left (val %+v %+v)   right (%+v %+v)", left, exp.X, right, exp.Y))
+		}
+		leftString = lc == r34TString
 	}
 
 	// logical ops are handled differently
@@ -1025,7 +1158,7 @@ func (dvm *DVM_Interpreter) evalBinaryExpr(exp *ast.BinaryExpr) interface{} {
 	}
 
 	// handle string operands
-	if fmt.Sprintf("%T", left) == "string" {
+	if leftString {
 		left_string := left.(string)
 		right_string := right.(string)
 

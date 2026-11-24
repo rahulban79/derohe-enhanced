@@ -34,6 +34,9 @@ then dropped: its participant is 'this-node'. No peer address, tag or host name 
   python3 -I harness/intel/consensus_intel.py [--window N] [--json-only] [--no-series]
   python3 -I harness/intel/consensus_intel.py --from <raw capture> [--out-dir D]   # re-analyse (KAT, replay)
   python3 -I harness/intel/consensus_intel.py g26                                  # gate G26 alone (exit 0 / 3)
+  python3 -I harness/intel/consensus_intel.py compare --out FILE [--rpc URL1] [--rpc2 URL2] [--window N] [--start T]
+      R34 GT-B91: node 1 vs node 2 (default 127.0.0.1:20102) block headers field by field over topoheights >= the max
+      of both node floors (refused below; gtlib.node_floor); exit 0 agree · 4 a header differs or is absent · 2 refused
 Exit 0 ok · 2 cannot capture/analyse (rpc down, rule anchors missing, no salt) · 5 an OBSERVED detector fired.
 """
 import argparse, collections, datetime, glob, hashlib, json, math, os, re, secrets, statistics, sys, time, urllib.request
@@ -1528,9 +1531,79 @@ def g26(root=ROOT, at=None, max_age_h=FRESH_H):
 
 
 # ─────────────────────────── main ───────────────────────────
+# ─────────────────────────── R34 GT-B91: node 1 vs node 2 ───────────────────────────
+# node 2 (127.0.0.1:20102) runs its own peer set; an eclipse or a fork of node 1 shows as a header that differs. Node 2
+# executed only the window after its fastsync, so the comparison covers topoheights >= max(both node floors)
+# (gtlib.node_floor = max(PRUNED_FLOOR, the node's prunedheight); node 2 is pruned to 7,930,057) and refuses below it.
+RPC2_URL = 'http://127.0.0.1:20102/json_rpc'
+COMPARE_FIELDS = ('hash', 'height', 'topoheight', 'timestamp', 'difficulty', 'reward', 'txcount', 'major_version',
+                  'minor_version', 'tips', 'miners', 'fees', 'sideblock', 'orphan_status')   # not depth / first_seen_ms (node-local)
+COMPARE_SETTLE = 8
+
+
+def _gtlib():
+    sys.path.insert(0, str(ROOT / 'playbooks'))
+    import gtlib
+    return gtlib
+
+
+def header_diff(a, b, fields=COMPARE_FIELDS):
+    """the field NAMES that differ between two GetBlockHeadersRange headers (a missing header: ['absent']). Pure."""
+    if a is None or b is None:
+        return ['absent']
+    return [f for f in fields if a.get(f) != b.get(f)]
+
+
+def compare_nodes(url1, url2, window=DEFAULT_WINDOW, start=None, call=None, settle=COMPARE_SETTLE, sleep_s=SLEEP_S):
+    """R34 GT-B91: the block headers of node 1 and node 2 over [lo, hi] compared field by field (COMPARE_FIELDS):
+    hi = min(both tips) - settle, lo = start or hi - window + 1, refused (gtlib.BelowFloor, nothing but GetInfo read)
+    when lo < max(both node floors). Output: counts, the first differing topoheights with field names only (no miner
+    address, ids cut to 12 hex). call(method, params, url=) replaces the RPC (KAT)."""
+    call = call or (lambda m, p=None, url=None: rpc(m, p, url=url))
+    gl = _gtlib()
+    i1, i2 = call('DERO.GetInfo', None, url=url1) or {}, call('DERO.GetInfo', None, url=url2) or {}
+    f1 = gl.node_floor(url1, rpc=lambda hp, m, p=None: i1)
+    f2 = gl.node_floor(url2, rpc=lambda hp, m, p=None: i2)
+    floor = max(f1, f2)
+    hi = min(int(i1['topoheight']), int(i2['topoheight'])) - int(settle)
+    lo = int(start) if start is not None else max(floor, hi - int(window) + 1)
+    gl.floor_check(f'{url1} + {url2}', lo, floor=floor)
+    if hi < lo:
+        raise ValueError(f'empty range [{lo}, {hi}]')
+    out = {'checked': 0, 'match': 0, 'mismatch': 0, 'absent': 0, 'by_field': {}, 'first_diffs': []}
+    for s0 in range(lo, hi + 1, CHUNK):
+        e0 = min(hi, s0 + CHUNK - 1)
+        q = {'start_topoheight': s0, 'end_topoheight': e0}
+        h1 = {int(h['topoheight']): h for h in (call('DERO.GetBlockHeadersRange', q, url=url1) or {}).get('headers') or []}
+        h2 = {int(h['topoheight']): h for h in (call('DERO.GetBlockHeadersRange', q, url=url2) or {}).get('headers') or []}
+        for t in range(s0, e0 + 1):
+            out['checked'] += 1
+            d = header_diff(h1.get(t), h2.get(t))
+            if not d:
+                out['match'] += 1
+                continue
+            out['absent' if d == ['absent'] else 'mismatch'] += 1
+            for f in d:
+                out['by_field'][f] = out['by_field'].get(f, 0) + 1
+            if len(out['first_diffs']) < 100:
+                out['first_diffs'].append({'topoheight': t, 'fields': d,
+                                           'hash12': [str((h1.get(t) or {}).get('hash', ''))[:12], str((h2.get(t) or {}).get('hash', ''))[:12]]})
+        if sleep_s:
+            time.sleep(sleep_s)
+    fp = lambda u, i, f: {'rpc': u.replace('http://', '').replace('/json_rpc', ''), 'tip_topoheight': int(i['topoheight']),
+                          'tip_height': int(i.get('height', 0) or 0), 'prunedheight': int(i.get('prunedheight') or 0), 'floor': f,
+                          'version': str(i.get('version', ''))[:40]}
+    return {'tool': 'consensus_intel compare (R34 GT-B91)', 'measured_at': now_utc().strftime('%Y-%m-%dT%H:%M:%SZ'),
+            'range': [lo, hi], 'floor': floor, 'fields': list(COMPARE_FIELDS), 'nodes': [fp(url1, i1, f1), fp(url2, i2, f2)],
+            'headers': out, 'agree': out['mismatch'] == 0 and out['absent'] == 0 and out['checked'] > 0}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', nargs='?', default='run', choices=('run', 'g26'))
+    ap.add_argument('cmd', nargs='?', default='run', choices=('run', 'g26', 'compare'))
+    ap.add_argument('--rpc2', default=RPC2_URL, help='compare: the second node (default node 2)')
+    ap.add_argument('--start', type=int, default=None, help='compare: the first topoheight (refused below max(node floors))')
+    ap.add_argument('--out', default=None, help='compare: the output file (required; a scratch path)')
     ap.add_argument('--window', type=int, default=DEFAULT_WINDOW)
     ap.add_argument('--from', dest='src', help='re-analyse a raw capture (pseudonymised JSON)')
     ap.add_argument('--root', default=str(ROOT))
@@ -1543,6 +1616,28 @@ def main(argv=None):
     ap.add_argument('--json-only', action='store_true')
     a = ap.parse_args(argv)
     root = Path(a.root)
+    if a.cmd == 'compare':                       # R34 GT-B91
+        if not a.out:
+            print('consensus_intel compare: --out FILE is required (a scratch path)', file=sys.stderr)
+            return 2
+        try:
+            res = compare_nodes(a.rpc, a.rpc2, max(10, a.window), a.start)
+        except _gtlib().BelowFloor as e:
+            print(f'consensus_intel compare: refused: {e}', file=sys.stderr)
+            return 2
+        except Exception as e:                                       # noqa: BLE001
+            print(f'consensus_intel compare: cannot read: {type(e).__name__}: {e}', file=sys.stderr)
+            return 2
+        text = json.dumps(res, indent=1, sort_keys=True)
+        if leaks(text):
+            print('consensus_intel compare: refused: an address or IP would be written', file=sys.stderr)
+            return 2
+        Path(a.out).write_text(text + '\n')
+        h = res['headers']
+        print(f"consensus_intel compare: topoheights {res['range'][0]}..{res['range'][1]} (floor {res['floor']}): "
+              f"{h['checked']} headers, {h['match']} match, {h['mismatch']} differ, {h['absent']} absent"
+              + (f", by field {h['by_field']}" if h['by_field'] else '') + f" -> {a.out}")
+        return 0 if res['agree'] else 4
     if a.cmd == 'g26':
         ok, d = g26(root)
         print(('PASS' if ok else 'FAIL') + '  G26 ' + d)

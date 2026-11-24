@@ -151,9 +151,12 @@ func (w *Wallet_Memory) TransferPayload0(transfers []rpc.Transfer, ringsize uint
 		//transfers[0].Amount = w.account.Balance_Mature - fees
 	}
 
-	total_amount_required := map[crypto.Hash]uint64{}
-	for i := range transfers {
-		total_amount_required[transfers[i].SCID] = total_amount_required[transfers[i].SCID] + transfers[i].Amount + transfers[i].Burn
+	if err = burns_distinct(transfers); err != nil { // r34c GT-B55 I12: refused before any ring or proof work
+		return
+	}
+	var total_amount_required map[crypto.Hash]uint64
+	if total_amount_required, err = amounts_required(transfers); err != nil { // r34 INF-G8: refused before any ring or proof work
+		return
 	}
 
 	for i := range transfers {
@@ -241,7 +244,7 @@ func (w *Wallet_Memory) TransferPayload0(transfers []rpc.Transfer, ringsize uint
 
 	_, _, block_hash, self_e, _ = w.GetEncryptedBalanceAtTopoHeight(transfers[0].SCID, topoheight, w.GetAddress().String())
 	if err != nil {
-		fmt.Printf("self unregistered err %s\n", err)
+		logger.V(1).Info("self unregistered", "err", err) // r34 INF-G9: was fmt.Printf to stdout
 		return
 	}
 
@@ -280,7 +283,7 @@ func (w *Wallet_Memory) TransferPayload0(transfers []rpc.Transfer, ringsize uint
 
 		bits_needed[0], _, _, self_e, err = w.GetEncryptedBalanceAtTopoHeight(transfers[t].SCID, topoheight, w.GetAddress().String())
 		if err != nil {
-			fmt.Printf("self unregistered err %s\n", err)
+			logger.V(1).Info("self unregistered", "err", err) // r34 INF-G9: was fmt.Printf to stdout
 			return
 		} else {
 			ring_balances = append(ring_balances, self_e.Serialize())
@@ -306,7 +309,7 @@ func (w *Wallet_Memory) TransferPayload0(transfers []rpc.Transfer, ringsize uint
 		var dest_e *crypto.ElGamal
 		bits_needed[1], _, _, dest_e, err = w.GetEncryptedBalanceAtTopoHeight(transfers[t].SCID, topoheight, addr.BaseAddress().String())
 		if err != nil {
-			fmt.Printf(" t %d unregistered1 '%s' %s\n", t, addr, err)
+			logger.V(1).Info("destination unregistered", "t", t, "err", err) // r34 INF-G9
 			return
 		} else {
 			ring_balances = append(ring_balances, dest_e.Serialize())
@@ -370,7 +373,7 @@ func (w *Wallet_Memory) TransferPayload0(transfers []rpc.Transfer, ringsize uint
 			scid := transfers[t].SCID
 			if err = fetch_ordered(len(picked), RING_FETCH_PARALLEL, func(i int) (ferr error) {
 				if picked_bits[i], picked_bal[i], ferr = ring_member_balance(scid, picked[i]); ferr != nil {
-					fmt.Printf(" unregistered %s\n", picked[i])
+					logger.V(1).Info("ring member unregistered", "i", i) // r34 INF-G9
 				}
 				return
 			}); err != nil {

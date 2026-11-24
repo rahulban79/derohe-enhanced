@@ -780,6 +780,10 @@ func observe_ws(ctx context.Context, resp *jrpc2.Response) {
 	}
 	if rpc_abuse.observe(c.abuse_key, ec, time.Now()) > 0 {
 		c.close_banned()
+		return
+	}
+	if v, _ := charge_response(c.abuse_key, len(resp.ResultString()), time.Now()); v == abuse_banned { // r34c INF-G4
+		c.close_banned()
 	}
 }
 
@@ -855,9 +859,11 @@ type tee_writer struct {
 	http.ResponseWriter
 	buf  bytes.Buffer
 	over bool
+	n    int // r34c INF-G4: every byte written, the part past ABUSE_TEE_MAX included
 }
 
 func (t *tee_writer) Write(p []byte) (int, error) {
+	t.n += len(p)
 	if !t.over {
 		if t.buf.Len()+len(p) > ABUSE_TEE_MAX {
 			t.over = true
@@ -923,6 +929,7 @@ func serve_remote_json_rpc(w http.ResponseWriter, req *http.Request, key string,
 	}
 	tw := &tee_writer{ResponseWriter: w}
 	translate_http_to_jsonrpc_and_vice_versa(tw, req)
+	charge_response(key, tw.n, now) // r34c INF-G4 (r34c_response_cost.go): a large answer pays for its bytes
 	if tw.over {
 		return
 	}

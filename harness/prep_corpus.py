@@ -33,7 +33,8 @@ PROPOSALS = HERE / 'loop/PROPOSALS.md'
 # first-party Go packages (SRC). gpu-miner-poc is a separate experiment tree, kept out of the page's scope.
 SRC_PKGS = ['astrobwt', 'block', 'blockchain', 'cmd', 'config', 'cryptography', 'dvm', 'errormsg',
             'globals', 'glue', 'metrics', 'p2p', 'pow', 'premine', 'proof', 'rpc', 'transaction', 'walletapi',
-            'tools']   # R20: tools/dashboard is first-party since r19; without it its loc- rows were refused as OUTSIDE
+            'tools', 'testnet']   # R20: tools/dashboard is first-party since r19; without it its loc- rows were refused as OUTSIDE
+            # r34: testnet/ (isolated testnet plan + gt-testnet, W34-11) likewise
 SRC_SCRIPTS = ['build_all.sh', 'build_package.sh', 'run_derod_lowlatency.sh', 'run_integration_test.sh',
                'dero_monitor.sh', 'mining_dashboard.sh', 'net_metrics.sh', 'reward_audit.py', 'go.mod']
 HARNESS_DOCS = ['RUN_REPORT.md', 'ARCHITECTURE.md', 'DISCOVERY.md', 'Changelog.md', 'Start.md', 'README.md']

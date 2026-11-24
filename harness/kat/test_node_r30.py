@@ -237,7 +237,10 @@ def nr9(base):
     probs = MR.check(reg_k, root=Path(base), scrape_text=PROM)
     k6 = [m for k, m in probs if k == 'K6']
     k7 = [m for k, m in probs if k == 'K7']
-    k_ok = (len(k6) == 1 and k6[0].startswith('p2p_new_total:') and len(k7) == len(MR.LAZY_BY_DESIGN) - 1
+    # r34: K7 also names every LAZY_LABELLED entry the forged registry does not carry as a lazy=labelled counter (all 5)
+    lab = getattr(MR, 'LAZY_LABELLED', ())
+    k_ok = (len(k6) == 1 and k6[0].startswith('p2p_new_total:') and len(k7) == len(MR.LAZY_BY_DESIGN) - 1 + len(lab)
+            and sum(m.startswith('LAZY_LABELLED entry ') for m in k7) == len(lab)
             and not any(m.startswith('LAZY_BY_DESIGN entry transaction_size_histogram_bytes ') for m in k7))
     ok = (got == want and inv_ok and inv_bad and ab == (['p2p_new_total'], ['transaction_size_histogram_bytes']) and k_ok
           and ln.startswith('INVARIANT BROKEN') and 'lazy_by_design absent 1' in ln and 'no event in 900 s / 48 blocks / 4 samples' in st['B47'][1])
@@ -431,8 +434,8 @@ MUTATIONS = [
     ('NR9', LW, "        if not seen:\n            out[eid] = ('absent',", "        if False:\n            out[eid] = ('absent',",
      'B47: an absent series reads as no event (a 0 that is not a reading)'),
     ('NR9', LW, "    ne = sum(1 for h, t in pairs if h != t)", "    ne = 0", 'B61: topoheight != height not graded'),
-    ('NR9', MR, "    return [n for n in miss if n not in LAZY_BY_DESIGN], [n for n in miss if n in LAZY_BY_DESIGN]",
-     "    return [], [n for n in miss if n in LAZY_BY_DESIGN]", 'B152: a non-lazy absent family passes'),
+    ('NR9', MR, "    return [n for n in miss if n not in lazy], [n for n in miss if n in lazy]",
+     "    return [], [n for n in miss if n in lazy]", 'B152: a non-lazy absent family passes'),
     ('NR10', HW, "    if est and est['blocks_left'] < ESCALATE_BLOCKS:", "    if False:", 'B184: fewer than 30k blocks left does not escalate'),
     ('NR10', HW, "            check.append(f'head {h} moved {b[:8]} -> {cur[:8]}')", "            pass", 'B184: a moved main head is not reported'),
     ('NR11', LW, "    watch_rows = any((r.get('m') or {}).get('absent') is not None for r in rows)    # compact records: their own list",
@@ -446,7 +449,10 @@ MUTATIONS = [
     ('NR2', AI, "    if regime_change:\n        d, reg_ = 'regime-change', False", "    if False:\n        d, reg_ = 'regime-change', False",
      'D5a B201: a cross-regime step is graded as a trend again'),
     ('NR9', MR, "            probs.append(('K6',", "            0 and probs.append(('K6',", 'D5c B152: a non-lazy absent family is not reported (K6)'),
-    ('NR9', MR, "            probs.append(('K7',", "            0 and probs.append(('K7',", 'D5c B152: a stale allow-list entry is not reported (K7)'),
+    ('NR9', MR, "            probs.append(('K7', f'LAZY_BY_DESIGN entry", "            0 and probs.append(('K7', f'LAZY_BY_DESIGN entry",
+     'D5c B152: a stale allow-list entry is not reported (K7)'),
+    ('NR9', MR, "            probs.append(('K7', f'LAZY_LABELLED entry", "            0 and probs.append(('K7', f'LAZY_LABELLED entry",
+     'D5c B152: a stale labelled allow-list entry is not reported (K7, r34)'),
     ('NR12', HW, "        added = sorted(set(tags) - set(base_tags))", "        added = []", 'D1 B184: an added tag name is not reported'),
     ('NR12', HW, "        removed = sorted(set(base_tags) - set(tags))", "        removed = []", 'D1 B184: a removed tag name is not reported'),
     ('NR12', HW, "    complete = base_tag_count is None or len(base_tags) == base_tag_count",

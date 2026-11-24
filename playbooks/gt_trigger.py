@@ -46,7 +46,7 @@ def settled_balances(rows, height_now):
 
 def measured_fees():
     """(fee per call, fee per install) from the newest mainnet cycle record, else the estimates."""
-    recs = sorted((ROOT / 'harness/runtime').glob('gt_cycle_mainnet_*.json'))
+    recs = gtlib.runtime_records('gt_cycle_mainnet_*.json')      # r34 INF-H4: the tree and the record outbox
     if not recs:
         return FEE_CALL_EST, FEE_INSTALL_EST, 'estimate'
     calls = json.loads(recs[-1].read_text()).get('calls', [])
@@ -89,8 +89,7 @@ def main(argv):
             plan = sizing.plan_two_wallet(fc, fi, budget)
             plan.update({'threshold_atomic': a.threshold, 'fee_call': fc, 'fee_install': fi, 'fee_source': src,
                          'budget_each_atomic': budget, 'decided_at': datetime.datetime.now().astimezone().isoformat(timespec='seconds')})
-            pf = ROOT / 'harness/runtime/gt_plan_mainnet.json'
-            pf.write_text(json.dumps(plan, indent=1, sort_keys=True) + '\n')
+            pf = gtlib.write_record('harness/runtime/gt_plan_mainnet.json', json.dumps(plan, indent=1, sort_keys=True) + '\n')   # r34 INF-H4
             run.event('viability', viable=plan['viable'], plan=plan.get('plan'), min_budget=plan.get('min_budget_each_atomic'))
             if plan['viable']:
                 r = subprocess.run(['nice', '-n', '15', sys.executable, '-I', str(ROOT / 'playbooks/gt_cycle.py'), '--network',

@@ -1,0 +1,218 @@
+{
+ "_doc": "r34h GT-B21: the audit manifest. Every contract source that may be installed is listed with the sha256 of its exact bytes, the audit report(s) and the open findings at that version. harness/gametheory/audit_manifest.py refuses an install whose source sha256 is not listed or whose entry has an open critical or high finding (rft GT-B21: a contract is deployed only with 0 open critical/high findings). A changed source has a new sha256 and is refused until it is re-audited and listed here. file is relative to gametheory/contracts/.",
+ "record": "r34h GT-B21 audit manifest",
+ "contracts": [
+  {
+   "file": "gt_attest.bas",
+   "version": "gt_attest v3",
+   "sha256": "29eef00696df39001e4bde912fecaa6056153b23d9425963f3d5b8ba61e2c71e",
+   "report": [
+    "gametheory/research/r34/audit-gt_attest.md",
+    "gametheory/research/r34/verify-audit-gt_attest-R34-AT-01.md",
+    "gametheory/research/r34/verify-audit-gt_attest-R34-AT-03.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [
+     "GT-B42 RA1-01 (low)",
+     "GT-B43 RA1-02 / RR2-02 (low)",
+     "GT-B44 RA1-03 / RR2-04 (info)"
+    ],
+    "basis": "R34 re-audit loop (D-GT-37, D-GT-41): independent re-audits with a DVM proof of concept per finding, fixed and re-audited until 0 critical / high / medium were open (rft GT-B21 'Earlier: PARTLY (R34 readiness...)'; gametheory/contracts/README.md section 12); stated low residuals in D-GT-42. Installed on mainnet by run r34-mainnet-v3 / r34-pool-mainnet-1 with these bytes (harness/runtime/gt_retired_mainnet.json, status live)"
+   }
+  },
+  {
+   "file": "gt_audit.bas",
+   "version": "gt_audit v3.3",
+   "sha256": "f214843a190e55e056904cf44a8adc58cc99a2f3578414578b6791997b6c477e",
+   "report": [
+    "gametheory/research/r34/audit-gt_audit.md",
+    "gametheory/research/r34/verify-audit-gt_audit-GA34-01.md",
+    "gametheory/research/r34/verify-audit-gt_audit-GA34-02.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [
+     "GT-B41 RA2-01 (low)"
+    ],
+    "basis": "R34 re-audit loop (D-GT-37, D-GT-41): independent re-audits with a DVM proof of concept per finding, fixed and re-audited until 0 critical / high / medium were open (rft GT-B21 'Earlier: PARTLY (R34 readiness...)'; gametheory/contracts/README.md section 12); stated low residuals in D-GT-42. Installed on mainnet by run r34-mainnet-v3 / r34-pool-mainnet-1 with these bytes (harness/runtime/gt_retired_mainnet.json, status live)"
+   }
+  },
+  {
+   "file": "gt_prize.bas",
+   "version": "gt_prize v3.1",
+   "sha256": "4dae86fc11b3a60921f78403f998fa2b17f269275fb2600977c8d8ce897a25d3",
+   "report": [
+    "gametheory/research/r34/audit-gt_prize.md",
+    "gametheory/research/r34/verify-audit-gt_prize-P1.md",
+    "gametheory/research/r34/verify-audit-gt_prize-P2.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [],
+    "basis": "R34 re-audit loop (D-GT-37, D-GT-41): independent re-audits with a DVM proof of concept per finding, fixed and re-audited until 0 critical / high / medium were open (rft GT-B21 'Earlier: PARTLY (R34 readiness...)'; gametheory/contracts/README.md section 12); stated low residuals in D-GT-42. Installed on mainnet by run r34-mainnet-v3 / r34-pool-mainnet-1 with these bytes (harness/runtime/gt_retired_mainnet.json, status live)"
+   }
+  },
+  {
+   "file": "gt_service.bas",
+   "version": "gt_service v3",
+   "sha256": "5de45865725e3e8a8ab2a45d281a2f906774e8589fd36c06b2807adb3bbeed6e",
+   "report": [
+    "gametheory/research/r34/audit-gt_service.md",
+    "gametheory/research/r34/verify-audit-gt_service-SV-01.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [],
+    "basis": "R34 re-audit loop (D-GT-37, D-GT-41): independent re-audits with a DVM proof of concept per finding, fixed and re-audited until 0 critical / high / medium were open (rft GT-B21 'Earlier: PARTLY (R34 readiness...)'; gametheory/contracts/README.md section 12); stated low residuals in D-GT-42. Installed on mainnet by run r34-mainnet-v3 / r34-pool-mainnet-1 with these bytes (harness/runtime/gt_retired_mainnet.json, status live)"
+   }
+  },
+  {
+   "file": "gt_beacon.bas",
+   "version": "gt_beacon v2",
+   "sha256": "a2885bb3255502d503f31a09b5e3d7b5b6cd58e5622c21813ac2729d91724ce0",
+   "report": [
+    "gametheory/research/r34/audit-gt_beacon.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [],
+    "basis": "R34 re-audit loop (D-GT-37, D-GT-41): independent re-audits with a DVM proof of concept per finding, fixed and re-audited until 0 critical / high / medium were open (rft GT-B21 'Earlier: PARTLY (R34 readiness...)'; gametheory/contracts/README.md section 12); stated low residuals in D-GT-42. Installed on mainnet by run r34-mainnet-v3 / r34-pool-mainnet-1 with these bytes (harness/runtime/gt_retired_mainnet.json, status live)"
+   }
+  },
+  {
+   "file": "gt_pool.bas",
+   "version": "gt_pool v3",
+   "sha256": "2643c5a99b55d5e21af2ec4d3b6b5df92ff2bec70a9bb255bf9154c2fe2ed1c9",
+   "report": [
+    "gametheory/research/r34/audit-gt_pool.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [],
+    "basis": "R34 re-audit loop (D-GT-37, D-GT-41): independent re-audits with a DVM proof of concept per finding, fixed and re-audited until 0 critical / high / medium were open (rft GT-B21 'Earlier: PARTLY (R34 readiness...)'; gametheory/contracts/README.md section 12); stated low residuals in D-GT-42. Installed on mainnet by run r34-mainnet-v3 / r34-pool-mainnet-1 with these bytes (harness/runtime/gt_retired_mainnet.json, status live)"
+   }
+  },
+  {
+   "file": "r34/gt_pool_v3.bas",
+   "version": "gt_pool v3 (byte-identical archive of gt_pool.bas)",
+   "sha256": "2643c5a99b55d5e21af2ec4d3b6b5df92ff2bec70a9bb255bf9154c2fe2ed1c9",
+   "report": [
+    "gametheory/research/r34/audit-gt_pool.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [],
+    "basis": "R34 re-audit loop (D-GT-37, D-GT-41): independent re-audits with a DVM proof of concept per finding, fixed and re-audited until 0 critical / high / medium were open (rft GT-B21 'Earlier: PARTLY (R34 readiness...)'; gametheory/contracts/README.md section 12); stated low residuals in D-GT-42. Installed on mainnet by run r34-mainnet-v3 / r34-pool-mainnet-1 with these bytes (harness/runtime/gt_retired_mainnet.json, status live)"
+   }
+  },
+  {
+   "file": "r34/gt_attest_v4.bas",
+   "version": "gt_attest v4",
+   "sha256": "4de695a0a0612c6a3a38d3580d77a28d0d02d093d2b5fd1bbde546c2247969ff",
+   "report": [
+    "gametheory/contracts/r34/gt_attest_v4.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [],
+    "basis": "R34 closure rounds (D-GT-57, D-GT-59): the last independent audit of this version left 0 open findings (rft section 13, 2026-11-20 ~21:30 CLOSURE ROUND 3, and D-GT-59 'at 0 findings after closure round 3'). Installed on mainnet by run r34e-mainnet-v4 / r34e-pool-mainnet-v4 with these bytes, code guard byte-identical (harness/runtime/gt_retired_mainnet.json, status live); last round: Audit round 6 (AUD-ATT4-R6-01..03, info, FIXED in documentation, source unchanged)"
+   }
+  },
+  {
+   "file": "r34/gt_audit_v34.bas",
+   "version": "gt_audit v3.4",
+   "sha256": "69dede3471409b2a7ce7cc9596c1a008d588205a175c5e8cd2c68816ce871f10",
+   "report": [
+    "gametheory/contracts/r34/gt_audit_v34.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [
+     "E2-02 (ACCEPTED, gt_audit_v34.md INDEPENDENT AUDIT E2)"
+    ],
+    "basis": "R34 closure rounds (D-GT-57, D-GT-59): the last independent audit of this version left 0 open findings (rft section 13, 2026-11-20 ~21:30 CLOSURE ROUND 3, and D-GT-59 'at 0 findings after closure round 3'). Installed on mainnet by run r34e-mainnet-v4 / r34e-pool-mainnet-v4 with these bytes, code guard byte-identical (harness/runtime/gt_retired_mainnet.json, status live); last rounds: R3D, R5D, E2 (E2-02 ACCEPTED: a keeper is needed only when --audit-pw > 0)"
+   }
+  },
+  {
+   "file": "r34/gt_prize_v32.bas",
+   "version": "gt_prize v3.2",
+   "sha256": "771f66c7db1a4a1bcd9308046ae5aeb2e5607fa0a8fdcd29ec5a2e5fe6ad4aeb",
+   "report": [
+    "gametheory/contracts/r34/gt_prize_v32.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [],
+    "basis": "R34 closure rounds (D-GT-57, D-GT-59): the last independent audit of this version left 0 open findings (rft section 13, 2026-11-20 ~21:30 CLOSURE ROUND 3, and D-GT-59 'at 0 findings after closure round 3'). Installed on mainnet by run r34e-mainnet-v4 / r34e-pool-mainnet-v4 with these bytes, code guard byte-identical (harness/runtime/gt_retired_mainnet.json, status live); last round: Independent audit round 5 (AUD5-P1, no contract change)"
+   }
+  },
+  {
+   "file": "r34/gt_service_v31.bas",
+   "version": "gt_service v3.1",
+   "sha256": "34f2e2a9717e1602615002ac0eb5aec2216e11644979658339a93b2cb9e3fa44",
+   "report": [
+    "gametheory/contracts/r34/gt_service_v31.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [],
+    "basis": "R34 closure rounds (D-GT-57, D-GT-59): the last independent audit of this version left 0 open findings (rft section 13, 2026-11-20 ~21:30 CLOSURE ROUND 3, and D-GT-59 'at 0 findings after closure round 3'). Installed on mainnet by run r34e-mainnet-v4 / r34e-pool-mainnet-v4 with these bytes, code guard byte-identical (harness/runtime/gt_retired_mainnet.json, status live); last rounds: 6 (AUD6-S1 fixed) and 7 (AUD7-S1, sidecar only)"
+   }
+  },
+  {
+   "file": "r34/gt_pool_v4.bas",
+   "version": "gt_pool v4",
+   "sha256": "be3d9900cb48d8cfb7e460f5c4157b5eaa49f0957a3db7892e22b9478ef95c68",
+   "report": [
+    "gametheory/research/r34/pool-v4-reaudit.md",
+    "gametheory/contracts/gt_pool.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [],
+    "basis": "R34 closure rounds (D-GT-57, D-GT-59): the last independent audit of this version left 0 open findings (rft section 13, 2026-11-20 ~21:30 CLOSURE ROUND 3, and D-GT-59 'at 0 findings after closure round 3'). Installed on mainnet by run r34e-mainnet-v4 / r34e-pool-mainnet-v4 with these bytes, code guard byte-identical (harness/runtime/gt_retired_mainnet.json, status live); contract: Independent audit round 3 (R34c), 0 findings left open (pool-v4-reaudit.md)"
+   }
+  },
+  {
+   "file": "r34/gt_beacon_v3.bas",
+   "version": "gt_beacon v3",
+   "sha256": "c3f2eff85376560dba93816b872ef32dd10f4ce036f8eb4b93f9c1926779f7f2",
+   "report": [
+    "gametheory/research/r34/pool-v4-reaudit.md",
+    "gametheory/contracts/gt_beacon.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [],
+    "basis": "R34 closure rounds (D-GT-57, D-GT-59): the last independent audit of this version left 0 open findings (rft section 13, 2026-11-20 ~21:30 CLOSURE ROUND 3, and D-GT-59 'at 0 findings after closure round 3'). Installed on mainnet by run r34e-mainnet-v4 / r34e-pool-mainnet-v4 with these bytes, code guard byte-identical (harness/runtime/gt_retired_mainnet.json, status live); audited with gt_pool v4 (pool-v4-reaudit.md rounds 1-3)"
+   }
+  }
+ ]
+}

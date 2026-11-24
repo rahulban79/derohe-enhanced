@@ -1,7 +1,6 @@
 package walletapi
 
 import (
-	"fmt"
 	"math/big"
 	"strconv"
 
@@ -82,7 +81,7 @@ rebuild_tx:
 		if !pick_ring_order(crand, witness_index, used_orders, func(wi []int) string {
 			return ring_order_key(wi, sender, receiver, rings[t][2:])
 		}) {
-			fmt.Printf("TX could not be built: payload %d would reuse the blinding scalar of an earlier payload (same ring, same order); send fewer transfers to this destination per transaction or use a larger ringsize\n", t)
+			logger.Error(nil, "TX could not be built: a payload would reuse the blinding scalar of an earlier payload (same ring, same order); send fewer transfers to this destination per transaction or use a larger ringsize", "payload", t) // r34 INF-G9: was stdout
 			return nil
 		}
 
@@ -283,7 +282,7 @@ rebuild_tx:
 		if tx.Payloads[t].Proof.Verify(tx.Payloads[t].SCID, scid_map_t[tx.Payloads[t].SCID], &tx.Payloads[t].Statement, tx.GetHash(), tx.Payloads[t].BurnValue) {
 			//fmt.Printf("TX verified with proof successfuly %s  burn_value %d\n", tx.GetHash(), tx.Payloads[t].BurnValue)
 		} else {
-			fmt.Printf("TX verification failed, did u try sending more than you have !!!!!!!!!!\n")
+			logger.Error(nil, "TX verification failed, did u try sending more than you have") // r34 INF-G9: was stdout
 			return nil
 		}
 		scid_map_t[tx.Payloads[t].SCID] = scid_map_t[tx.Payloads[t].SCID] + 1

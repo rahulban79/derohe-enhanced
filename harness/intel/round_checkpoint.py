@@ -28,6 +28,11 @@ r30 (B252, §2.22 pause/resume): the brief and the state also carry what a stopp
   due       the timed due-actions ledger round_state/<round>_DUE.json: overdue first, in due order (RC8)
 KAT RC7 / RC8 in harness/kat/test_round_checkpoint_r25.py; the pause/resume tool is harness/intel/round_pause.py
 (ROUND_CKPT_PERSIST overrides the persist dir for the KAT).
+
+r34 WS1 (child rft §4 goal 6, §6 step G): the brief carries the standing objective O9 (lock-up incentives / circulating
+supply, never emission) and the step-G state read from harness/runtime/gt_objectives_mainnet.json: the record's round
+and time, its verdict, the tensions still UNMEASURED and the checks PENDING, so a resumed round runs step G (gt_coherence
+--write -> gate G37 -> page) before it publishes the page. KAT: harness/kat/test_gt_objective_coherence_r34.py (OCR).
 """
 if __name__ == '__main__' and {'-h', '--help'} & set(__import__('sys').argv[1:]):   # r27 B120: usage, exit 0, nothing run or written
     print(__doc__ or 'usage: see the header of this file')
@@ -530,8 +535,46 @@ def snapshot():
     det, bound = jobs(proc_rows(), os.getpid(), [str(SCRATCH_ROOT), str(REPO), str(PERSIST)])
     s['jobs'] = {'detached': det, 'session_bound': bound}
     s['due'] = load_due(cur)
+    s['objectives'] = objectives_state()                                 # r34 WS1: O9 + step G
     s['steps'] = sticky_steps([{'step': n, 'done': bool(f(s))} for n, f in STEPS], previous_steps(cur))
     return s
+
+
+O9_LINE = ('O9 lock-up incentives (standing, R34+): locks hold CIRCULATING supply for their duration, burns remove it; '
+           'neither changes emission or total_supply (D-21); a lock earns only the credit boost on proven work paid from real '
+           'inflow (R2, no APR/yield), operator stake 0 while outsiders are credited (R4), ours/external split on every figure (R5)')
+
+
+def objectives_state(repo=None):
+    """the step-G state for the brief, from the record only (never recomputed here). Pure but for one file read."""
+    p = Path(repo or REPO) / 'harness/runtime/gt_objectives_mainnet.json'
+    try:
+        r = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {'present': False, 'o9': False}
+    sg, sm = r.get('step_G') or {}, r.get('summary') or {}
+    return {'present': True, 'o9': 'O9' in (r.get('objectives') or {}), 'round': sg.get('round'), 'ran_at': sg.get('ran_at'),
+            'verdict': sm.get('verdict'), 'pending': sm.get('pending') or [], 'failed': sm.get('failed') or [],
+            'tensions': sm.get('tensions'), 'proven': sm.get('tensions_proven')}
+
+
+def objectives_md(o, round_id):
+    """the brief's lines for O9 and step G. Pure."""
+    L = ['', '## Standing objective O9 and step G (child rft §4 goal 6, §6 step G; gate G37)', '', f'- {O9_LINE}']
+    if not o or not o.get('present'):
+        L.append('- step G: NOT RUN (no harness/runtime/gt_objectives_mainnet.json): run `python3 -I harness/gametheory/gt_coherence.py '
+                 '--write`, then `python3 -I harness/gametheory/gt_gate.py --g37`, then regenerate the page')
+        return L
+    cur = o.get('round') == round_id
+    L.append(f"- step G: record of round {o.get('round')} at {o.get('ran_at')}{'' if cur else ' (NOT this round: re-run step G)'}; "
+             f"verdict {o.get('verdict')}; tensions proven {o.get('proven')}/{o.get('tensions')}; O9 in the map: {'yes' if o.get('o9') else 'NO'}")
+    if o.get('failed'):
+        L.append(f"- step G FAILED items: {', '.join(o['failed'])}")
+    if o.get('pending'):
+        L.append(f"- step G pending (UNMEASURED / PENDING): {', '.join(o['pending'])}")
+    L.append('- before the page is published: `coherence_feeds.py --attach` -> `gt_coherence.py --write` -> `gt_gate.py --g37` and '
+             '`--g38` -> `artifacts/src/gen_gametheory.py` (r34 integration: the WS2-WS5 records feed step G)')
+    return L
 
 
 def resume_md(s):
@@ -584,6 +627,7 @@ def resume_md(s):
     L += ['', '## Commits since the round base', ''] + [f'- {c}' for c in s['commits_since_base'][:60]]
     L += ['', '## Pipeline runs (newest last)', ''] + [f"- {r['run']}: {'full' if r['full'] else 'project-only'} {'PASS' if r['pass'] else 'not PASS'}" for r in s['pipeline_runs']]
     L += ['', '## User instructions captured this round (verbatim, to be folded into dero-rft.md §2)', ''] + [f'- {p}' for p in s['rft_addendum']]
+    L += objectives_md(s.get('objectives'), s['round'])          # r34 WS1: O9 + step G
     notes = OUT / f"{s['round']}_NOTES.md"   # r25: the coordinator's handoff notes, appended verbatim
     if notes.exists():
         L += ['', notes.read_text()]

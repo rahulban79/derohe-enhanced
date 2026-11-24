@@ -34,6 +34,7 @@ func TestR29LazyFamiliesOnAFreshPage(t *testing.T) {
 			Name      string `json:"name"`
 			Type      string `json:"type"`
 			In_scrape *bool  `json:"in_scrape"`
+			Lazy      string `json:"lazy"`
 		} `json:"families"`
 	}
 	if err := json.Unmarshal(raw, &reg); err != nil {
@@ -47,6 +48,9 @@ func TestR29LazyFamiliesOnAFreshPage(t *testing.T) {
 		lazy++
 		if f.Type == "vmhistogram" || f.Type == "histogram" {
 			continue // empty histograms print nothing (library design)
+		}
+		if f.Lazy == "labelled" {
+			continue // r34: per-SCID labelled counters, created on the first SC outcome (metric_registry LAZY_LABELLED)
 		}
 		if !regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(f.Name) + `[{ ]`).MatchString(page) {
 			missing = append(missing, f.Name)

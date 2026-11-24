@@ -409,7 +409,7 @@ def flow_spec(cid, title, hops):
 
 
 # the architectural tier of each first-party package (r33: shared by the import graph and the layered overview)
-PKG_TIER = {'cmd': 'binaries', 'tools': 'binaries', 'p2p': 'network', 'blockchain': 'consensus', 'dvm': 'consensus', 'block': 'consensus',
+PKG_TIER = {'cmd': 'binaries', 'tools': 'binaries', 'testnet': 'binaries', 'p2p': 'network', 'blockchain': 'consensus', 'dvm': 'consensus', 'block': 'consensus',
             'walletapi': 'wallet', 'rpc': 'wire', 'transaction': 'wire', 'proof': 'wire',
             'cryptography': 'primitives', 'astrobwt': 'primitives', 'pow': 'primitives',
             'config': 'foundation', 'globals': 'foundation', 'metrics': 'foundation', 'glue': 'foundation',

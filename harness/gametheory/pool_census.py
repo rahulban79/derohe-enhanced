@@ -6,11 +6,29 @@ gametheory/contracts/gt_pool.bas census()). One epoch of follow-mode proving hol
 (research gametheory/research/r33_forensics_and_security.md: threshold 0.40 with >= 360 proven normal miniblocks), so
 the counts are summed over every epoch the contract holds, read-only with DERO.GetSC, and the alarm is evaluated only
 when the sample is large enough. The KeyHash is a miner key hash (public in every block); no address is resolved.
+The census keys are the same in gt_pool v2 (R33) and v3 (R34). For a v3 pool (`ver` = 3) the inflow provenance is
+reported too (R34 ALT-N3-a): per epoch the net entry-fee (Ff), sponsor (Fs) and rollover (Fr) parts of the pot, the
+prover fees (Fp) and what was rolled out (Fo), and the totals inF/inS/outP/outC, so the entry-fee share of every pot
+is read from the contract, not from a page.
 
   python3 -I harness/gametheory/pool_census.py --scid <pool scid> [--rpc 127.0.0.1:10102] [--out FILE]
-Exit 0 no alarm · 4 alarm · 3 sample too small · 2 bad input.
+                                              [--second-rpc 127.0.0.1:20102]
+Exit 0 no alarm · 4 alarm · 3 sample too small · 2 bad input or refused (below a node floor, the nodes name different
+blocks at the pinned topoheight) · 5 no contract installed under the SCID · 6 --second-rpc: the nodes differ.
+
+R34 GT-B88 / GT-B90 (D-GT-75): the read is refused below the node floor (gtlib.node_floor). --second-rpc reads both nodes
+at ONE pinned topoheight (pool_audit.shared_read_at: min(tips) - 8, refused below the max of both node floors) and the
+record carries both nodes' values, the field-by-field diff and `match`; any difference is refused (exit 6).
+
+r34c GT-B53: only the keys the census and the provenance read are fetched (keysprefix CENSUS_PREFIXES, in pages,
+harness/gametheory/sc_node_read.py read_vars, all at one topoheight) instead of the whole contract, whose pr<h>
+keys grow with every proven block; `installed` must be true.
 """
 import argparse, json, re, sys, urllib.request
+from pathlib import Path
+
+# k<e>_<keyhash>, kn<e>, km<e> (census); F<x><e> (provenance per epoch); ver, inF/inS, outP/outC, burned (totals)
+CENSUS_PREFIXES = ('k', 'F', 'ver', 'in', 'out', 'burned')
 
 THRESHOLD, MIN_SAMPLE = 0.40, 360
 
@@ -26,6 +44,21 @@ def census(stringkeys):
     return {'epochs': sorted(epochs), 'kn': sum(counts.values()), 'counts': counts}
 
 
+def provenance(stringkeys):
+    """v3 only (None for v2): {'epochs': {e: {Ff, Fs, Fr, Fp, Fo}}, 'totals': {inF, inS, outP, outC, burned},
+    'entry_fee_share': Ff / (Ff + Fs) over every epoch (rollover is internal)}"""
+    if int(stringkeys.get('ver', 2) or 2) < 3:
+        return None
+    eps = {}
+    for k, v in stringkeys.items():
+        m = re.fullmatch(r'F([fsrpo])(\d+)', k)
+        if m:
+            eps.setdefault(int(m.group(2)), {x: 0 for x in ('Ff', 'Fs', 'Fr', 'Fp', 'Fo')})['F' + m.group(1)] = int(v)
+    tot = {k: int(stringkeys.get(k, 0) or 0) for k in ('inF', 'inS', 'outP', 'outC', 'burned')}
+    ff, fs = sum(x['Ff'] for x in eps.values()), sum(x['Fs'] for x in eps.values())
+    return {'epochs': {e: eps[e] for e in sorted(eps)}, 'totals': tot, 'entry_fee_share': round(ff / (ff + fs), 4) if ff + fs else None}
+
+
 def verdict(c):
     top = sorted(c['counts'].values(), reverse=True)
     share = top[0] / c['kn'] if c['kn'] else 0.0
@@ -34,22 +67,131 @@ def verdict(c):
             'top5': top[:5], 'threshold': THRESHOLD, 'min_sample': MIN_SAMPLE, 'state': state}
 
 
+def _scread():
+    """harness/gametheory/sc_node_read.py (r34c GT-B53), loaded by path: next to this file, else under the working
+    directory or on sys.path (a KAT runs a mutated copy of this file from a temporary directory)"""
+    import importlib.util as _iu
+    here = Path(__file__).resolve().parent / 'sc_node_read.py'
+    cands = [here, Path.cwd() / 'harness/gametheory/sc_node_read.py'] + [Path(x) / 'sc_node_read.py' for x in sys.path if x]
+    sp = _iu.spec_from_file_location('sc_node_read', next((c for c in cands if c.is_file()), here))
+    m = _iu.module_from_spec(sp)
+    sp.loader.exec_module(m)
+    return m
+
+
+def _pa():
+    """harness/gametheory/pool_audit.py (R34 GT-B87 shared_read_at / field_diff), loaded by path like _scread"""
+    import importlib.util as _iu
+    here = Path(__file__).resolve().parent / 'pool_audit.py'
+    cands = [here, Path.cwd() / 'harness/gametheory/pool_audit.py'] + [Path(x) / 'pool_audit.py' for x in sys.path if x]
+    sp = _iu.spec_from_file_location('pool_audit_census', next((c for c in cands if c.is_file()), here))
+    m = _iu.module_from_spec(sp)
+    sp.loader.exec_module(m)
+    return m
+
+
+def node_rpc(hostport, m, p):
+    """one read-only JSON-RPC call to hostport (Content-Type application/json)"""
+    q = {'jsonrpc': '2.0', 'id': 1, 'method': m}
+    if p is not None:
+        q['params'] = p
+    req = urllib.request.Request(f'http://{hostport}/json_rpc', data=json.dumps(q).encode(), headers={'Content-Type': 'application/json'})
+    d = json.load(urllib.request.urlopen(req, timeout=30))
+    if 'error' in d:
+        raise RuntimeError(f"{m}: {d['error'].get('message')}")
+    return d['result']
+
+
+def failover_rpc(hostport, m, p, log=None, gl=None):
+    """R34 GT-B93: a single-node census read through gtlib.rpc_read (node 1, then node 2 on an error; logged with the
+    node that answered) when hostport is node 1's default and the method a failover read (GetInfo / GetSC); anything
+    else goes to hostport alone (node_rpc). The two-node mode (read_two) never uses this: it must read each node."""
+    gl = gl or _pa()._gtl()
+    if hostport == gl.READ_NODES[0] and m in gl.READ_FAILOVER_METHODS:
+        return gl.rpc_read(m, p, log=log)
+    return node_rpc(hostport, m, p)
+
+
+def read_census(call, scid, topoheight=None, scr=None):
+    """the census verdict (and v3 provenance) of the pool at one topoheight (None: the tip). call(method, params)."""
+    scr = scr or _scread()
+    sk = scr.read_vars(call, scid, prefixes=CENSUS_PREFIXES, topoheight=topoheight, strict=True)['stringkeys']
+    v = verdict(census(sk))
+    pv = provenance(sk)
+    if pv:
+        v['provenance'] = pv
+    return v
+
+
+def read_one(hostport, scid, call=None):
+    """R34 GT-B88: the census at this node's tip, refused (gtlib.BelowFloor) when the tip lies under the node floor.
+    R34 GT-B93: by default the reads fail over (failover_rpc) and read_at.answered_by names the node(s) that answered."""
+    PA = _pa()
+    log = None
+    if call is None:
+        log, gl = [], PA._gtl()
+        call = lambda hp, m, p: failover_rpc(hp, m, p, log=log, gl=gl)   # noqa: E731
+    info = call(hostport, 'DERO.GetInfo', None) or {}
+    fl = PA.node_floor_of(info, hostport)
+    if fl is not None:
+        PA._gtl().floor_check(hostport, int(info['height']), floor=fl)
+    v = read_census(lambda m, p: call(hostport, m, p), scid, int(info['topoheight']))
+    v['read_at'] = {'topoheight': int(info['topoheight']), 'height': int(info['height']), 'floor': fl}
+    if log is not None:
+        v['read_at']['answered_by'] = sorted({str(e.get('node')) for e in log if e.get('ok')})
+    return v
+
+
+def read_two(n1, n2, scid, call=None, settle=None):
+    """R34 GT-B90: the census on node 1 and node 2 at ONE pinned topoheight (pool_audit.shared_read_at: refused below the
+    max of both node floors or when the nodes name different blocks there); one record with both nodes' values, the
+    field diff and match (a mismatch is refused by main, exit 6)."""
+    call = call or node_rpc
+    PA = _pa()
+    at = PA.shared_read_at([n1, n2], call, settle=PA.SETTLE if settle is None else settle)
+    vs = [read_census(lambda m, p, n=n: call(n, m, p), scid, at['topoheight']) for n in (n1, n2)]
+    d = PA.field_diff(vs[0], vs[1])
+    return {'two_node': True, 'tool': 'pool_census', 'read_at': {k: at[k] for k in ('topoheight', 'height', 'floor', 'block12')},
+            'nodes': at['nodes'], 'values': vs, 'match': not d, 'diff_n': len(d), 'diff': d[:200],
+            'state': vs[0]['state'] if not d else 'MISMATCH'}
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--scid', required=True)
     ap.add_argument('--rpc', default='127.0.0.1:10102')
+    ap.add_argument('--second-rpc', default=None, help='R34 GT-B90: node 2 (127.0.0.1:20102): both nodes at one pinned '
+                    'topoheight, one record with both values; exit 6 on any difference')
     ap.add_argument('--out', default=None)
     a = ap.parse_args(argv)
     if not re.fullmatch(r'[0-9a-f]{64}', a.scid.lower()):
         print('a SCID is 64 hex digits'); return 2
-    q = {'jsonrpc': '2.0', 'id': 1, 'method': 'DERO.GetSC', 'params': {'scid': a.scid.lower(), 'variables': True, 'code': False}}
-    req = urllib.request.Request(f'http://{a.rpc}/json_rpc', data=json.dumps(q).encode(), headers={'Content-Type': 'application/json'})
-    sk = json.load(urllib.request.urlopen(req, timeout=30))['result'].get('stringkeys') or {}
-    v = verdict(census(sk))
-    if a.out:
-        open(a.out, 'w').write(json.dumps(v, indent=1))
+    scr = _scread()
+    PA = _pa()
+    try:
+        if a.second_rpc:
+            r2 = read_two(a.rpc, a.second_rpc, a.scid.lower())
+            if a.out:
+                open(a.out, 'w').write(json.dumps(r2, indent=1))
+            print(f"pool census on 2 nodes at topoheight {r2['read_at']['topoheight']} (height {r2['read_at']['height']}, "
+                  f"floor {r2['read_at']['floor']}): " + (f"identical, {r2['values'][0]['miniblocks']} miniblocks, top share "
+                  f"{r2['values'][0]['top_share']:.3f}: {r2['state']}" if r2['match'] else
+                  f"REFUSED: the nodes differ in {r2['diff_n']} field(s): {r2['diff'][:5]}"))
+            if not r2['match']:
+                return 6
+            v, pv = r2['values'][0], r2['values'][0].get('provenance')
+        else:
+            v = read_one(a.rpc, a.scid.lower())
+            pv = v.get('provenance')
+            if a.out:
+                open(a.out, 'w').write(json.dumps(v, indent=1))
+    except scr.NotInstalled as ex:
+        print(ex); return 5
+    except (PA._gtl().BelowFloor, PA.NodeMismatch) as ex:
+        print(f'refused: {ex}'); return 2
     print(f"pool census: epochs {v['epochs']}, {v['miniblocks']} miniblocks, {v['keyhashes']} KeyHashes, top share "
-          f"{v['top_share']:.3f} (threshold {THRESHOLD}, sample >= {MIN_SAMPLE}): {v['state']}")
+          f"{v['top_share']:.3f} (threshold {THRESHOLD}, sample >= {MIN_SAMPLE}): {v['state']}"
+          + (f"; provenance totals {pv['totals']}, entry-fee share {pv['entry_fee_share']}" if pv else ''))
     return {'no alarm': 0, 'ALARM': 4, 'sample too small': 3}[v['state']]
 
 

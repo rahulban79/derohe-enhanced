@@ -228,3 +228,20 @@ func GetInfoR25(ctx context.Context) (result GetInfo_Result_R25, err error) {
 	}
 	return
 }
+
+// check_scid_hex (r34 DVM-I2) refuses an SCID string that is not exactly 64 hex digits; crypto.HashHexToHash maps
+// every such string to the zero hash silently. The empty string is refused too (0 characters): GetSC calls it for
+// every request, so GetSC scid "" answers -32602 (TestR34GetSCMalformedScidRefused); GetGasEstimate calls it only
+// when SC_ID is set (an install estimate has no SC_ID). r34c GT-B55: this comment said "" was left to the caller.
+func check_scid_hex(method, scid string) error {
+	if len(scid) != 64 {
+		return refuse_input(method, "scid", fmt.Sprintf("%d characters, want 64 hex digits", len(scid)))
+	}
+	for i := 0; i < len(scid); i++ {
+		c := scid[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return refuse_input(method, "scid", "not hex")
+		}
+	}
+	return nil
+}

@@ -14,6 +14,11 @@
   G13 r33: every chart (svg.chart) has its text alternative: role=img, a <title> and a <desc> named by aria-labelledby,
       and a data table with one row per bar (chartkit.audit; a page without a chart passes)
   G14 r33 (browser only): no horizontal page scroll at any --width (a wide table or diagram scrolls in its own box)
+  G15 r34 WS1 (game-theory page sections; a page without them passes): #objectives with the objective map holds the
+      tree (svg role=img, title, desc), the 36 matrix cells (each tension linked to its rule row #rule-Rn), the rows
+      R1..R9, the K1..K5 gauges with data-ours / data-external and a pill each, and the three limits; #supply, #omv and
+      #auditsec (WS2-WS4 sections), where present, carry pills and every data-kpi element in them the ours / external split;
+      the row is listed only on a page that has one of these sections
   exit 0 all PASS · 3 any FAIL. --ledger appends one row per gate (markdown table) for a living ledger.
 """
 if __name__ == '__main__' and {'-h', '--help'} & set(__import__('sys').argv[1:]):   # r27 B120: usage, exit 0, nothing run or written
@@ -90,6 +95,52 @@ def browser(h, width):
     return (json.loads(_html.unescape(m.group(1))) if m else {'missing': True, 'stderr': r.stderr[-300:]}), r.stdout
 
 
+def _section(h, sid):
+    m = re.search(r'<section id="' + re.escape(sid) + r'"[^>]*>(.*?)</section>', h, re.S)
+    return m.group(1) if m else None
+
+
+def gt_sections_audit(h):
+    """G15 (static): (ok, detail) for the game-theory page sections. Pure."""
+    bad, seen = [], []
+    s = _section(h, 'objectives')
+    if s is not None and 'data-gt-objectives="1"' in s:
+        seen.append('objectives')
+        t = re.search(r'<figure class="diagram" id="ob-tree">.*?</figure>', s, re.S)
+        if not t or not re.search(r'<svg[^>]*role="img"', t.group(0)) or '<title' not in t.group(0) or '<desc' not in t.group(0):
+            bad.append('objective tree missing or without its text alternative')
+        cells = re.findall(r'<td class="mx[^"]*" data-pair="(O\d-O\d)" data-v="([CNT])"([^>]*)>(.*?)</td>', s, re.S)
+        if len({c[0] for c in cells}) != 36:
+            bad.append(f'{len({c[0] for c in cells})} matrix cells, not 36')
+        rules = set(re.findall(r'<tr id="rule-(R\d)">', s))
+        for pair, v, attrs, body in cells:
+            if 'class="ct ' not in body:
+                bad.append(f'{pair} without its evidence pill')
+            if v == 'T':
+                rs = re.search(r'data-rule="([^"]+)"', attrs)
+                if not rs or any(r not in rules or f'href="#rule-{r}"' not in body for r in rs.group(1).split('/')):
+                    bad.append(f'{pair}: a tension not linked to its rule row')
+        if rules != {f'R{i}' for i in range(1, 10)}:
+            bad.append(f'rule rows {sorted(rules)}')
+        g = re.findall(r'<figure class="gtile kgauge" id="ob-(K\d)"[^>]*data-ours="[^"]*" data-external="[^"]*"[^>]*>(.*?)</figure>', s, re.S)
+        if sorted(k for k, _ in g) != ['K1', 'K2', 'K3', 'K4', 'K5'] or any('class="ct ' not in b for _, b in g):
+            bad.append(f'KPI gauges {[k for k, _ in g]} (each needs its split and a pill)')
+        if len(set(re.findall(r'data-limit="([\w-]+)"', s))) != 3:
+            bad.append('the three limits are not all stated')
+    for sid in ('supply', 'omv', 'auditsec'):
+        s = _section(h, sid)
+        if s is None:
+            continue
+        seen.append(sid)
+        if 'class="ct ' not in s:
+            bad.append(f'#{sid} has no evidence pill')
+        for tag in re.findall(r'<[^>]*\bdata-kpi="[^"]*"[^>]*>', s):
+            if 'data-ours=' not in tag or 'data-external=' not in tag:
+                bad.append(f'#{sid}: a KPI without the ours / external split')
+                break
+    return (not bad), (f"sections {seen or 'none (passes)'}" + (f': {bad[:4]}' if bad else ''))
+
+
 def run(page, label='manual', ledger=None, widths=(1280,), use_browser=True):
     h = Path(page).read_text()
     res = []
@@ -151,6 +202,9 @@ def run(page, label='manual', ledger=None, widths=(1280,), use_browser=True):
     ch = chk.audit(h)
     res.append(('G13 every chart has a text alternative', ch['ok'], f"{ch['charts']} chart(s), {len(ch['bad'])} without a full text alternative"
                 + (f": {ch['bad'][:4]}" if ch['bad'] else '')))
+    ok15, d15 = gt_sections_audit(h)
+    if not d15.startswith('sections none'):    # listed only on a page that has the sections (other pages: no row)
+        res.append(('G15 game-theory sections: objective map, matrix, KPI splits', ok15, d15))
     if use_browser:
         hs = {w: (probes.get(w) or {}).get('hscroll') for w in widths}
         ok14 = all(isinstance(v, (int, float)) and v <= 1 for v in hs.values())

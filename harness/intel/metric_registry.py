@@ -65,6 +65,11 @@ LAZY_BY_DESIGN = (
     'tx_propagation_duration_histogram_seconds',                                     # a transaction seen
     'sc_exec_seconds', 'sc_gas_compute_used', 'sc_gas_storage_used',                  # r31 B288: an SC tx executed
 )
+# r34 (go-infra W34-11): per-SCID labelled counters are created by GetOrCreateCounter on the first SC outcome of a
+# tracked contract (glue/dvmobs/scid_r34.go); their label sets are unknown at start, so a fresh scrape cannot show them.
+# They carry "lazy": "labelled" in the registry (the R29 fresh-page test skips those rows); K7 checks each is a counter.
+LAZY_LABELLED = ('sc_scid_calls_total', 'sc_scid_entrypoint_calls_total', 'sc_scid_gas_compute_total',
+                 'sc_scid_gas_storage_total', 'sc_scid_reverts_total')
 
 
 def absent_families(reg, scrape_text):
@@ -74,7 +79,8 @@ def absent_families(reg, scrape_text):
     src = [e['name'] for e in reg.get('families', []) if e.get('source') not in ('dynamic', 'vendored', None)
            and not e['name'].startswith(UPSTREAM)]
     miss = sorted(n for n in src if n not in live)
-    return [n for n in miss if n not in LAZY_BY_DESIGN], [n for n in miss if n in LAZY_BY_DESIGN]
+    lazy = LAZY_BY_DESIGN + LAZY_LABELLED
+    return [n for n in miss if n not in lazy], [n for n in miss if n in lazy]
 # r31 d4 (rft §7 B285): why a source-declared family is read by no intel tool, said on purpose (K8; detectors.py)
 NOT_READ_CATEGORIES = {
     'diagnostic': 'an operator drill-down or dashboard series: no harness decision depends on it',
@@ -283,6 +289,8 @@ def build(root, scrape_text, old=None):
         e['unit'] = unit_of(name)
         e['area'] = (area_of(e['source'], areas) if e['source'] not in ('dynamic', 'vendored') else None) or area_by_prefix(name)
         e['in_scrape'] = name in live
+        if name in LAZY_LABELLED:                                              # r34: per-SCID, created on first use
+            e['lazy'] = 'labelled'
         if name in notes:
             e['not_read'] = notes[name]
         fams.append(e)
@@ -319,6 +327,9 @@ def check(reg, root=ROOT, scrape_text=None, docs=False):
     for n in LAZY_BY_DESIGN:                                                   # r30 (B152)
         if (names.get(n) or {}).get('type') != 'vmhistogram':
             probs.append(('K7', f'LAZY_BY_DESIGN entry {n} is not a registered vmhistogram (stale allow-list)'))
+    for n in LAZY_LABELLED:                                                    # r34 (go-infra)
+        if (names.get(n) or {}).get('type') != 'counter' or (names.get(n) or {}).get('lazy') != 'labelled':
+            probs.append(('K7', f'LAZY_LABELLED entry {n} is not a registered counter marked lazy=labelled (stale allow-list)'))
     for n, e in names.items():                                                 # r31 d4 (B285)
         if 'not_read' in e:
             pr = not_read_problem(e['not_read'], n, names)

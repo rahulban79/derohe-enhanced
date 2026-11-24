@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/creachadair/jrpc2"
@@ -35,16 +36,33 @@ type ApplicationData struct {
 	RegisteredEvents map[rpc.EventType]bool
 	// RegisteredEvents only init when accepted by user
 	OnClose      chan bool     `json:"-"` // used to inform when the Session disconnect
-	isRequesting bool          `json:"-"`
+	isRequesting uint32        `json:"-"` // r34h GT-B54: atomic (0/1); read by removeApplicationOfSession without handlerMutex
 	limiter      *rate.Limiter `json:"-"` // rate limit requests from the application
 }
 
 func (app *ApplicationData) SetIsRequesting(value bool) {
-	app.isRequesting = value
+	var v uint32
+	if value {
+		v = 1
+	}
+	atomic.StoreUint32(&app.isRequesting, v)
+}
+
+// notifyClose tells a pending permission prompt that the session closed. r34h GT-B54: never blocks. Upstream sent on
+// an unbuffered channel whenever IsRequesting was true, so when the handler was not waiting on OnClose (a handler
+// that answers at once, between SetIsRequesting(true) and (false)) the send blocked for ever: the session goroutine
+// leaked and the application stayed in x.applications (TestXSWDRateLimit "There should be no applications left",
+// 1 of 10 runs). OnClose is buffered (1): a prompt that reads it later still gets the signal; a second signal while
+// one is pending is dropped (one is enough).
+func (app *ApplicationData) notifyClose() {
+	select {
+	case app.OnClose <- true:
+	default:
+	}
 }
 
 func (app *ApplicationData) IsRequesting() bool {
-	return app.isRequesting
+	return atomic.LoadUint32(&app.isRequesting) == 1
 }
 
 type RPCResponse struct {
@@ -171,7 +189,7 @@ type XSWD struct {
 	context        *rpcserver.WalletContext
 	wallet         *walletapi.Wallet_Disk
 	rpcHandler     handler.Map
-	running        bool
+	running        uint32   // r34h GT-B54: atomic (1 = running); Stop writes it while handler goroutines read it
 	forceAsk       bool     // forceAsk ensures no permissions can be accepted upon initial connection
 	noStore        []string // noStore methods won't store AlwaysAllow permission
 	requests       chan messageRequest
@@ -246,12 +264,13 @@ func NewXSWDServerWithPort(port int, wallet *walletapi.Wallet_Disk, forceAsk boo
 		rpcHandler: xswdHandler,
 		requests:   make(chan messageRequest),
 		registers:  make(chan messageRegistration),
-		running:    true,
 		forceAsk:   forceAsk,
 		noStore:    noStore,
 		ctx:        ctx,
 		cancel:     cancel,
 	}
+
+	atomic.StoreUint32(&xswd.running, 1) // before any goroutine of this server starts
 
 	// Register event listeners
 	wallet.Wallet_Memory.AddListener(rpc.NewBalance, func(change interface{}) {
@@ -293,7 +312,7 @@ func NewXSWDServerWithPort(port int, wallet *walletapi.Wallet_Disk, forceAsk boo
 		for i, a := range addrs {
 			l, err := net.Listen("tcp", a)
 			if err != nil {
-				if i == 0 && xswd.running {
+				if i == 0 && xswd.IsRunning() {
 					logger.Error(err, "Error while starting XSWD server")
 					xswd.Stop()
 					return
@@ -301,7 +320,7 @@ func NewXSWDServerWithPort(port int, wallet *walletapi.Wallet_Disk, forceAsk boo
 				continue
 			}
 			go func(l net.Listener) {
-				if err := xswd.server.Serve(l); err != nil && err != http.ErrServerClosed && xswd.running {
+				if err := xswd.server.Serve(l); err != nil && err != http.ErrServerClosed && xswd.IsRunning() {
 					logger.Error(err, "XSWD listener stopped", "addr", l.Addr().String())
 				}
 			}(l)
@@ -314,8 +333,11 @@ func NewXSWDServerWithPort(port int, wallet *walletapi.Wallet_Disk, forceAsk boo
 }
 
 func (x *XSWD) IsEventTracked(event rpc.EventType) bool {
-	applications := x.GetApplications()
-	for _, app := range applications {
+	// r34h GT-B54: read under the lock: Subscribe / Unsubscribe write the same RegisteredEvents maps (the copies in
+	// x.applications share them) from handler goroutines; reading after GetApplications unlocked was a data race
+	x.Lock()
+	defer x.Unlock()
+	for _, app := range x.applications {
 		if app.RegisteredEvents[event] {
 			return true
 		}
@@ -376,7 +398,7 @@ func (x *XSWD) handler_loop() {
 }
 
 func (x *XSWD) IsRunning() bool {
-	return x.running
+	return atomic.LoadUint32(&x.running) == 1
 }
 
 // Stop the XSWD server
@@ -385,7 +407,7 @@ func (x *XSWD) IsRunning() bool {
 func (x *XSWD) Stop() {
 	x.Lock()
 	defer x.Unlock()
-	x.running = false
+	atomic.StoreUint32(&x.running, 0)
 	x.cancel()
 
 	if err := x.server.Shutdown(context.Background()); err != nil {
@@ -394,7 +416,7 @@ func (x *XSWD) Stop() {
 
 	for conn, app := range x.applications {
 		if app.IsRequesting() {
-			app.OnClose <- true
+			app.notifyClose()
 		}
 
 		conn.Close()
@@ -433,7 +455,7 @@ func (x *XSWD) RemoveApplication(app *ApplicationData) {
 		if a.Id == app.Id {
 			delete(x.applications, conn)
 			if a.IsRequesting() {
-				a.OnClose <- true
+				a.notifyClose()
 			}
 
 			if err := conn.Close(); err != nil {
@@ -627,14 +649,15 @@ func (x *XSWD) addApplication(r *http.Request, conn *Connection, app *Applicatio
 	x.handlerMutex.Lock()
 	defer x.handlerMutex.Unlock()
 
-	app.OnClose = make(chan bool)
-	app.limiter = rate.NewLimiter(10.0, 20)
+	app.OnClose = make(chan bool, 1) // r34h GT-B54: buffered, see notifyClose
+	// r34h GT-B54: app.limiter is set by handleWebSocket before the registration is sent (was set here, in the
+	// handler_loop goroutine, while readMessageFromSession already read it: a data race under go test -race)
 	// check the permission from user
 	app.SetIsRequesting(true)
 	if x.appHandler(app) {
 		app.SetIsRequesting(false)
 		// check if server has stopped while in appHandler
-		if !x.running {
+		if !x.IsRunning() {
 			conn.Close()
 			response = "XSWD is offline"
 			x.logger.Info(response, "id", app.Id, "name", app.Name, "description", app.Description, "url", app.Url)
@@ -666,7 +689,7 @@ func (x *XSWD) addApplication(r *http.Request, conn *Connection, app *Applicatio
 func (x *XSWD) removeApplicationOfSession(conn *Connection, app *ApplicationData) {
 	if app != nil && app.IsRequesting() {
 		x.logger.Info(fmt.Sprintf("Closing %s request prompt", app.Name))
-		app.OnClose <- true
+		app.notifyClose()
 	}
 	conn.Close()
 
@@ -945,6 +968,9 @@ func (x *XSWD) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	connection := new(Connection)
 	connection.conn = conn
+	// r34h GT-B54: the rate limiter exists before the session goroutine and handler_loop share app_data (the channel
+	// send orders this write before addApplication; readMessageFromSession runs in this goroutine after it)
+	app_data.limiter = rate.NewLimiter(10.0, 20)
 	x.registers <- messageRegistration{conn: connection, request: r, app: &app_data}
 	x.readMessageFromSession(connection, &app_data)
 }

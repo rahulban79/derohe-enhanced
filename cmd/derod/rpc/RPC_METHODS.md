@@ -186,7 +186,57 @@ Round 32a (2026-11-16, node build +22102026.r32a): DERO.GetGasEstimate no longer
 
 Round 33 (2026-11-17/18): no derod or wallet RPC change (the R33 Go diff is `cmd/dero-miner` — the `--game-tag` flag — and DVM tests). The gt_pool contract and its playbooks rely on three read-only facts: `DERO.GetBlock` returns the block's bytes as `blob` (the contract hashes them with `SHA3256(HEXDECODE(...))`), `DERO.GetSC` lists every stored key (the pool's own `pr<h>` proven heights, read by `pool_audit.py`), and `DERO.GetBlockHeadersRange` gives the per-block `fees` that the chain audit's mining split needs.
 
-<!-- doc-current-through: r33 -->
+Round 34 (2026-11-18, rpc-wallet workstream; non-consensus, no `rpc/` package change). The R32 note above that
+`DERO.GetGasEstimate` "runs `sc_rpc` as given" is superseded by the first rows of this table.
+
+| method | before r34 | r34 |
+|---|---|---|
+| DERO.GetGasEstimate `scid` | `sc_rpc` ran as given | without `SC_ACTION` in `sc_rpc`, the `SC_ACTION`=call and `SC_ID` arguments the wallet adds are added (their bytes are storage gas); with `SC_ACTION` present nothing is added |
+| DERO.GetGasEstimate install | only `sc_rpc` was charged | `SC_ACTION`=install and `SC_CODE` are charged, as the install tx carries them |
+| DERO.GetGasEstimate `fees` | ignored | `fees` > 0 is the storage-gas limit, as on chain (capped at 20,000); 0 = no limit, as before |
+| DERO.GetGasEstimate `ringsize` | the signer was kept | `ringsize` > 2 runs with no signer, as on chain; 0 (unknown) keeps the given signer |
+| DERO.GetGasEstimate height | `BLOCK_HEIGHT()` = the tip's topoheight | the tip height + 1, the first block that can include the tx |
+| DERO.GetGasEstimate revert | `Discarded knowingly` only | `Discarded knowingly (entrypoint E, line N, gascompute G, gasstorage S)`; the error's `data` is `{reason, entrypoint, line, gascompute, gasstorage}` (`line` 0 = not located). The line comes from a replay of the refused call on a fresh snapshot with the entrypoint's RETURN lines marked; a contract that uses `RANDOM()` can make the replay diverge (best effort). Code stays -32098 |
+| DERO.GetGasEstimate DVM panic | the message carried a goroutine stack | the stack is logged at V(1) and cut; a storage/compute gas panic is named `Insufficient Storage Gas` / `Insufficient Gas` |
+| DERO.GetGasEstimate two burns to one SCID, or a burn followed by a plain payment of the same SCID (r34c) | the burns were summed; a later payment was ignored | -32602 `invalid transfers`: the chain credits the BurnValue of the last payload per SCID, so a later payment credits 0 (chain rule unchanged, disclosed only) |
+| DERO.GetGasEstimate state read failure | status OK, 0/0 gas | an error |
+| DERO.GetGasEstimate `TXID()` / `RANDOM()` | – | unchanged: a simulated call sees `TXID()` = the SCID (pinned, dvm/r34_integration_test.go) and a fresh random block id, so `RANDOM()` differs from the chain's; none of the six gt contracts uses either |
+| DERO.GetGasEstimate jump to an empty line (DVM-S1, r34c) | the simulation never returned: one core per request, for ever | -32602 `invalid sc_code` (install) or `invalid scid` (call of an installed contract) before simulating, counted in `rpc_estimate_dvms1_refused_total`; disclosure note gametheory/research/r34/dvm-s1-disclosure.md (the chain-side fix needs a hard fork) |
+| DERO.GetGasEstimate run time (r34c) | unbounded | a simulation past `DERO_ESTIMATE_DEADLINE_MS` (default 5000, clamped 100..60000) answers -32098 `simulated call exceeded the ... estimate deadline` (`rpc_estimate_deadline_total`); its goroutine keeps running (gauge `rpc_estimate_runaway`); while 4 are still running every estimate is refused at once (`rpc_estimate_capacity_refused_total`) |
+| DERO.GetGasEstimate revert-line replay (r34c) | ran on every refusal | node-wide budget 4/s, burst 8, one at a time; when it is spent `line` is 0, the gas figures are unchanged (`rpc_estimate_replay_skipped_total`) |
+| DERO.GetGasEstimate gas panic text (r34c) | `Recovered in function Insufficient Storage Gas` | `Insufficient Storage Gas` (the wrapper's words are cut) |
+| DERO.GetGasEstimate revert `data` and `line` (R34 close) | an encoding failure of `data`, or a line number past 64 bits, was dropped silently | the message still carries every field and `data` is omitted; an unparsable line is `line not located` (0) |
+| any method, remote answer above 64 KiB (r34c) | the flat method weight | one extra bucket token per KiB past 64 KiB, charged after the answer on the remote /json_rpc and websocket paths (`rpc_response_bytes_tokens_total`); the answer is unchanged, loopback pays nothing |
+| DERO.GetSC / store read failure counter (r34c) | – | each failed read is counted in `rpc_state_read_failed_total{method="GetSC"}` |
+| DERO.GetSC `scid` not 64 hex digits | status OK, empty contract (the zero hash) | -32602 `invalid scid`; an unknown 64-hex SCID still answers OK |
+| DERO.GetSC `installed` | – | `true` when the SC tree holds a code key at the served topoheight; `false` for an unknown SCID (status OK kept) |
+| DERO.GetSC store read failure | status OK with an empty or partial result | an error `state read failed (...)` |
+
+New opt-in DERO.GetSC parameters (with `variables: true` only; without them the answer is unchanged):
+
+- `keysprefix` (string): only string-keyed variables whose key starts with it; uint64 keys and `balances` are left out.
+- `limit` (int, 1..10000): at most this many entries (string keys, uint64 keys and balances together) per answer.
+  When more exist the answer carries `nextcursor`.
+- `cursor` (string): a `nextcursor` from an earlier answer (`topoheight:hexkey`). The listing resumes after that key
+  at the cursor's topoheight; a different `topoheight` in the same request, or a key no longer in the tree, is -32602.
+
+```
+curl -s -H 'Content-Type: application/json' http://127.0.0.1:10102/json_rpc \
+  -d '{"jsonrpc":"2.0","id":1,"method":"DERO.GetSC","params":{"scid":"<64 hex>","variables":true,"keysprefix":"pr","limit":100}}'
+```
+
+Wallet RPC (walletapi/rpcserver, r34):
+
+| method | before r34 | r34 |
+|---|---|---|
+| `transfer`, `scinvoke` send failure | both sends failed and the txid of the unsent tx was answered with no error | an error naming the attempts; a txid only for a tx the daemon accepted |
+| `transfer`, `scinvoke` with an SC install or call: `preflight` (bool, default true) | – | the call first runs in the daemon's simulator (`DERO.GetGasEstimate`, burns only, never a destination; the signer only for ring 2). A failure there is refused before any ring or proof work, and so is a built tx whose fee is below the call's storage gas (the chain uses the fee as the storage-gas limit, then reverts and keeps the fee). `"preflight": false` skips the check. Plain transfers are unchanged |
+| `transfer`, `scinvoke`: `idempotency_key` (string, at most 128 chars, optional) | a client retry after a timeout built a second tx | a repeat of the same request with the same key within 1 h answers the first txid and builds nothing; the same key with other params is refused. Only accepted sends are recorded (in memory, per wallet process) |
+| every handler, recovered panic | the error carried the goroutine stack | `internal error in <method> (id <hex>)`; the stack is in the wallet log |
+| `transfer`: amounts | Amount+Burn summed unchecked | an overflowing sum is refused before any ring or proof work |
+| `transfer`, `scinvoke`: two burns to one SCID, or a burn followed by a plain payment of the same SCID (r34c) | built and sent; the chain credits only the last payload's burn per SCID (a later payment credits 0), every burn leaves the balance | refused before any ring or proof work (walletapi TransferPayload0, burns_distinct) |
+
+<!-- doc-current-through: r34 -->
 
 Example:
 

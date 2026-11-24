@@ -836,6 +836,77 @@ def load(root=ROOT):
     return track, legacy
 
 
+# ───────────────────────────── r34 WS3: MEASURED facts from the audit sentinel ─────────────────────────────
+# r34 WS3 (GT-B74/GT-B75): sentinel_fact() / flows_fact() build a MEASURED fact from a sentinel response or from a
+# task-2/5 audit digest cross-checked against GetEmissionAudit (the supply invariant's observable effects only: totals,
+# mismatches, notable flows; never a proof construction, L5 lints the text), anchored on the tool lines that computed
+# it; add_fact() appends it to the track once (by id); --add-fact FILE writes the fact of a task-2/5 output.
+def code_anchor(rel, quote, root=ROOT):
+    """{file, line, quote} of the first line of `rel` holding `quote` (raises when absent: a fact is never written with
+    an anchor L1 would fail). Pure apart from the read."""
+    q = norm(quote)
+    for i, l in enumerate(file_lines(rel, root) or []):
+        if q in norm(l):
+            return {'file': rel, 'line': i + 1, 'quote': quote}
+    raise ValueError(f'anchor quote not in {rel}')
+
+
+def flows_fact(task_out, round_id, record_rel=None, root=ROOT):
+    """a MEASURED fact from a sentinel_tasks task-5 output (or audit_tasks task 2): the plaintext totals of the range
+    and the cross-check against the emission auditor's checkpoints. Effects only. Pure apart from anchor reads."""
+    s = task_out.get('summary') or {}
+    cc = s.get('cross_check') or {}
+    lo, hi = int(task_out.get('from') or 0), int(task_out.get('upto') or 0)
+    if int(task_out.get('task') or 0) == 2:
+        text = (f"Heights {lo:,}-{hi:,}: every header reward equals the formula reward re-derived from the tree's constants "
+                f"({s.get('blocks')} blocks, {s.get('mismatches')} mismatches, total {s.get('total_reward')}).")
+        anchors = [code_anchor('harness/gametheory/audit_tasks.py', 'def emission_answer(blocks, c):', root)]
+    else:
+        flags = s.get('flags') or []
+        text = (f"Heights {lo:,}-{hi:,} ({s.get('blocks')} blocks), read from stock RPC: base reward {s.get('base')}, fees {s.get('fees')}, "
+                f"SC deposits {s.get('deposits')}, SC payouts {s.get('payouts')}, registrations {s.get('registrations')}; against the "
+                f"emission auditor's checkpoint differences: {cc.get('pairs', 0)} checkpoint pair(s) over {cc.get('overlap_heights', 0)} "
+                f"heights, {len(cc.get('mismatches') or [])} mismatch(es); flows flagged: "
+                + (', '.join(f'{g} {t}' for g, t in flags) if flags else 'none (no single flow >= 100 ppm of formula supply, '
+                   'no public sum above formula supply)') + '. A range-proof-class value created inside encrypted balances '
+                'is invisible to these plaintext totals (the emission auditor\'s own stated limit).')
+        anchors = [code_anchor('harness/gametheory/sentinel_tasks.py', 'def cross_check(rows, checkpoints):', root),
+                   code_anchor('harness/gametheory/sentinel_tasks.py', 'def flag(summary, formula_supply):', root)]
+    ok = not (cc.get('mismatches') or any(g == 'FAIL' for g, _ in s.get('flags') or []))
+    fid = f"WS3-T{task_out.get('task')}-{lo}-{hi}"
+    return {'id': fid, 'round': round_id, 'title': f"Audit task {task_out.get('task')} over {lo:,}-{hi:,}: "
+            + ('the plaintext flows match the emission auditor' if ok else 'a plaintext-flow check FAILED'),
+            'text': text, 'status': 'MEASURED', 'anchors': anchors, 'claims': ['X-SUPPLY'],
+            **({'record': record_rel} if record_rel else {})}
+
+
+def sentinel_fact(triggers, record_rel, round_id, root=ROOT):
+    """a MEASURED fact from a sentinel response: which checks fired, on which range, and that the defined response ran.
+    Pure apart from anchor reads."""
+    srcs = sorted({str(t.get('source')) for t in triggers or []})
+    rng = sorted({(t.get('from'), t.get('upto')) for t in triggers or [] if t.get('from') is not None})
+    text = (f"The audit sentinel raised {len(triggers or [])} alarm(s) ({', '.join(srcs) or 'none'}) over "
+            + (', '.join(f'{a}-{b}' for a, b in rng) or 'no range') + '; the defined response re-derived the range on a second '
+            'node, captured consensus_intel and peer_intel, ran the live supply cross-checks and notified the operator; '
+            f'record {record_rel}.')
+    h = hashlib.sha256(json.dumps(triggers, sort_keys=True, default=str).encode()).hexdigest()[:8]
+    return {'id': f'WS3-SR-{h}', 'round': round_id, 'title': 'Audit sentinel alarm and response', 'text': text,
+            'status': 'MEASURED', 'claims': ['X-SUPPLY'], 'record': record_rel,
+            'anchors': [code_anchor('playbooks/sentinel_respond.py', 'def triggers(verify=None, cycle=None, task=None):', root)]}
+
+
+def add_fact(fact, track_path=TRACK):
+    """append `fact` to the track's facts once (same id: replaced). The text is linted (L5) first. Returns the path."""
+    hits = lint(fact, f"fact {fact['id']}")
+    if hits:
+        raise ValueError(f'L5 lint: {hits[0]}')
+    p = Path(track_path)
+    track = json.loads(p.read_text())
+    track['facts'] = [f for f in track.get('facts') or [] if f.get('id') != fact['id']] + [fact]
+    p.write_text(json.dumps(track, indent=1, ensure_ascii=False) + '\n')
+    return p
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--check', action='store_true', help='also FAIL when harness/model/raw/disclosure.json is stale')
@@ -847,6 +918,8 @@ def main(argv=None):
     ap.add_argument('--json', default=None, help='write the full report here')
     ap.add_argument('--snapshot', action='store_true', help='write harness/runtime/disclosure_track_<ts>.json (the round record)')
     ap.add_argument('--rev-strict', action='store_true', help='with --rev: a file absent at rev is NOFILE (no worktree fallback)')
+    ap.add_argument('--add-fact', default=None, metavar='FILE', help='r34 WS3: a sentinel_tasks task-2/5 output; its MEASURED fact '
+                    'is written to the track (current round)')
     ap.add_argument('--rebase-lines', action='store_true',
                     help="move DRIFTed lines of the current round's entries, facts and fixes to their new line (writes the track)")
     a = ap.parse_args(argv)
@@ -857,6 +930,15 @@ def main(argv=None):
     except (OSError, json.JSONDecodeError) as e:
         print(f'disclosure_track: cannot read the track: {e}')
         return 2
+    if a.add_fact:
+        try:
+            f = flows_fact(json.loads(Path(a.add_fact).read_text()), track.get('current_round'), record_rel=None)
+            add_fact(f, TRACK)
+        except (OSError, ValueError, KeyError) as e:
+            print(f'disclosure_track: --add-fact refused: {e}')
+            return 2
+        print(f"fact {f['id']} ({f['status']}) written to {TRACK.relative_to(ROOT)}")
+        track, legacy = load()
     if a.rebase_lines:
         n = rebase_lines(track, None)
         TRACK.write_text(json.dumps(track, indent=1, ensure_ascii=False) + '\n')

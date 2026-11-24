@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/deroproject/derohe/config"
+	"github.com/deroproject/derohe/errormsg"
 	"github.com/deroproject/derohe/globals"
 	"github.com/deroproject/derohe/transaction"
 	"github.com/deroproject/derohe/walletapi"
@@ -126,6 +127,14 @@ func checkDaemon(d string, testnet, mc bool) error {
 
 func password() string { return os.Getenv("GT_WALLET_PASSWORD") }
 
+// applyRPCLogin (r34 INF-P14): the playbooks send Basic auth to the serve RPC; the login comes from the environment
+// (GT_WALLET_RPC_LOGIN, "user:password"), never from argv, so it is not visible in the process list. Unset = no login.
+func applyRPCLogin(args map[string]interface{}, getenv func(string) string) {
+	if l := getenv("GT_WALLET_RPC_LOGIN"); l != "" {
+		args["--rpc-login"] = l
+	}
+}
+
 func setup(o opts) {
 	globals.Arguments = map[string]interface{}{"--testnet": o.testnet, "--debug": false, "--daemon-address": nil,
 		"--rpc-bind": nil, "--rpc-login": nil, "--allow-rpc-password-change": false, "--socks-proxy": nil}
@@ -135,6 +144,7 @@ func setup(o opts) {
 	if o.bind != "" {
 		globals.Arguments["--rpc-bind"] = o.bind
 	}
+	applyRPCLogin(globals.Arguments, os.Getenv)
 	globals.InitializeLog(io.Discard, io.Discard)
 	globals.Logger = logr.Discard()
 	globals.Initialize()
@@ -150,7 +160,11 @@ func open(o opts) (*walletapi.Wallet_Disk, error) {
 }
 
 func printJSON(v interface{}) {
-	b, _ := json.Marshal(v)
+	b, err := json.Marshal(v)
+	if err != nil { // R34 close (error-paths DF-09587754d3): an unencodable result is an error, never an empty line
+		fmt.Fprintln(os.Stderr, "gt-wallet: encoding the result:", err)
+		os.Exit(1)
+	}
 	fmt.Println(string(b))
 }
 
@@ -212,6 +226,9 @@ func run(cmd string, o opts) error {
 		if err := checkDaemon(o.daemon, o.testnet, o.mc); err != nil {
 			return err
 		}
+		if err := checkDaemonNetwork(o.daemon, o.testnet); err != nil {
+			return err
+		}
 		setup(o)
 		w, err := open(o)
 		if err != nil {
@@ -222,7 +239,9 @@ func run(cmd string, o opts) error {
 			return err
 		}
 		// r32 (main-session hardening): never grind for an address the chain already knows
-		if isRegistered(o.daemon, w.GetAddress().String()) {
+		if reg, err := registered(o.daemon, w.GetAddress().String()); err != nil {
+			return fmt.Errorf("registration check before grinding: %w", err) // r34 INF-G3: never grind blind
+		} else if reg {
 			printJSON(map[string]interface{}{"address": w.GetAddress().String(), "already_registered": true, "checked": "before grinding"})
 			return nil
 		}
@@ -233,7 +252,9 @@ func run(cmd string, o opts) error {
 		}
 		// r32 earn-run bug 2: an earlier (killed) run's grind may have sent this registration while we ground; check the
 		// chain right before sending, and report the node's 'already registered' as such (the caller counts it a success)
-		if isRegistered(o.daemon, w.GetAddress().String()) {
+		if reg, err := registered(o.daemon, w.GetAddress().String()); err != nil {
+			return fmt.Errorf("registration check before sending: %w", err)
+		} else if reg {
 			printJSON(map[string]interface{}{"address": w.GetAddress().String(), "already_registered": true, "checked": "before sending"})
 			return nil
 		}
@@ -246,6 +267,9 @@ func run(cmd string, o opts) error {
 		return nil
 	case "serve", "balance":
 		if err := checkDaemon(o.daemon, o.testnet, o.mc); err != nil {
+			return err
+		}
+		if err := checkDaemonNetwork(o.daemon, o.testnet); err != nil {
 			return err
 		}
 		if cmd == "serve" {
@@ -305,8 +329,14 @@ func grindRegistration(w *walletapi.Wallet_Disk, n int, progress string) (*trans
 	var stop, tries int64
 	if progress != "" { // liveness = work: the attempt counter, not a heartbeat (stallwatch --counter tries)
 		go func() {
+			warned := false
 			for atomic.LoadInt64(&stop) == 0 {
-				_ = os.WriteFile(progress, []byte(fmt.Sprintf("{\"tries\": %d}\n", atomic.LoadInt64(&tries))), 0o600)
+				// R34 close (error-paths DF-141a089325): a progress file that cannot be written makes the watcher read
+				// the grind as stalled; say so once on stderr (the grind itself goes on)
+				if err := os.WriteFile(progress, []byte(fmt.Sprintf("{\"tries\": %d}\n", atomic.LoadInt64(&tries))), 0o600); err != nil && !warned {
+					fmt.Fprintln(os.Stderr, "gt-wallet: progress file not written:", err)
+					warned = true
+				}
 				time.Sleep(10 * time.Second)
 			}
 		}()
@@ -330,10 +360,40 @@ func grindRegistration(w *walletapi.Wallet_Disk, n int, progress string) (*trans
 	return tx, atomic.LoadInt64(&tries)
 }
 
-// isRegistered: the daemon knows the address (DERO.GetEncryptedBalance answers without error).
-func isRegistered(daemon, addr string) bool {
+// registered (r34 INF-G3): true when DERO.GetEncryptedBalance answers, false only when the daemon answers "Account
+// Unregistered" (errormsg.ErrAccountUnregistered), and an error for anything else (daemon down, timeout, rate limit).
+// Before, every error read as "not registered", so an unreachable daemon started a 2^24-try grind (and a send).
+func registered(daemon, addr string) (bool, error) {
 	_, err := daemonCall(daemon, "DERO.GetEncryptedBalance", map[string]interface{}{"address": addr, "topoheight": -1})
-	return err == nil
+	if err == nil {
+		return true, nil
+	}
+	if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(errormsg.ErrAccountUnregistered.Error())) {
+		return false, nil
+	}
+	return false, err
+}
+
+// checkDaemonNetwork (r34 INF-G3): the daemon's own DERO.GetInfo "testnet" must match --testnet. checkDaemon judges
+// the port only, so a mainnet node behind another port (a tunnel, a proxy, a second bind) passed as "the private
+// chain" with --testnet; a wallet built for the wrong network then failed later or, worse, registered there.
+// Fails closed when GetInfo does not answer.
+func checkDaemonNetwork(daemon string, testnet bool) error {
+	res, err := daemonCall(daemon, "DERO.GetInfo", nil)
+	if err != nil {
+		return fmt.Errorf("--daemon network check (DERO.GetInfo): %w", err)
+	}
+	var info struct {
+		Testnet *bool  `json:"testnet"`
+		Network string `json:"network"`
+	}
+	if err := json.Unmarshal(res, &info); err != nil || info.Testnet == nil {
+		return fmt.Errorf("--daemon network check: GetInfo has no testnet field (%v)", err)
+	}
+	if *info.Testnet != testnet {
+		return fmt.Errorf("--daemon is a %q node (testnet=%v) but the wallet was given testnet=%v", info.Network, *info.Testnet, testnet)
+	}
+	return nil
 }
 
 // bannedFile is the private sha256 ban list (harness/gametheory/banguard.py, D-GT-2); GT_BANNED_FILE overrides it.
@@ -372,7 +432,14 @@ func checkBanned(addr string, mainnet bool) error {
 }
 
 func daemonCall(daemon, method string, params interface{}) (json.RawMessage, error) {
-	body, _ := json.Marshal(map[string]interface{}{"jsonrpc": "2.0", "id": "1", "method": method, "params": params})
+	req := map[string]interface{}{"jsonrpc": "2.0", "id": "1", "method": method}
+	if params != nil { // derod refuses params on a parameterless method (-32602, r27 B132)
+		req["params"] = params
+	}
+	body, err := json.Marshal(req)
+	if err != nil { // R34 close (error-paths DF-cdc3b93519)
+		return nil, fmt.Errorf("encoding %s params: %w", method, err)
+	}
 	url := "http://" + strings.TrimPrefix(daemon, "http://") + "/json_rpc"
 	c := &http.Client{Timeout: 30 * time.Second}
 	resp, err := c.Post(url, "application/json", bytes.NewReader(body))
@@ -384,7 +451,7 @@ func daemonCall(daemon, method string, params interface{}) (json.RawMessage, err
 		Result json.RawMessage `json:"result"`
 		Error  json.RawMessage `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&out); err != nil { // r34: a bounded answer
 		return nil, err
 	}
 	if len(out.Error) > 0 && string(out.Error) != "null" {

@@ -407,8 +407,12 @@ def ht11(P):
     E = extract(P['evo'], [], ['ORDER'])
     reg = json.loads((HARNESS / 'round.json').read_text(encoding='utf-8'))
     keys = [('R' + str(r['id'])[1:], r.get('status')) for r in reg.get('rounds') or []]
-    missing = [k for k, s in keys if s != 'planned' and k not in E.ORDER]
-    planned = [k for k, s in keys if s == 'planned']
+    cur = 'R' + str(reg.get('current') or '')[1:]
+    # r34 (D-GT-43): the current round may itself be planned; it must be listed, and "next" is the first planned AFTER it
+    missing = [k for k, s in keys if (s != 'planned' or k == cur) and k not in E.ORDER]
+    ids = [k for k, _ in keys]
+    after = ids[ids.index(cur) + 1:] if cur in ids else ids
+    planned = [k for k, s in keys if s == 'planned' and k in after]
     nxt = planned[0] if planned else None
     ok = not missing and (nxt is None or nxt in E.ORDER)
     return ok, f'missing {missing} next planned {nxt} in ORDER {nxt in E.ORDER if nxt else None}'

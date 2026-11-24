@@ -67,7 +67,11 @@ KNOWN_SELF = [
 OPERATIONAL = [('WARNING: no miner connected', 'no miner connected: payout-relevant, not a fault (getwork_absence.go)'),
                ('WARNING: getwork is reachable from the network', 'bind policy warning (operator choice)'),
                ('WARNING: daemon RPC is reachable from the network', 'bind policy warning (operator choice)'),
-               ('WARNING: state read below the prune point refused', 'r25 B85: the node refused a pruned state read with a typed error')]
+               ('WARNING: state read below the prune point refused', 'r25 B85: the node refused a pruned state read with a typed error'),
+               ('WARNING: per-SCID SC metrics:', 'r34 W34-11: a DERO_SC_METRICS_* value was refused at start (configuration warning, operator choice)'),
+               ('WARNING: testnet getwork uses the default', 'r34 W34-11: a testnet derod on the mainnet getwork port (configuration warning, operator choice)'),
+               ('WARNING: GetGasEstimate abandoned a simulation', 'r34c GT-B46: a gas-estimate simulation passed its deadline and was '
+                'abandoned (DVM-S1 runaway class; the guard counts and caps them at 4: cmd/derod/rpc/r34_estimate_guard.go)')]
 # r31 (rft §7 B290, D-21): the DVM's own log lines. A smart contract that fails or panics fails on EVERY node (consensus
 # behaviour: the tx reverts, the fee is kept); it is the SC's or the sender's failure, not this node's. Matched on the
 # message start: (prefix, class, why). The hard-coded name-service SC failing to parse panics derod at init: a real

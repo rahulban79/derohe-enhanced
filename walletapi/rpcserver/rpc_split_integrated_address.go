@@ -18,7 +18,6 @@ package rpcserver
 
 import "fmt"
 import "context"
-import "runtime/debug"
 
 //import	"log"
 //import 	"net/http"
@@ -30,7 +29,7 @@ import "github.com/deroproject/derohe/rpc"
 func SplitIntegratedAddress(ctx context.Context, p rpc.Split_Integrated_Address_Params) (result rpc.Split_Integrated_Address_Result, err error) {
 	defer func() { // safety so if anything wrong happens, we return error
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic occured. stack trace %s", debug.Stack())
+			err = handler_panic("SplitIntegratedAddress", r) // r34 INF-G7: no goroutine stack in the answer
 		}
 	}()
 

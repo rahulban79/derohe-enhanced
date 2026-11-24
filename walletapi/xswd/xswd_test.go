@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -465,8 +468,7 @@ func TestXSWDServer(t *testing.T) {
 					ID:      1,
 					Method:  "DERO.Ping",
 				}
-				err = conn.WriteJSON(request2)
-				assert.Error(t, err, "Request 2 %q should give error when not connected with application %d", request2.Method, i)
+				testExpectNotServed(t, conn, request2, "Request 2 %q should give error when not connected with application %d", request2.Method, i) // r34c GT-B54
 			})
 
 			// // Request 3
@@ -477,8 +479,7 @@ func TestXSWDServer(t *testing.T) {
 					ID:      9,
 					Method:  "GetAddress",
 				}
-				err = conn.WriteJSON(request3)
-				assert.Error(t, err, "Request 3 %q should give error when not connected with application %d", request3.Method, i)
+				testExpectNotServed(t, conn, request3, "Request 3 %q should give error when not connected with application %d", request3.Method, i) // r34c GT-B54
 			})
 
 			// // Request 4
@@ -489,8 +490,7 @@ func TestXSWDServer(t *testing.T) {
 					ID:      1,
 					Method:  "QueryKey",
 				}
-				err = conn.WriteJSON(request4)
-				assert.Error(t, err, "Request 4 %q should give error when not connected with application %d", request4.Method, i)
+				testExpectNotServed(t, conn, request4, "Request 4 %q should give error when not connected with application %d", request4.Method, i) // r34c GT-B54
 			})
 
 			// // Request 5 request
@@ -503,8 +503,7 @@ func TestXSWDServer(t *testing.T) {
 					Method:  "SignData",
 					Params:  somedata,
 				}
-				err = conn.WriteJSON(request5)
-				assert.Error(t, err, "Request 5 %q should give error when not connected with application %d", request5.Method, i)
+				testExpectNotServed(t, conn, request5, "Request 5 %q should give error when not connected with application %d", request5.Method, i) // r34c GT-B54
 			})
 
 			// Close the app connection
@@ -520,10 +519,10 @@ func TestXSWDServer(t *testing.T) {
 	t.Run("Connected", func(t *testing.T) {
 		assert.Len(t, server.GetApplications(), 0, "There should be no applications")
 		// Simulate user accepting the application connection request to server
-		server.appHandler = func(ad *ApplicationData) bool { return true }
+		testSetAppHandler(server, func(ad *ApplicationData) bool { return true })
 
 		// Simulate Allow permission request to server
-		server.requestHandler = func(app *ApplicationData, request *jrpc2.Request) Permission { return Allow }
+		testSetRequestHandler(server, func(app *ApplicationData, request *jrpc2.Request) Permission { return Allow })
 
 		// Loop through testAppData. 0-6 are valid apps, above is not
 		for i, app := range testAppData {
@@ -543,7 +542,7 @@ func TestXSWDServer(t *testing.T) {
 				assert.Len(t, server.GetApplications(), 1, "Application %d should be present and is not", i)
 				assert.True(t, server.HasApplicationId(app.Id), "Application ID %d should be present and is not", i)
 				// Check that no permissions have been added to the server
-				for ii, appp := range server.applications {
+				for ii, appp := range server.GetApplications() {
 					assert.Len(t, appp.Permissions, 0, "Application %d should not have permissions: %v", ii, appp.Permissions)
 				}
 			} else {
@@ -591,7 +590,7 @@ func TestXSWDServer(t *testing.T) {
 			// // Request 2
 			t.Run("Request2", func(t *testing.T) {
 				// Deny GetHeight request should not be successful
-				server.requestHandler = func(app *ApplicationData, request *jrpc2.Request) Permission { return Deny }
+				testSetRequestHandler(server, func(app *ApplicationData, request *jrpc2.Request) Permission { return Deny })
 				request2a := jsonrpc.RPCRequest{
 					JSONRPC: "2.0",
 					ID:      1,
@@ -602,7 +601,7 @@ func TestXSWDServer(t *testing.T) {
 				assert.NoErrorf(t, err, "Request 2a %q on application %d should not error: %s", request2a.Method, i, err)
 				assert.NotNil(t, response2a, "Response 2a on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Response 2a on application %d should have error as permission was Deny: %v", i, serverErr)
-				assert.Equal(t, PermissionDenied, serverErr.Code, "Response 2a on application %d should be %v: %v", i, PermissionDenied, serverErr.Code)
+				testErrCode(t, serverErr, PermissionDenied, "Response 2a on application %d should be %v: %v", i, PermissionDenied, testCodeOf(serverErr))
 
 				// Deny QueryKey request should not be successful
 				request2b := jsonrpc.RPCRequest{
@@ -614,13 +613,13 @@ func TestXSWDServer(t *testing.T) {
 				assert.NoErrorf(t, err, "Request 2b %q on application %d should not error: %s", request2b.Method, i, err)
 				assert.NotNil(t, response2b, "Response 2b on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Response 2b on application %d should have error as permission was Deny: %v", i, serverErr)
-				assert.Equal(t, PermissionDenied, serverErr.Code, "Response 2b on application %d should be %v: %v", i, PermissionDenied, serverErr.Code)
+				testErrCode(t, serverErr, PermissionDenied, "Response 2b on application %d should be %v: %v", i, PermissionDenied, testCodeOf(serverErr))
 			})
 
 			// // Request 3
 			t.Run("Request3", func(t *testing.T) {
 				// AlwaysAllow GetTransfers request should be successful
-				server.requestHandler = func(app *ApplicationData, request *jrpc2.Request) Permission { return AlwaysAllow }
+				testSetRequestHandler(server, func(app *ApplicationData, request *jrpc2.Request) Permission { return AlwaysAllow })
 				request3 := jsonrpc.RPCRequest{
 					JSONRPC: "2.0",
 					ID:      1,
@@ -645,7 +644,7 @@ func TestXSWDServer(t *testing.T) {
 				assert.Nil(t, serverErr, "Response 3a on application %d should not have error: %v", i, serverErr)
 
 				// Set requestHandler to Deny but should be successful if called again as was AlwaysAllowed
-				server.requestHandler = func(app *ApplicationData, request *jrpc2.Request) Permission { return Deny }
+				testSetRequestHandler(server, func(app *ApplicationData, request *jrpc2.Request) Permission { return Deny })
 				// Call again
 				response3b, serverErr, err := testXSWDCall(t, conn, request3)
 				assert.NoErrorf(t, err, "Request 3b %q on application %d should not error: %s", request3.Method, i, err)
@@ -656,7 +655,7 @@ func TestXSWDServer(t *testing.T) {
 			// // Request 4
 			t.Run("Request4", func(t *testing.T) {
 				// Echo AlwaysDeny should not be successful
-				server.requestHandler = func(app *ApplicationData, request *jrpc2.Request) Permission { return AlwaysDeny }
+				testSetRequestHandler(server, func(app *ApplicationData, request *jrpc2.Request) Permission { return AlwaysDeny })
 				request4 := jsonrpc.RPCRequest{
 					JSONRPC: "2.0",
 					ID:      1,
@@ -668,22 +667,22 @@ func TestXSWDServer(t *testing.T) {
 				assert.NoErrorf(t, err, "Request 4a %q on application %d should not error: %s", request4.Method, i, err)
 				assert.NotNil(t, response4a, "Response 4a on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Response 4a on application %d should have error as permission was AlwaysDeny: %v", i, serverErr)
-				assert.Equal(t, PermissionAlwaysDenied, serverErr.Code, "Response 4a on application %d should be %v: %v", i, PermissionAlwaysDenied, serverErr.Code)
+				testErrCode(t, serverErr, PermissionAlwaysDenied, "Response 4a on application %d should be %v: %v", i, PermissionAlwaysDenied, testCodeOf(serverErr))
 
 				// Set requestHandler to Allow but should not be successful if called again as was AlwaysDenied
-				server.requestHandler = func(app *ApplicationData, request *jrpc2.Request) Permission { return Allow }
+				testSetRequestHandler(server, func(app *ApplicationData, request *jrpc2.Request) Permission { return Allow })
 				// Call again
 				response4b, serverErr, err := testXSWDCall(t, conn, request4)
 				assert.NoErrorf(t, err, "Request 4b %q on application %d should not error: %s", request4.Method, i, err)
 				assert.NotNil(t, response4b, "Response 4b on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Response 4a on application %d should have error as permission was AlwaysDeny: %v", i, serverErr)
-				assert.Equal(t, PermissionAlwaysDenied, serverErr.Code, "Response 4b on application %d should be %v: %v", i, PermissionAlwaysDenied, serverErr.Code)
+				testErrCode(t, serverErr, PermissionAlwaysDenied, "Response 4b on application %d should be %v: %v", i, PermissionAlwaysDenied, testCodeOf(serverErr))
 			})
 
 			// // Request 5
 			t.Run("Request5", func(t *testing.T) {
 				// GetHeight if Ask is returned by requestHandler should not be successful
-				server.requestHandler = func(app *ApplicationData, request *jrpc2.Request) Permission { return Ask }
+				testSetRequestHandler(server, func(app *ApplicationData, request *jrpc2.Request) Permission { return Ask })
 				request5 := jsonrpc.RPCRequest{
 					JSONRPC: "2.0",
 					ID:      1,
@@ -694,7 +693,7 @@ func TestXSWDServer(t *testing.T) {
 				assert.NoErrorf(t, err, "Request 5 %q on application %d should not error: %s", request5.Method, i, err)
 				assert.NotNil(t, response5, "Response 5 on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Response 5 on application %d should have error as permission was Ask: %v", i, serverErr)
-				assert.Equal(t, PermissionDenied, serverErr.Code, "Response 5 on application %d should be %v: %v", i, PermissionDenied, serverErr.Code)
+				testErrCode(t, serverErr, PermissionDenied, "Response 5 on application %d should be %v: %v", i, PermissionDenied, testCodeOf(serverErr))
 			})
 
 			// // Request 6
@@ -710,7 +709,7 @@ func TestXSWDServer(t *testing.T) {
 				assert.NoErrorf(t, err, "Request 6 %q on application %d should not error: %s", request6.Method, i, err)
 				assert.NotNil(t, response6, "Response 6 on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Response 6 on application %d should have error as method was invalid: %v", i, serverErr)
-				assert.Equal(t, code.MethodNotFound, serverErr.Code, "Response 6 on application %d should be %v: %v", i, code.MethodNotFound, serverErr.Code)
+				testErrCode(t, serverErr, code.MethodNotFound, "Response 6 on application %d should be %v: %v", i, code.MethodNotFound, testCodeOf(serverErr))
 			})
 
 			// // Request 7
@@ -738,7 +737,7 @@ func TestXSWDServer(t *testing.T) {
 				}
 
 				// Set requestHandler to Allow
-				server.requestHandler = func(app *ApplicationData, request *jrpc2.Request) Permission { return Allow }
+				testSetRequestHandler(server, func(app *ApplicationData, request *jrpc2.Request) Permission { return Allow })
 
 				// Call HasMethod on the added method
 				response8a, serverErr, err := testXSWDCall(t, conn, request8a)
@@ -782,7 +781,7 @@ func TestXSWDServer(t *testing.T) {
 				assert.NoErrorf(t, err, "Request 9 %q on application %d should not error: %s", request9.Method, i, err)
 				assert.NotNil(t, response9, "Response 9 on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Response 9 on application %d should have error: %v", i, serverErr)
-				assert.Equal(t, expectedErr, serverErr.Code, "Response 9 on application %d should be %v: %v", i, expectedErr, serverErr.Code)
+				testErrCode(t, serverErr, expectedErr, "Response 9 on application %d should be %v: %v", i, expectedErr, testCodeOf(serverErr))
 			})
 
 			// // Request 10
@@ -802,7 +801,7 @@ func TestXSWDServer(t *testing.T) {
 				assert.NoErrorf(t, err, "Request 10 on application %d should not error: %s", i, err)
 				assert.NotNil(t, response10, "Result 10 on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Result 10 on application %d should have error: %v", i, serverErr)
-				assert.Equal(t, expectedErr, serverErr.Code, "Result 10 on application %d should be %v: %v", i, expectedErr, serverErr.Code)
+				testErrCode(t, serverErr, expectedErr, "Result 10 on application %d should be %v: %v", i, expectedErr, testCodeOf(serverErr))
 			})
 
 			// // Request 11
@@ -813,7 +812,7 @@ func TestXSWDServer(t *testing.T) {
 				assert.NoErrorf(t, err, "Request 11 on application %d should not error: %s", i, err)
 				assert.NotNil(t, response11, "Result 11 on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Result 11 on application %d should have error: %v", i, serverErr)
-				assert.Equal(t, expectedErr, serverErr.Code, "Result 11 on application %d should be %v: %v", i, expectedErr, serverErr.Code)
+				testErrCode(t, serverErr, expectedErr, "Result 11 on application %d should be %v: %v", i, expectedErr, testCodeOf(serverErr))
 			})
 
 			// // Request 12
@@ -865,6 +864,13 @@ func TestXSWDServer(t *testing.T) {
 				assert.False(t, server.IsEventTracked(params12.Event), "Event on application %d should not be tracked after %q", i, request12b.Method)
 			})
 
+			// r34h GT-B54: each application sends 25 requests in this loop and the server's limiter allows a burst of 20
+			// plus 10 per second (xswd.go handleWebSocket). Upstream the first message was in practice free (the limiter
+			// was still nil when readMessageFromSession first read it: the data race fixed in xswd.go), so the last
+			// requests fit by one token. Pace before Request13 (+5 tokens) so the permission checks below never meet
+			// the rate limit (TestXSWDRateLimit tests the limiter itself).
+			time.Sleep(sleep500)
+
 			// // Request 13 request
 			t.Run("Request13", func(t *testing.T) {
 				somedata := []byte(app.Id)
@@ -891,7 +897,7 @@ func TestXSWDServer(t *testing.T) {
 				assert.Equal(t, somedata, message, "Signed walletapi messages %d do not match %s: %s", i, somedata, message)
 
 				// AlwaysAllow CheckSignature request to test CanStorePermission as it is a noStore method here
-				server.requestHandler = func(ad *ApplicationData, r *jrpc2.Request) Permission { return AlwaysAllow }
+				testSetRequestHandler(server, func(ad *ApplicationData, r *jrpc2.Request) Permission { return AlwaysAllow })
 
 				// Test XSWD CheckSignature result matches walletapi results
 				var result13b CheckSignature_Result
@@ -907,7 +913,7 @@ func TestXSWDServer(t *testing.T) {
 				assert.Nil(t, serverErr, "Response 13b on application %d should not have error: %v", i, serverErr)
 				assert.NotNil(t, response13b.Result, "Response 13b on application %d should not be nil", i)
 				// Nothing should be stored
-				for ii, appp := range server.applications {
+				for ii, appp := range server.GetApplications() {
 					assert.Empty(t, appp.Permissions[request13b.Method], "Application %d should not have permissions for this method: %v", ii, request13b.Method)
 				}
 
@@ -924,29 +930,29 @@ func TestXSWDServer(t *testing.T) {
 				assert.NoErrorf(t, err, "Request 13c %q on application %d should not error: %s", request13b.Method, i, err)
 				assert.NotNil(t, response13c, "Response 13c on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Response 13c on application %d should have error: %v", i, serverErr)
-				assert.Equal(t, code.InternalError, serverErr.Code, "Response 13c on application %d should be %v: %v", i, code.InternalError, serverErr.Code)
+				testErrCode(t, serverErr, code.InternalError, "Response 13c on application %d should be %v: %v", i, code.InternalError, testCodeOf(serverErr))
 
 				// Test SignData again with Deny permission
-				server.requestHandler = func(app *ApplicationData, request *jrpc2.Request) Permission { return Deny }
+				testSetRequestHandler(server, func(app *ApplicationData, request *jrpc2.Request) Permission { return Deny })
 
 				response13d, serverErr, err := testXSWDCall(t, conn, request13a)
 				assert.NoErrorf(t, err, "Request 13d %q on application %d should not error: %s", request13a.Method, i, err)
 				assert.NotNil(t, response13d, "Response 13d on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Response 13d on application %d should have error as permission was Deny: %v", i, serverErr)
-				assert.Equal(t, PermissionDenied, serverErr.Code, "Response 13d on application %d should be %v: %v", i, PermissionDenied, serverErr.Code)
+				testErrCode(t, serverErr, PermissionDenied, "Response 13d on application %d should be %v: %v", i, PermissionDenied, testCodeOf(serverErr))
 
 				// Test again if CheckSignature stored AlwaysAllow from request request13b
 				response13e, serverErr, err := testXSWDCall(t, conn, request13b)
 				assert.NoErrorf(t, err, "Request 13e %q on application %d should not error: %s", request13b.Method, i, err)
 				assert.NotNil(t, response13e, "Response 13e on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Response 13e on application %d should have error as permission was not stored and denied: %v", i, serverErr)
-				assert.Equal(t, PermissionDenied, serverErr.Code, "Response 13e on application %d should be %v: %v", i, PermissionDenied, serverErr.Code)
+				testErrCode(t, serverErr, PermissionDenied, "Response 13e on application %d should be %v: %v", i, PermissionDenied, testCodeOf(serverErr))
 			})
 
 			// // Request 14
 			t.Run("Request14", func(t *testing.T) {
 				// Allow this request
-				server.requestHandler = func(ad *ApplicationData, r *jrpc2.Request) Permission { return Allow }
+				testSetRequestHandler(server, func(ad *ApplicationData, r *jrpc2.Request) Permission { return Allow })
 				// Call XSWD GetDaemon expecting to fail as daemon is not connected
 				request14 := jsonrpc.RPCRequest{
 					JSONRPC: "2.0",
@@ -957,15 +963,15 @@ func TestXSWDServer(t *testing.T) {
 				assert.NoErrorf(t, err, "Request 14a %q on application %d should not error: %s", request14.Method, i, err)
 				assert.NotNil(t, response14a, "Response 14a on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Response 14a on application %d should have error: %v", i, serverErr)
-				assert.Equal(t, code.InternalError, serverErr.Code, "Response 14a on application %d should be %v: %v", i, code.InternalError, serverErr.Code)
+				testErrCode(t, serverErr, code.InternalError, "Response 14a on application %d should be %v: %v", i, code.InternalError, testCodeOf(serverErr))
 
 				// Call again with Deny should fail
-				server.requestHandler = func(ad *ApplicationData, r *jrpc2.Request) Permission { return Deny }
+				testSetRequestHandler(server, func(ad *ApplicationData, r *jrpc2.Request) Permission { return Deny })
 				response14b, serverErr, err := testXSWDCall(t, conn, request14)
 				assert.NoErrorf(t, err, "Request 14b %q on application %d should not error: %s", request14.Method, i, err)
 				assert.NotNil(t, response14b, "Response 14b on application %d should not be nil", i)
 				assert.Error(t, serverErr, "Response 14b on application %d should have error: %v", i, serverErr)
-				assert.Equal(t, PermissionDenied, serverErr.Code, "Response 14b on application %d should be %v: %v", i, PermissionDenied, serverErr.Code)
+				testErrCode(t, serverErr, PermissionDenied, "Response 14b on application %d should be %v: %v", i, PermissionDenied, testCodeOf(serverErr))
 			})
 
 			// Close the app connection
@@ -973,7 +979,7 @@ func TestXSWDServer(t *testing.T) {
 			time.Sleep(sleep10)
 
 			// Reset requestHandler to Allow before beginning next connection
-			server.requestHandler = func(app *ApplicationData, request *jrpc2.Request) Permission { return Allow }
+			testSetRequestHandler(server, func(app *ApplicationData, request *jrpc2.Request) Permission { return Allow })
 
 			// Ensure there is no apps as connection was closed
 			assert.Len(t, server.GetApplications(), 0, "There should be no applications")
@@ -984,10 +990,10 @@ func TestXSWDServer(t *testing.T) {
 	t.Run("ApplicationData", func(t *testing.T) {
 		assert.Len(t, server.GetApplications(), 0, "There should be no applications")
 		// Simulate user accepting the application connection request
-		server.appHandler = func(ad *ApplicationData) bool { return true }
+		testSetAppHandler(server, func(ad *ApplicationData) bool { return true })
 
 		// Simulate Allow permission request
-		server.requestHandler = func(app *ApplicationData, request *jrpc2.Request) Permission { return Allow }
+		testSetRequestHandler(server, func(app *ApplicationData, request *jrpc2.Request) Permission { return Allow })
 
 		conn, err := testCreateClient(nil)
 		assert.NoErrorf(t, err, "Application failed to dial server: %s", err)
@@ -1046,9 +1052,9 @@ func TestXSWDServer(t *testing.T) {
 	// Test adding multiple applications
 	t.Run("MultipleApplications", func(t *testing.T) {
 		// Simulate user accepting the application connection request
-		server.appHandler = func(ad *ApplicationData) bool { return true }
+		testSetAppHandler(server, func(ad *ApplicationData) bool { return true })
 		// No requests used
-		server.requestHandler = func(app *ApplicationData, request *jrpc2.Request) Permission { return Allow }
+		testSetRequestHandler(server, func(app *ApplicationData, request *jrpc2.Request) Permission { return Allow })
 
 		for i, app := range testAppData {
 			conn, err := testCreateClient(nil)
@@ -1083,13 +1089,13 @@ func TestXSWDServer(t *testing.T) {
 	// Test sending multiple concurrent requests
 	t.Run("Concurrent", func(t *testing.T) {
 		assert.Len(t, server.GetApplications(), 0, "Application should not be present and is")
-		server.appHandler = func(ad *ApplicationData) bool { return true }
+		testSetAppHandler(server, func(ad *ApplicationData) bool { return true })
 		// Give some time between allowing requests
-		server.requestHandler = func(ad *ApplicationData, r *jrpc2.Request) Permission {
+		testSetRequestHandler(server, func(ad *ApplicationData, r *jrpc2.Request) Permission {
 			// This sleep should be within rate limit if response processing is added
 			time.Sleep(sleep50)
 			return Allow
-		}
+		})
 
 		// Wait for routines to complete all requests
 		var wg sync.WaitGroup
@@ -1464,7 +1470,7 @@ func TestXSWDServerWithPort(t *testing.T) {
 			assert.NoErrorf(t, err, "Request 1 %q should not give error: %s", request1.Method, err)
 			assert.NotNil(t, response1, "Response 1 should not be nil")
 			assert.Error(t, serverErr, "Response 1 should have error: %v", serverErr)
-			assert.Equal(t, PermissionAlwaysDenied, serverErr.Code, "Response 1 should be %v: %v", PermissionAlwaysDenied, serverErr.Code)
+			testErrCode(t, serverErr, PermissionAlwaysDenied, "Response 1 should be %v: %v", PermissionAlwaysDenied, testCodeOf(serverErr))
 		})
 
 		// // Request 2
@@ -1479,7 +1485,7 @@ func TestXSWDServerWithPort(t *testing.T) {
 			assert.NoErrorf(t, err, "Request 2 %q should not give error: %s", request2.Method, err)
 			assert.NotNil(t, response2, "Response 2 should not be nil")
 			assert.Error(t, serverErr, "Response 2 should have error: %v", serverErr)
-			assert.Equal(t, PermissionDenied, serverErr.Code, "Response 2 should be %v: %v", PermissionDenied, serverErr.Code)
+			testErrCode(t, serverErr, PermissionDenied, "Response 2 should be %v: %v", PermissionDenied, testCodeOf(serverErr))
 		})
 
 		// // Request 3
@@ -1494,7 +1500,7 @@ func TestXSWDServerWithPort(t *testing.T) {
 			assert.NoErrorf(t, err, "Request 3 %q should not give error: %s", request3.Method, err)
 			assert.NotNil(t, response3, "Response 3 should not be nil")
 			assert.Error(t, serverErr, "Response 3 should have error: %v", serverErr)
-			assert.Equal(t, PermissionDenied, serverErr.Code, "Response 3 should be %v: %v", PermissionDenied, serverErr.Code)
+			testErrCode(t, serverErr, PermissionDenied, "Response 3 should be %v: %v", PermissionDenied, testCodeOf(serverErr))
 		})
 
 		// // Request 4
@@ -1509,7 +1515,7 @@ func TestXSWDServerWithPort(t *testing.T) {
 			assert.NoErrorf(t, err, "Request 4 %q should not give error: %s", request4.Method, err)
 			assert.NotNil(t, response4, "Response 4 should not be nil")
 			assert.Error(t, serverErr, "Response 4 should have error: %v", serverErr)
-			assert.Equal(t, PermissionDenied, serverErr.Code, "Response 4 should be %v: %v", PermissionDenied, serverErr.Code)
+			testErrCode(t, serverErr, PermissionDenied, "Response 4 should be %v: %v", PermissionDenied, testCodeOf(serverErr))
 		})
 
 		// // Request 5
@@ -1524,7 +1530,7 @@ func TestXSWDServerWithPort(t *testing.T) {
 			assert.NoErrorf(t, err, "Request 5 %q should not give error: %s", request5.Method, err)
 			assert.NotNil(t, response5, "Response 5 should not be nil")
 			assert.Error(t, serverErr, "Response 5 should have error: %v", serverErr)
-			assert.Equal(t, PermissionDenied, serverErr.Code, "Response 5 should be %v: %v", PermissionDenied, serverErr.Code)
+			testErrCode(t, serverErr, PermissionDenied, "Response 5 should be %v: %v", PermissionDenied, testCodeOf(serverErr))
 		})
 
 		// // Request 6
@@ -1539,7 +1545,7 @@ func TestXSWDServerWithPort(t *testing.T) {
 			assert.NoErrorf(t, err, "Request 6 %q should not give error: %s", request6.Method, err)
 			assert.NotNil(t, response6, "Response 6 should not be nil")
 			assert.Error(t, serverErr, "Response 6 should have error: %v", serverErr)
-			assert.Equal(t, code.Cancelled, serverErr.Code, "Response 6 should be %v: %v", code.Cancelled, serverErr.Code)
+			testErrCode(t, serverErr, code.Cancelled, "Response 6 should be %v: %v", code.Cancelled, testCodeOf(serverErr))
 		})
 
 		// // Request 7
@@ -1561,7 +1567,7 @@ func TestXSWDServerWithPort(t *testing.T) {
 			assert.NoErrorf(t, err, "Request 7 batch should not give error: %s", err)
 			assert.NotNil(t, response7, "Response 7 should not be nil")
 			assert.Error(t, serverErr, "Response 7 should have error: %v", serverErr)
-			assert.Equal(t, code.ParseError, serverErr.Code, "Response 7 should be %v: %v", code.ParseError, serverErr.Code)
+			testErrCode(t, serverErr, code.ParseError, "Response 7 should be %v: %v", code.ParseError, testCodeOf(serverErr))
 		})
 
 		// Close the app connection
@@ -1587,22 +1593,25 @@ func TestXSWDServerWithPort(t *testing.T) {
 
 	// Test daemon calls to XSWD server
 	t.Run("Daemon", func(t *testing.T) {
-		var endpoint string
-		var endpoints = []string{"127.0.0.1:10102", "89.38.99.117:10102", "node.derofoundation.org:11012"}
-		for i, ep := range endpoints {
-			err := walletapi.Connect(ep)
-			if err != nil {
-				if i == len(endpoints)-1 {
-					t.Skipf("Could not connect to fallback endpoint, skipping daemon tests")
-				}
-
-				continue
-			}
-
-			endpoint = ep
-			break
+		// r34h GT-B54: walletapi.Connect leaves process-wide state (Daemon_Endpoint_Active, Connected and the open
+		// client) that the NEXT run of TestXSWDServer / TestXSWDServerWithPort read: with -count > 1 GetDaemon then
+		// succeeded and Request14a got no error (upstream: the nil serverErr dereference at Request14), and DERO.Ping
+		// in Stored/Request6 was proxied instead of cancelled. Undo it when this subtest ends: Connect to a loopback
+		// port nothing listens on closes the client and clears Connected (walletapi drop_rpc_client), then the
+		// endpoint is restored.
+		prevEndpoint := walletapi.Daemon_Endpoint_Active
+		t.Cleanup(func() {
+			_ = walletapi.Connect("127.0.0.1:1")
+			walletapi.Daemon_Endpoint_Active = prevEndpoint
+		})
+		// r34h GT-B54: hermetic. Upstream dialled 127.0.0.1:10102 (a local node or wallet, if one listened) and fell
+		// back to two EXTERNAL endpoints; the proxy is now tested against the in-process fake daemon
+		// (r34h_fakedaemon_test.go) on an ephemeral loopback port, and a failed Connect fails the test.
+		endpoint := testFakeDaemon(t)
+		if err := walletapi.Connect(endpoint); err != nil {
+			t.Fatalf("Connect to the in-process fake daemon %s: %v", endpoint, err)
 		}
-		t.Logf("Wallet is connected to daemon endpoint: %s", endpoint)
+		t.Logf("Wallet is connected to the in-process fake daemon: %s", endpoint)
 
 		conn, err := testCreateClient(nil)
 		assert.NoErrorf(t, err, "Application failed to dial server: %s", err)
@@ -1697,13 +1706,13 @@ func TestXSWDServerWithPort(t *testing.T) {
 			}
 			_, serverErr, err := testXSWDCall(t, conn, request5)
 			assert.NoErrorf(t, err, "Request 5 %s should not error: %s", request5.Method, err)
-			assert.Equal(t, code.InvalidRequest, serverErr.Code, "Response 5 should be %v: %v", code.InvalidRequest, serverErr.Code)
+			testErrCode(t, serverErr, code.InvalidRequest, "Response 5 should be %v: %v", code.InvalidRequest, testCodeOf(serverErr))
 		})
 
 		// // Request 6
 		t.Run("Request6", func(t *testing.T) {
 			// Allow this request
-			server.requestHandler = func(ad *ApplicationData, r *jrpc2.Request) Permission { return Allow }
+			testSetRequestHandler(server, func(ad *ApplicationData, r *jrpc2.Request) Permission { return Allow })
 			// Call XSWD GetDaemon
 			request6 := jsonrpc.RPCRequest{
 				JSONRPC: "2.0",
@@ -1731,7 +1740,7 @@ func TestXSWDServerWithPort(t *testing.T) {
 			_, serverErr, err := testXSWDCall(t, conn, request7)
 			assert.NoErrorf(t, err, "Request 7 %s should not error: %s", request7.Method, err)
 			// This errors on RPC.Call(), not request.UnmarshalParams()
-			assert.Equal(t, code.InvalidRequest, serverErr.Code, "Response 7 should be %v: %v", code.InvalidRequest, serverErr.Code)
+			testErrCode(t, serverErr, code.InvalidRequest, "Response 7 should be %v: %v", code.InvalidRequest, testCodeOf(serverErr))
 		})
 	})
 }
@@ -1750,20 +1759,20 @@ func TestXSWDClosures(t *testing.T) {
 		defer conn.Close()
 
 		// Simulate a permission request awaiting user input
-		server.requestHandler = func(ad *ApplicationData, r *jrpc2.Request) Permission {
+		testSetRequestHandler(server, func(ad *ApplicationData, r *jrpc2.Request) Permission {
 			// Close the client while awaiting permission
 			conn.Close()
 			<-ad.OnClose
 			time.Sleep(sleep10)
 			return Allow
-		}
+		})
 
 		// Send ApplicationData to server
 		err = conn.WriteJSON(testAppData[0])
 		assert.NoErrorf(t, err, "Application failed to write data to server: %s", err)
 		authResponse := testHandleAuthResponse(t, conn)
 		assert.True(t, authResponse.Accepted, "Application should be accepted and is not")
-		assert.Len(t, server.applications, 1, "There should be one applications")
+		assert.Len(t, server.GetApplications(), 1, "There should be one applications")
 		// Send a request to server with delayed response from requestHandler
 		request1 := jsonrpc.RPCRequest{
 			JSONRPC: "2.0",
@@ -1773,28 +1782,28 @@ func TestXSWDClosures(t *testing.T) {
 		_, _, err = testXSWDCall(t, conn, request1)
 		assert.Errorf(t, err, "Request 1a %s should error: %s", request1.Method, err)
 		time.Sleep(sleep10)
-		assert.Len(t, server.applications, 0, "There should be no applications")
+		assert.Len(t, server.GetApplications(), 0, "There should be no applications")
 
 		// Simulate a Allow permission and call again, but client should be already closed
-		server.requestHandler = func(ad *ApplicationData, r *jrpc2.Request) Permission { return Allow }
+		testSetRequestHandler(server, func(ad *ApplicationData, r *jrpc2.Request) Permission { return Allow })
 		_, _, err = testXSWDCall(t, conn, request1)
 		assert.Errorf(t, err, "Request 1b %s should error: %s", request1.Method, err)
 	})
 
 	// Close the client while awaiting connection request
 	t.Run("Closure2", func(t *testing.T) {
-		assert.Len(t, server.applications, 0, "There should be no applications")
+		assert.Len(t, server.GetApplications(), 0, "There should be no applications")
 		// Create a websocket client to connect to the server
 		conn, err := testCreateClient(nil)
 		assert.NoErrorf(t, err, "Application failed to dial server: %s", err)
 		defer conn.Close()
-		assert.Len(t, server.applications, 0, "There should be no applications")
+		assert.Len(t, server.GetApplications(), 0, "There should be no applications")
 
 		// Simulate a connection request awaiting user input
-		server.appHandler = func(ad *ApplicationData) bool {
+		testSetAppHandler(server, func(ad *ApplicationData) bool {
 			time.Sleep(time.Second * 2)
 			return true
-		}
+		})
 
 		// Close the client
 		go func() {
@@ -1806,7 +1815,7 @@ func TestXSWDClosures(t *testing.T) {
 		err = conn.WriteJSON(testAppData[1])
 		assert.NoErrorf(t, err, "Application failed to write data to server: %s", err)
 		time.Sleep(sleep10)
-		assert.Len(t, server.applications, 0, "There should be no applications")
+		assert.Len(t, server.GetApplications(), 0, "There should be no applications")
 		// Try to call but client should be closed
 		request1 := jsonrpc.RPCRequest{
 			JSONRPC: "2.0",
@@ -1816,10 +1825,10 @@ func TestXSWDClosures(t *testing.T) {
 		_, _, err = testXSWDCall(t, conn, request1)
 		assert.Errorf(t, err, "Request 1 %s should error: %s", request1.Method, err)
 		// Ensure app has been removed
-		assert.Len(t, server.applications, 0, "There should be no applications")
+		assert.Len(t, server.GetApplications(), 0, "There should be no applications")
 	})
 
-	assert.Len(t, server.applications, 0, "There should be no applications")
+	assert.Len(t, server.GetApplications(), 0, "There should be no applications")
 }
 
 // Test stopping the server when awaiting responses
@@ -1831,10 +1840,10 @@ func TestXSWDStop(t *testing.T) {
 	// Stop the server when awaiting permissions request, app will be removed from deferred x.removeApplicationOfSession in readMessageFromSession
 	t.Run("Stop1", func(t *testing.T) {
 		// Simulate a permission request awaiting user input
-		server.requestHandler = func(ad *ApplicationData, r *jrpc2.Request) Permission {
+		testSetRequestHandler(server, func(ad *ApplicationData, r *jrpc2.Request) Permission {
 			time.Sleep(time.Second * 2)
 			return Allow
-		}
+		})
 		// Create a websocket client to connect to the server
 		conn, err := testCreateClient(nil)
 		assert.NoErrorf(t, err, "Application failed to dial server: %s", err)
@@ -1845,7 +1854,7 @@ func TestXSWDStop(t *testing.T) {
 		assert.NoErrorf(t, err, "Application failed to write data to server: %s", err)
 		authResponse := testHandleAuthResponse(t, conn)
 		assert.True(t, authResponse.Accepted, "Application should be accepted and is not")
-		assert.Len(t, server.applications, 1, "There should be one applications")
+		assert.Len(t, server.GetApplications(), 1, "There should be one applications")
 		// Send a request to server with delayed response from requestHandler
 		request1 := jsonrpc.RPCRequest{
 			JSONRPC: "2.0",
@@ -1853,43 +1862,45 @@ func TestXSWDStop(t *testing.T) {
 			Method:  "GetAddress",
 		}
 
-		// Close the server
-		go func() {
+		// Close the server (r34h GT-B54: the goroutine stops THIS server; it read the shared variable, which Stop2 /
+		// Stop3 reassign, a data race)
+		go func(s *XSWD) {
 			time.Sleep(sleep25)
-			server.Stop()
-		}()
+			s.Stop()
+		}(server)
 
 		_, _, err = testXSWDCall(t, conn, request1)
 		assert.Errorf(t, err, "Request 1 %s should error: %s", request1.Method, err)
 		// Ensure app has been removed
-		assert.Len(t, server.applications, 0, "There should be no applications")
+		assert.Len(t, server.GetApplications(), 0, "There should be no applications")
 	})
 
 	// Stop the server when awaiting connection request,
 	// if server is stopped without killing program lifecycle app will not be added even if appHandler can return
 	t.Run("Stop2", func(t *testing.T) {
-		assert.Len(t, server.applications, 0, "There should be no applications")
+		assert.Len(t, server.GetApplications(), 0, "There should be no applications")
 		if !server.IsRunning() {
 			_, server, err = testNewXSWDServer(t, false, true, Allow)
 			assert.NoErrorf(t, err, "testNewXSWDServer should not error: %s", err)
 		}
 
 		// Simulate a connection request awaiting user input
-		server.appHandler = func(ad *ApplicationData) bool {
+		testSetAppHandler(server, func(ad *ApplicationData) bool {
 			time.Sleep(time.Second * 2)
 			return true
-		}
+		})
 
 		// Create a websocket client to connect to the server
 		conn, err := testCreateClient(nil)
 		assert.NoErrorf(t, err, "Application failed to dial server: %s", err)
 		defer conn.Close()
 
-		// Close the server
-		go func() {
+		// Close the server (r34h GT-B54: the goroutine stops THIS server; it read the shared variable, which Stop2 /
+		// Stop3 reassign, a data race)
+		go func(s *XSWD) {
 			time.Sleep(sleep25)
-			server.Stop()
-		}()
+			s.Stop()
+		}(server)
 
 		// Send ApplicationData to server with delayed response from appHandler
 		err = conn.WriteJSON(testAppData[3])
@@ -1898,7 +1909,7 @@ func TestXSWDStop(t *testing.T) {
 		time.Sleep(time.Second * 2)
 		_, _, err = conn.ReadMessage()
 		assert.Error(t, err, "Application should not be connected")
-		assert.Len(t, server.applications, 0, "There should be no applications")
+		assert.Len(t, server.GetApplications(), 0, "There should be no applications")
 	})
 
 	// This will test server stop on initializing error
@@ -1915,7 +1926,7 @@ func TestXSWDStop(t *testing.T) {
 		assert.Nil(t, server2, "server2 should be nil")
 	})
 
-	assert.Len(t, server.applications, 0, "There should be no applications")
+	assert.Len(t, server.GetApplications(), 0, "There should be no applications")
 }
 
 // Test application request rate limit
@@ -1931,6 +1942,9 @@ func TestXSWDRateLimit(t *testing.T) {
 	requests := 400
 
 	exceeded := false
+	// r34h GT-B54: four goroutines report here; upstream each assigned a shared bool unsynchronised (a data race,
+	// and the last writer won): now every one of them must stay within the limit
+	var notExceededMu sync.Mutex
 	notExceeded := true
 
 	go func() {
@@ -1944,7 +1958,7 @@ func TestXSWDRateLimit(t *testing.T) {
 		assert.NoErrorf(t, err, "Application failed to write data to server: %s", err)
 		authResponse := testHandleAuthResponse(t, conn)
 		assert.True(t, authResponse.Accepted, "Application should be accepted and is not")
-		assert.Greater(t, len(server.applications), 0, "There should be one applications")
+		assert.Greater(t, len(server.GetApplications()), 0, "There should be one applications")
 
 		request := jsonrpc.RPCRequest{
 			JSONRPC: "2.0",
@@ -2003,7 +2017,10 @@ func TestXSWDRateLimit(t *testing.T) {
 	for i := 1; i < 5; i++ {
 		go func(i int) {
 			defer wg.Done()
-			notExceeded = call(t, i, requests/4, sleepFor)
+			ok := call(t, i, requests/4, sleepFor)
+			notExceededMu.Lock()
+			notExceeded = notExceeded && ok
+			notExceededMu.Unlock()
 		}(i)
 	}
 
@@ -2012,15 +2029,19 @@ func TestXSWDRateLimit(t *testing.T) {
 	assert.True(t, exceeded, "Expecting this test to have exceeded rate limit and did not")
 	assert.True(t, notExceeded, "Expecting this test to have been within rate limit and was not")
 	time.Sleep(sleep10)
-	assert.Len(t, server.applications, 0, "There should be no applications left")
+	assert.Len(t, server.GetApplications(), 0, "There should be no applications left")
 
 	// Let requests back up while awaiting user to select permission
-	server.requestHandler = func(ad *ApplicationData, r *jrpc2.Request) Permission {
+	testSetRequestHandler(server, func(ad *ApplicationData, r *jrpc2.Request) Permission {
 		<-ad.OnClose
 		return Deny
-	}
+	})
 
-	disconnected := false
+	// r34h GT-B54: upstream sent every request from its own goroutine through testXSWDCall, so up to `requests`
+	// goroutines wrote AND read the same websocket at once (gorilla allows one writer and one reader: data races and
+	// a "slice bounds out of range" panic in conn.go read). Now this goroutine is the only writer and one goroutine the
+	// only reader; the requests still go out back to back without waiting for their answers.
+	var disconnected atomic.Bool
 
 	conn, err := testCreateClient(nil)
 	assert.NoErrorf(t, err, "Application failed to dial server: %s", err)
@@ -2030,7 +2051,7 @@ func TestXSWDRateLimit(t *testing.T) {
 	assert.NoErrorf(t, err, "Application failed to write data to server: %s", err)
 	authResponse := testHandleAuthResponse(t, conn)
 	assert.True(t, authResponse.Accepted, "Application should be accepted and is not")
-	assert.Greater(t, len(server.applications), 0, "There should be one applications")
+	assert.Greater(t, len(server.GetApplications()), 0, "There should be one applications")
 
 	request1 := jsonrpc.RPCRequest{
 		JSONRPC: "2.0",
@@ -2039,26 +2060,44 @@ func TestXSWDRateLimit(t *testing.T) {
 	}
 
 	start := time.Now()
-	for i := 0; i < requests; i++ {
-		if disconnected {
-			break
-		}
-
-		// Keep sending requests without waiting for response
-		go func() {
-			_, serverErr, _ := testXSWDCall(t, conn, request1)
-			if serverErr != nil && assert.Equal(t, RateLimitExceeded, serverErr.Code, "Expected error to be %v: %v", RateLimitExceeded, serverErr.Code) {
-				disconnected = true
-				t.Logf("App 6 exceeded rate limit at %d requests %v elapsed: %v", i, time.Since(start), serverErr.Code)
+	readerDone := make(chan struct{})
+	go func() { // the only reader: every answer until the server closes the session
+		defer close(readerDone)
+		for {
+			_, message, err := conn.ReadMessage()
+			if err != nil {
+				return
 			}
-		}()
+			var response RPCResponse
+			if json.Unmarshal(message, &response) != nil || response.Error == nil {
+				continue
+			}
+			js, _ := json.Marshal(response.Error)
+			var serverErr *jrpc2.Error
+			if json.Unmarshal(js, &serverErr) == nil && serverErr != nil && serverErr.Code == RateLimitExceeded {
+				disconnected.Store(true)
+				t.Logf("App 6 exceeded rate limit after %v elapsed: %v", time.Since(start), serverErr.Code)
+			}
+		}
+	}()
+	for i := 0; i < requests && !disconnected.Load(); i++ {
+		// Keep sending requests without waiting for response
+		if err := conn.WriteJSON(request1); err != nil {
+			break // the server closed the session
+		}
 		// This sleep keeps requests close to burst, it could be lowered to see faster rate behavior
 		time.Sleep(time.Millisecond * 5)
 	}
+	select {
+	case <-readerDone:
+	case <-time.After(5 * time.Second):
+		conn.Close() // ends the reader
+		<-readerDone
+	}
 
-	assert.True(t, disconnected, "Expecting this test to have been disconnected for exceeding rate limit and was not")
+	assert.True(t, disconnected.Load(), "Expecting this test to have been disconnected for exceeding rate limit and was not")
 	time.Sleep(sleep10)
-	assert.Len(t, server.applications, 0, "There should be no applications left")
+	assert.Len(t, server.GetApplications(), 0, "There should be no applications left")
 }
 
 // Create a testnet wallet and start XSWD server for tests
@@ -2071,10 +2110,18 @@ func testNewXSWDServer(t *testing.T, port, aHandler bool, rHandler Permission) (
 	}
 
 	// Simulate user accepting or denying the application connection request
-	appHandler := func(app *ApplicationData) bool { return aHandler }
+	// r34h GT-B54: the server calls the handlers through a box the tests swap atomically (testSetAppHandler /
+	// testSetRequestHandler); the upstream tests assigned server.appHandler / server.requestHandler directly while
+	// the server's goroutines read them (xswd.go reads them under handlerMutex, which the tests never took).
+	box := &testHandlerBox{}
+	box.app.Store(func(app *ApplicationData) bool { return aHandler })
+	box.req.Store(func(app *ApplicationData, request *jrpc2.Request) Permission { return rHandler })
+	appHandler := func(app *ApplicationData) bool { return box.app.Load().(func(*ApplicationData) bool)(app) }
 
 	// Simulate user permission when requestHandler is called
-	requestHandler := func(app *ApplicationData, request *jrpc2.Request) Permission { return rHandler }
+	requestHandler := func(app *ApplicationData, request *jrpc2.Request) Permission {
+		return box.req.Load().(func(*ApplicationData, *jrpc2.Request) Permission)(app, request)
+	}
 
 	if port {
 		// Test noStore methods outside NewXSWDServer() defaults
@@ -2088,6 +2135,10 @@ func testNewXSWDServer(t *testing.T, port, aHandler bool, rHandler Permission) (
 		server = NewXSWDServer(xswdWallet, appHandler, requestHandler)
 		t.Logf("Starting NewXSWDServer: [appHandler: %t, requestHandler: %s]", aHandler, rHandler.String())
 	}
+
+	testHandlerMu.Lock()
+	testHandlers[server] = box
+	testHandlerMu.Unlock()
 
 	// Wait for the server to start
 	time.Sleep(time.Second)
@@ -2172,4 +2223,72 @@ func testListener(xswdWallet *walletapi.Wallet_Disk, event rpc.EventType, value 
 			listener(value)
 		}
 	}
+}
+
+// testExpectNotServed (r34c GT-B54): an application the server rejected must not be served. The old assertion,
+// "conn.WriteJSON returns an error", raced the server's close: after the peer closes a TCP connection the first local
+// write usually SUCCEEDS (the kernel buffers it and the peer answers with RST), so which write failed varied run to
+// run ("subtest indices vary", FAIL at 885a527b and 4e985ddc alike). What the server guarantees is that the session is
+// closed and no response comes back: the write may or may not fail, but a read must end with a connection error, not
+// a response and not a timeout.
+func testExpectNotServed(t *testing.T, conn *websocket.Conn, request interface{}, msg string, method string, i int) {
+	t.Helper()
+	if err := conn.WriteJSON(request); err != nil {
+		return // the close was already seen: not served
+	}
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	defer conn.SetReadDeadline(time.Time{})
+	_, data, err := conn.ReadMessage()
+	if !assert.Errorf(t, err, msg+" (a response came back: %.120s)", method, i, string(data)) {
+		return
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		t.Errorf("request %q of rejected application %d: no answer but the connection stayed open (read timed out)", method, i)
+	}
+}
+
+// r34h GT-B54: race-free handler swaps and nil-safe server error checks for the XSWD tests.
+type testHandlerBox struct{ app, req atomic.Value }
+
+var (
+	testHandlerMu sync.Mutex
+	testHandlers  = map[*XSWD]*testHandlerBox{}
+)
+
+func testBox(x *XSWD) *testHandlerBox {
+	testHandlerMu.Lock()
+	defer testHandlerMu.Unlock()
+	b := testHandlers[x]
+	if b == nil {
+		panic("XSWD server not created by testNewXSWDServer: its handlers cannot be swapped race-free")
+	}
+	return b
+}
+
+// testSetRequestHandler replaces the permission handler the server calls (was: server.requestHandler = f, unsynchronised).
+func testSetRequestHandler(x *XSWD, f func(*ApplicationData, *jrpc2.Request) Permission) {
+	testBox(x).req.Store(f)
+}
+
+// testSetAppHandler replaces the connection handler the server calls (was: server.appHandler = f, unsynchronised).
+func testSetAppHandler(x *XSWD, f func(*ApplicationData) bool) { testBox(x).app.Store(f) }
+
+// testErrCode asserts the server answered with an error of code want. Upstream dereferenced serverErr.Code right after
+// assert.Error, which panicked the whole package when no error came back (Request14, xswd_test.go:958): assert.Error
+// passes on a typed nil *jrpc2.Error.
+func testErrCode(t *testing.T, serverErr *jrpc2.Error, want code.Code, msgAndArgs ...interface{}) bool {
+	t.Helper()
+	if serverErr == nil {
+		return assert.Fail(t, fmt.Sprintf("no server error, want code %v", want), msgAndArgs...)
+	}
+	return assert.Equal(t, want, serverErr.Code, msgAndArgs...)
+}
+
+// testCodeOf is serverErr.Code for a message argument, nil-safe.
+func testCodeOf(serverErr *jrpc2.Error) interface{} {
+	if serverErr == nil {
+		return "<no error>"
+	}
+	return serverErr.Code
 }

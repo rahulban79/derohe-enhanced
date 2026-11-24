@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""mirrorsync.py — r34 (INF-H12): the memory-mirror drift becomes an action and a gate instead of a number.
+
+memory-mirror/ is the scrubbed in-repo copy of the session memory (rft §0.9 rule 5, B88): tools/memory-mirror/
+backup_memory.sh writes a private versioned stamp OUTSIDE the repo, then sync_mirror.py rebuilds memory-mirror/ from it
+through pubscrub and refuses any file that still carries a private identifier; MANIFEST.sha256 binds each mirror file
+to its source hash. tooling_intel.mirror_drift counts the files out of step ("0 required at round end"), but the
+count was report-only: tooling_intel's exit 5 is an allowed S7 code, no gate read it, and the mirror sat 4 days
+behind (last sync e47661a9, 2026-11-14; drift 8 in tooling_20261118T103427.json while that pipeline PASSED; 9 when
+this tool was written).
+
+  python3 -I harness/kit/mirrorsync.py --check   # each drifted file with its reason and the command that fixes it;
+                                                 # exit 0 drift 0 (or SKIP: no memory dir on this box) · 5 drift
+  python3 -I harness/kit/mirrorsync.py --sync    # run backup_memory.sh --repo <this tree> (private stamp + scrubbed
+                                                 # mirror), then --check; exit as --check, 3 the sync tool failed
+
+r34 WS1: --check also requires the entries of sync_mirror.REQUIRED_ENTRIES (the child rft mirror, the standing O9
+lock-supply objective and, since the R34 integration, the value-to-miners, audit-integrity and coherence entries) in memory-mirror/ and in its MANIFEST: a missing one is drift, in this tree, with or without a
+memory dir on this box.
+
+regen_round --apply runs --sync before its regeneration, and its page gates run --check ('memory mirror'), so the round
+close cannot pass with a stale mirror; a file refused for a private identifier stays drift and is named by file only
+(nothing here prints memory contents).
+"""
+import importlib.util, subprocess, sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+TOOLING = 'harness/intel/tooling_intel.py'
+BACKUP = 'tools/memory-mirror/backup_memory.sh'
+MIRROR = 'memory-mirror'
+FIX = f'bash {BACKUP} --repo <repo root>   (or: python3 -I harness/kit/mirrorsync.py --sync), then commit {MIRROR}/'
+
+
+def _tooling(root=ROOT):
+    spec = importlib.util.spec_from_file_location(f'ms_tooling_{abs(hash(str(root)))}', Path(root) / TOOLING)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def advice(reason):
+    """the action for one mirror_drift reason line ('<file>: <why>'). Pure."""
+    why = reason.split(': ', 1)[-1]
+    if 'private identifier' in why or 'refused by the scrub' in why:
+        return 'scrub the SOURCE memory file (a private identifier survives pubscrub; sync_mirror refuses it), then sync'
+    if 'required entry' in why:
+        return 'write the memory entry (round-close memory step), then sync: the mirror must carry it (r34 WS1)'
+    if 'hand-edited' in why or 'in the mirror but not in the manifest' in why:
+        return 'never edit memory-mirror/ by hand: sync (it rewrites the mirror from the source)'
+    return 'sync'
+
+
+REQUIRED = ('dero-game-theory-rft.md', 'dero-lock-supply-objective.md', 'dero-omv-value-to-miners.md', 'dero-audit-integrity-r34.md',
+            'dero-objective-coherence.md')   # = tools/memory-mirror/sync_mirror.REQUIRED_ENTRIES
+
+
+def required_drift(root=ROOT, required=REQUIRED):
+    """['<file>: required ...'] for each required entry missing from memory-mirror/ or its MANIFEST. Reads files only."""
+    m = Path(root) / MIRROR
+    man = (m / 'MANIFEST.sha256').read_text() if (m / 'MANIFEST.sha256').is_file() else ''
+    listed = {l.split()[-1] for l in man.splitlines() if l.strip()}
+    out = []
+    for n in required:
+        if not (m / n).is_file():
+            out.append(f'{n}: required entry missing from the mirror')
+        elif n not in listed:
+            out.append(f'{n}: required entry in the mirror but not in the manifest')
+    return out
+
+
+def check(root=ROOT, mdir=None, T=None, required=None):
+    """(rc, lines): rc 0 drift 0 or SKIP (no memory dir), 5 drift. Reads files only. required: the entries this mirror
+    must carry (default: REQUIRED for this repository, none for another root such as a KAT fixture)."""
+    T = T or _tooling(root)
+    mdir = Path(mdir) if mdir else T.default_memory_dir()
+    if required is None:
+        required = REQUIRED if Path(root).resolve() == ROOT.resolve() else ()
+    req = required_drift(root, required)
+    if not mdir.is_dir():
+        if req:
+            return 5, [f'DRIFT {r} -> {advice(r)}' for r in req] + [f'mirrorsync: drift {len(req)} (required entries) · fix: {FIX}']
+        return 0, [f'mirrorsync: SKIP (no memory dir on this box: {mdir.name}); the drift is judged where the memory lives']
+    n, reasons = T.mirror_drift(mdir, Path(root) / MIRROR)
+    reasons = list(reasons) + [r for r in req if r.split(':')[0] not in ' '.join(reasons)]
+    n = max(n, len(reasons)) if req else n
+    lines = [f'DRIFT {r} -> {advice(r)}' for r in reasons]
+    lines.append(f'mirrorsync: drift {n}' + (f' · fix: {FIX}' if n else ' · mirror current'))
+    return (5 if n else 0), lines
+
+
+def sync(root=ROOT, run=None):
+    """run backup_memory.sh --repo root; returns its rc (injectable `run(argv)` -> rc for the KAT)."""
+    tool = Path(root) / BACKUP
+    if not tool.is_file():
+        return None
+    run = run or (lambda argv: subprocess.run(argv, cwd=str(root), timeout=600).returncode)
+    return run(['nice', '-n', '15', 'bash', str(tool), '--repo', str(Path(root).resolve())])
+
+
+def main(argv):
+    if not argv or {'-h', '--help'} & set(argv):
+        print(__doc__)
+        return 0
+    if argv[0] == '--sync':
+        T = _tooling(ROOT)
+        if not T.default_memory_dir().is_dir():
+            print('mirrorsync: SKIP (no memory dir on this box)')
+            return 0
+        rc = sync(ROOT)
+        if rc is None:
+            print(f'mirrorsync: no {BACKUP} in this tree')
+            return 3
+        if rc not in (0, 1):                 # sync_mirror 1 = a file refused (the others mirrored): --check names it
+            print(f'mirrorsync: {BACKUP} exit {rc}')
+            return 3
+        rc2, lines = check(ROOT, T=T)
+        print('\n'.join(lines))
+        return rc2
+    if argv[0] == '--check':
+        rc, lines = check(ROOT)
+        print('\n'.join(lines))
+        return rc
+    print('usage: mirrorsync.py --check | --sync')
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

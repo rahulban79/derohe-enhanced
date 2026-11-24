@@ -100,6 +100,13 @@ var rpc_counters_preregistered = []string{
 	`rpc_input_refused_total{method="GetEncryptedBalance",kind="scid"}`,
 	`rpc_input_refused_total{method="GetRandomAddress",kind="scid"}`,
 	`rpc_input_refused_total{method="NameToAddress",kind="name_value"}`,
+	`rpc_input_refused_total{method="GetSC",kind="scid"}`,               // r34 DVM-I2 (check_scid_hex)
+	`rpc_input_refused_total{method="GetGasEstimate",kind="scid"}`,      // r34 DVM-I2
+	`rpc_input_refused_total{method="GetSC",kind="paging"}`,             // r34 DVM-I9 (r34_getsc_paging.go)
+	`rpc_input_refused_total{method="GetSC",kind="cursor"}`,             // r34 DVM-I9
+	`rpc_input_refused_total{method="GetGasEstimate",kind="transfers"}`, // r34 DVM-I12 (r34_gas_revert.go)
+	`rpc_input_refused_total{method="GetGasEstimate",kind="sc_code"}`,   // r34c GT-B46 DVM-S1 (r34_estimate_guard.go)
+	`rpc_state_read_failed_total{method="GetSC"}`,                       // r34c GT-B55 INF-G6 (r34_getsc_paging.go)
 	`rpc_params_refused_total`,
 	`rpc_limited_total`,                      // websocket_server.go, ws_hardening.go
 	`getwork_template_refresh_resends_total`, // job_dispatch.go

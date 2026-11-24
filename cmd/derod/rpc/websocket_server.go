@@ -378,7 +378,7 @@ var historical_apis = handler.Map{"getinfo": typed_new(GetInfoR25), // r25 BD6: 
 	"getlastblockheader":         typed_new(GetLastBlockHeader),
 	"getblocktemplate":           typed_new(GetBlockTemplate),
 	"getencryptedbalance":        typed_new(GetEncryptedBalance),
-	"getsc":                      typed_new(GetSC),
+	"getsc":                      typed_new(GetSC_Paged),
 	"getgasestimate":             typed_new(GetGasEstimate),
 	"nametoaddress":              typed_new(NameToAddress)}
 
@@ -415,7 +415,7 @@ var servicemux = handler.ServiceMap{
 		"GetLastBlockHeader":         typed_new(GetLastBlockHeader),
 		"GetBlockTemplate":           typed_new(GetBlockTemplate),
 		"GetEncryptedBalance":        typed_new(GetEncryptedBalance),
-		"GetSC":                      typed_new(GetSC),
+		"GetSC":                      typed_new(GetSC_Paged),
 		"GetGasEstimate":             typed_new(GetGasEstimate),
 		"NameToAddress":              typed_new(NameToAddress),
 	},

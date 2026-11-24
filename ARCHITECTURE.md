@@ -1,4 +1,4 @@
-# DERO HE (Release 142) — System Architecture & M1-Ultra Miner Optimization
+# DERO HE (enhanced build) — System Architecture & M1-Ultra Miner Optimization
 
 **A privacy-preserving, DAG-of-miniblocks Proof-of-Work blockchain with fully-homomorphic encrypted balances
 and an on-chain BASIC-style VM — mapped from source, measured on the host, and engineered for an Apple M1
@@ -2757,7 +2757,7 @@ with 33 peers.
 
 ## 53. ★ Round 33: a verified mining pool — the contract checks the block, not a vote (delegated; 2026-11-17)
 
-> From the child rft (`artifacts/dero-game-theory-rft.md` §8.1–§8.3, decisions D-GT-18..28, lessons 34–38, §12/§13)
+> From the child rft (`artifacts/dero-game-theory-rft.md` §8.1–§8.3, decisions D-GT-18..33, lessons 34–40, §12/§13)
 > and the records `harness/runtime/gt_pool_*` (mainnet epochs with independent re-audits).
 
 **53.1 Block proofs in the DVM.** A block id is SHA3-256 of the block's bytes (block/block.go:57) and the DVM has
@@ -2777,7 +2777,9 @@ P2P or reorgs: the pool pays only main-chain work and publishes the concentratio
 
 **53.4 Security.** An independent audit of the four R32 contracts (17 findings, 2 critical: a re-callable Initialize)
 and an invariant verification of all six (5 findings, among them a re-callable Freeze); all fixed with regression
-tests; 37/37 invariants hold. The R32 deployments are retired (D-GT-20).
+tests; 37/37 invariants hold. The R32 deployments are retired (D-GT-20). The independent re-audit that the deploy rule
+asks for stayed PARTIAL in R33; the R34 discovery re-audit of all six found 0 critical/high and 7 medium (child rft §7
+GT-B21, §8.4), and reopened GT-A16 (a copied Notarize digest still takes the attribution).
 
 **53.5 Measured.** Mainnet epochs 19,790, 19,791, 19,793, 19,796 and 19,798: every epoch passes the independent
 re-audit (`harness/gametheory/pool_audit.py`); the members' verified share equals the share their measured hashrate
@@ -2790,4 +2792,66 @@ every answer matched the sponsor's, settled without dispute, and the chain audit
 (`harness/gametheory/cycle_audit.py` takes audit-only records). The round covered only the run's own contract (GT-B37
 opens an explicit SCID list); a fee the wallet had not indexed is now resolved at record time (lesson 39).
 
-<!-- doc-current-through: r33 -->
+**53.7 Round 34 readiness (2026-11-18, child rft §8.4, D-GT-34..40).** Before R34 starts, a discovery phase (27 agents;
+scrubbed reports in `gametheory/research/r34/`) re-audited every contract, researched alternatives to every NO-GO, and
+reviewed the DVM and the harness; the plan is eleven workstreams merged by branch. Coherence (W34-1): the child rft §7
+statuses are synced from the §8.2 tracker and the evidence, and `harness/kat/test_gt_backlog_sync_r34.py` keeps §7, §8.2
+and the page's backlog table in step. The registry holds R34 as `planned` with phase `readiness` until the user's start.
+
+## 54. ★ Round 34: the upgraded contracts on mainnet — lock-up supply, two-node audits, every callable entrypoint called (2026-11-19 .. 2026-11-23)
+
+> From the child rft (`artifacts/dero-game-theory-rft.md` §6 F..J, §7, decisions D-GT-40..65, lessons 41–45, §13) and
+> the records `harness/runtime/gt_cycle_mainnet_*`, `gt_pool_mainnet_*`, `gt_pool_close_mainnet_*`, `gt_call_plan_mainnet_*`.
+
+**54.1 New generations, installed only after a clean re-audit.** gt_attest v4 (v4 commit format, a challenger claim,
+a per-claim bond cap), gt_audit v3.4 (entry fee floor(bounty / maxn) + efee, past owners refused, an optional
+proven-work gate), gt_prize v3.2, gt_service v3.1, gt_pool v4 (lock-up) and gt_beacon v3. Each version went through fix
+→ independent audit loops until 0 findings (D-GT-37/59); the frozen contract's stored parameters, not the plan's,
+drive every later call (a plan bond above the stored bond made every Enter revert in preflight, lesson in §13).
+
+**54.2 Lock-up without inflation (O9, D-GT-48).** A lock reduces the circulating float for its duration; emission is
+set by consensus and stays as it is; only a burn removes coins for good. gt_pool v4 rewards a lock only on proven work
+(boost <= 2×, saturating at S = 500,000 atomic, D-GT-56) and never from new deposits. The supply-lock tool reads every
+lock at one topoheight; K3 (burned-and-held per day's emission) is reported with "formula total supply never drops".
+The R4 guard keeps our own locks neutral to outsiders: it refused our v4 lock exercise (S 500,000 > surplus 17,146).
+
+**54.3 Objective coherence (step G).** O1..O9, 36 pairs, rules R1..R9, KPIs K1..K5 (ours / external, with an honest
+baseline) in `harness/runtime/gt_objectives_mainnet.json`; G37/G38 fail the round on a failed check or an unsound
+record. K1, the value sent to outside miners, is 0.3757 % of the block reward through fees: the games cannot raise
+hashrate beyond that bound, and the claim gate refuses a measured claim above it.
+
+**54.4 Audit integrity.** The bounty buys detection, not prevention. A round is detection-capable only with two
+distinct nodes: auditors and a C1 verifier read a second derod on the same host (`--auditor-daemon`), and the round
+records nodes_distinct and chain_agree. The R34 close analysis bounds what that proves: distinctness rests on start time
+and pruned height (a relay could pass), both nodes share the host, the IP and the build, node 2's peers came from node
+1's peer set, the C1 verifier reads one node, and the V5 gate reports the count without failing on it. A wrong sponsor
+answer is detected. Under D-GT-75 R34 then added the fixes: the C1 verifier recomputes the truth on every distinct
+auditor node (GT-B100), a lying-node drill ran on mainnet (round 7: NODES-DISAGREE in-cycle, DISPUTE-CORRECT on
+re-verification, GT-B101), --require-nodes and the V5 gate enforce two agreeing nodes (GT-B102), node identity by peer
+digest (GT-B103), an SC-storage task (GT-B104). A third, independent node is R35 work for the user (GT-B105). The dispute path ran on chain against the live v3.4 code: a
+planted wrong sponsor answer was disputed by every revealer and the bounty burned (GT-B16).
+
+**54.5 Every callable entrypoint called.** The call-plan executor picks, per step, the SCID whose on-chain code is the step's
+version byte for byte, sends to it, and hands ownership back after a hand-over; the gas census reads cycle, pool,
+call-plan and close records: 1,383 mainnet calls, 103 entrypoints called, 58 never called, each with its reason.
+The 18 entrypoints never called on mainnet each wait on a precondition R34 did not meet (a disputed claim and our tagged miner, a foreign asset, a treasury due, a lock the R4 gate allows, a late member, a block above 280 txs, pw > 0); they are carried as GT-B99.
+
+**54.6 Measured.** v2 pool closed and v3 migrated with the decomposition checked; v3 and v4 pool epochs pass the
+independent re-audit; DVM replay of 1,022 mainnet SC transactions identical on the legacy and r34 paths; split
+neutrality p 0.299 at K 2,001; realized credits 0.883 of the normal-slot
+expectation, equal to node-accepted miniblocks (the model's inputs: GT-B97 measured the split by run, ratio 1.0172); a final miniblock pays the
+integrator (blockchain/transaction_execute.go:148), so it is never a wallet's credit.
+GT-B12: 3 unattended pool v4 epochs, every audit and both-node re-audit PASS. GT-B69: a sponsor run of 155,323 atomic (escrow first, then 10 one-per-block tips), 100 % of its fees to outside miner keys. Carried to R35: 13 rows (child rft §7), led by a third, independent node (GT-B105) and the items waiting on the user.
+
+**54.7 Harness.** Lessons 41–45: compare a payoff with what the chain credits; a progress peek must not fail its step;
+a wait needs a progress signal (the topoheight), not only a timeout; the working recipe lives in the tool's usage; a
+label must say what it names (the public README title now names the round and the build, and every sync refuses a doc
+without the round's finished section).
+
+**54.8 Close: fixed in the round (D-GT-75, 2026-11-22 .. 2026-11-23).** The pipeline's own defects were fixed where they
+showed: S3 chunks each package's tests (GT-B115); the KAT stage collects every failure (GT-B118); go_mutate runs each
+mutation in place in one of four scratch git worktrees, because an overlay changes only what the compiler builds and a
+test that reads a source file from disk saw the pristine file (GT-B120, 1,763 / 1,763); output is decoded with
+replacement (GT-B119); the audit file gate G36 reads is written only for a cycle that played the game (GT-B121).
+
+<!-- doc-current-through: r34 -->

@@ -19,6 +19,20 @@ Each KAT re-reads the records and the sources with its OWN parsing (no generator
   GP8 the look-and-feel contract: :root tokens, the dark theme under prefers-color-scheme guarded by
       :root:not([data-theme="light"]) and under :root[data-theme="dark"], body background from a token, focus-visible,
       reduced motion, the 900px breakpoint and <details id="tocd"> print_copy relies on, no external font/script/image
+  GP11 the live-status mining line renders BOTH a null earn rate (GT-B40: no fee-inclusive ticks yet; S7 of
+      pipeline_20261119T045224 crashed formatting None) and a measured one, whatever the committed record holds
+  GP12 (R34 GT-B63) the External players section = harness/runtime/gt_external_mainnet.json (one t-ext-actions row per
+      outside action, labelled, the account count), and the unique theme: --ext / --ext-bg / --ext-line tokens in the
+      light :root and in BOTH dark blocks (the prefers-color-scheme block and :root[data-theme="dark"]) with dark values
+      of their own, the EXTERNAL pill class styled and used in the section
+  GP13 (R34 GT-B64) the Design-at-a-glance gauges carry the values read from their sources with the KAT's own parsing:
+      gt_pool.bas Initialize beta and cap, the boost max from the credit lines (LET wt = base; IF s <= cap), the census
+      alarm threshold, the GT-A fixed count of the child rft §7, the v3 contracts of the external record; each tile's
+      data-value and the t-glance value column
+  GP14 (R34 GT-B65) every contract of harness/runtime/gt_contracts_mainnet.json has its card #lc-<contract>-<gen> whose
+      data-entries / data-held / data-keys equal the record, a live card's entries table has one row per record entry with
+      the record's player label, its params table lists every stored parameter with the record value, and every live
+      card carries a how-to-join flow with one numbered step per record join step
   GP9 the network-benefits figures = the census record, the newest re-audit, the child rft §4 goal 5 ladder fee shares
       and the §8.2 GT-B13 shares
 Mutations (katmut classify: each names the KAT that owns its defect) run the generator in a temporary copy of the
@@ -34,7 +48,7 @@ PAGE = 'artifacts/dero-enhanced-game-theory.html'
 GEN = 'artifacts/src/gen_gametheory.py'
 RFT = 'artifacts/dero-game-theory-rft.md'
 PATHS = {'gen': GEN, 'chart': 'harness/kit/chartkit.py'}
-SECTIONS = ['overview', 'pool', 'mainnet', 'network', 'contracts', 'build', 'security', 'objectives', 'reward', 'pipeline',
+SECTIONS = ['overview', 'glance', 'pool', 'mainnet', 'status', 'external', 'live', 'network', 'contracts', 'build', 'security', 'objectives', 'reward', 'pipeline',
             'mechanisms', 'econ', 'playbooks', 'runbook', 'nogo', 'decisions', 'sources']
 COPY_DIRS = ['harness/kit', 'harness/gametheory', 'gametheory', 'artifacts/src']
 COPY_GLOBS = ['harness/runtime/gt_*.json', 'dvm/r33_*_test.go']
@@ -169,7 +183,8 @@ def gp3(over):
         for k in ('scids', 'tags'):
             vals |= {str(v) for v in (r.get(k) or {}).values() if len(str(v)) >= 16}
         for k in ('credits', 'weights', 'claims'):
-            vals |= {t for t in ((r.get('audit') or r).get(k) or {}) if re.fullmatch(r'[0-9a-f]{16,}', t)}
+            # r34 integration: the v4 pre-flight record's 'weights' is a list of rows (no tag keys): string keys only
+            vals |= {t for t in ((r.get('audit') or r).get(k) or {}) if isinstance(t, str) and re.fullmatch(r'[0-9a-f]{16,}', t)}
     leaked = [v[:6] for v in vals if v in h]
     if leaked:
         bad.append(f'record values {leaked[:3]}')
@@ -284,8 +299,134 @@ def gp9(over):
     return ok, f'fee shares page {v} rft {want}; shares {s}; desc {dd[:120]!r}'
 
 
-KATS = [('GP0', gp0), ('GP1', gp1), ('GP2', gp2), ('GP3', gp3), ('GP4', gp4), ('GP5', gp5), ('GP6', gp6), ('GP7', gp7), ('GP8', gp8), ('GP9', gp9)]
-OWNERS = {f'r33 {k}': [k] for k, _ in KATS}
+def gp10(over):
+    """R34 GT-B38: the live-status section equals the snapshot record (wallet balances, the pool decomposition, the
+    snapshot height) and the pool balance adds up from its three parts."""
+    root, h = R(over), page(over)
+    st = js(root, 'harness/runtime/gt_status_mainnet.json')
+    m = re.search(r'<section id="status">(.*?)</section>', h, re.S)
+    sec = html.unescape(re.sub(r'<[^>]+>', ' ', m.group(1))) if m else ''
+    sec = re.sub(r'\s+', ' ', sec)
+    D = lambda v: f'{v / 100000:,.5f}'
+    want = [D(w['balance']) for w in st['wallets']] + [D(st['wallets_total']['balance']), f'{st["height"]:,}']
+    pool = st['contracts']['pool']
+    dec = pool['decomposition']
+    want += [D(pool['balance']), D(dec['locked_stakes']), D(dec['unclaimed_pots']), D(dec['burned'])]
+    miss = [w for w in want if w not in sec]
+    adds = sum(dec.values()) == pool['balance'] == sum(x for x in [dec['locked_stakes'], dec['unclaimed_pots'], dec['burned']])
+    tbl = table(h, 'st-wallets')
+    ok = bool(sec) and not miss and adds and pool['decomposition_ok'] and tbl is not None and len(tbl) == len(st['wallets']) + 1
+    return ok, f'missing {miss[:4]}; adds {adds}; wallet rows {None if tbl is None else len(tbl)}'
+
+
+def gp11(over):
+    """R34 (S7 gen_gametheory crash, c0ac79b5): status_section renders a null measured_dero_per_day as 'not yet
+    measured (<counter>)' and a numeric one as '<x.xx> DERO per day', independent of the committed record's value."""
+    import copy
+    root = R(over)
+    spec = importlib.util.spec_from_file_location('gen_gp11', root / GEN)
+    g = importlib.util.module_from_spec(spec)
+    with contextlib.redirect_stdout(io.StringIO()):
+        spec.loader.exec_module(g)
+    st = js(root, 'harness/runtime/gt_status_mainnet.json')
+    orig, got = g.load, {}
+    for v in (None, 9.8):
+        s2 = copy.deepcopy(st)
+        s2['mining'].update(measured_dero_per_day=v, measured_hours=78.7, rate_counter='no fee-inclusive ticks')
+        g.load = lambda rel, s2=s2: s2 if rel.endswith('gt_status_mainnet.json') else orig(rel)
+        try:
+            t = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', g.status_section())))
+        except Exception as e:                                    # noqa: BLE001 — a crash is the defect
+            t = f'CRASH {type(e).__name__}: {e}'
+        m = re.search(r'Measured rate: (.{0,60})', t)
+        got[v] = m.group(1) if m else t[:120]
+    ok = (got[None].startswith('not yet measured (no fee-inclusive ticks)') and 'DERO per day' not in got[None]
+          and got[9.8].startswith('9.80 DERO per day over 78.7 hours'))
+    return ok, got
+
+
+def gp12(over):
+    root, h = R(over), page(over)
+    x = js(root, 'harness/runtime/gt_external_mainnet.json')
+    st = ''.join(re.findall(r'<style>(.*?)</style>', h, re.S))
+    light = re.search(r':root\{--bg:[^}]*\}', st)
+    dmed = re.search(r'@media \(prefers-color-scheme: dark\)\{:root:not\(\[data-theme="light"\]\)\{([^}]*)\}', st)
+    dtog = re.search(r':root\[data-theme="dark"\]\{([^}]*)\}', st)
+    tok = lambda blk, k: (re.search(r'--' + k + r':(#[0-9a-fA-F]{3,8})[;}]', blk + '}') or [None, None])[1] if blk else None
+    bad = []
+    for k in ('ext', 'ext-bg', 'ext-line'):
+        lv, mv, tv = tok(light.group(0) if light else '', k), tok(dmed.group(1) if dmed else '', k), tok(dtog.group(1) if dtog else '', k)
+        if not (lv and mv and tv and mv == tv and mv != lv):
+            bad.append(f'token --{k}: light {lv} dark {mv}/{tv}')
+    m = re.search(r'<section id="external">(.*?)</section>', h, re.S)
+    sec = m.group(1) if m else ''
+    if '.xpill{' not in st or 'class="xpill"' not in sec or 'class="ext-zone"' not in sec:
+        bad.append('the EXTERNAL pill / zone is not styled or not used')
+    want = [(e['label'], a['contract']) for e in x['externals'] for a in e['actions']]
+    t = table(h, 't-ext-actions') or []
+    got = [(re.sub(r'^EXTERNAL\s*', '', r[0]), r[1].split()[0]) for r in t]
+    if got != want:
+        bad.append(f'actions page {got} record {want}')
+    txt = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', sec)))
+    s = x['summary']
+    if f"{s['external_mat']:,} MAT minted to outside accounts" not in txt.replace(' HARNESS', '') and f"{s['external_mat']:,} MAT minted" not in txt:
+        bad.append('the external MAT figure')
+    if not re.search(r'\b' + str(s['externals']) + r' outside accounts in our contracts', txt):
+        bad.append('the outside account count')
+    if re.search(r'\b[0-9a-f]{66}\b', h):
+        bad.append('a 66-hex key on the page')
+    return not bad, bad or f'{len(want)} outside action(s); tokens ok'
+
+
+def gp13(over):
+    root, h = R(over), page(over)
+    src = (root / 'gametheory/contracts/gt_pool.bas').read_text()
+    st = lambda k: int(re.search(r'STORE\("' + k + r'", (\d+)\)', src).group(1))
+    wt0 = int(re.search(r'LET wt = (\d+)\s*$', src, re.M).group(1))
+    scap = int(re.search(r'IF s <= (\d+) THEN', src).group(1))
+    cv = js(root, 'harness/runtime/gt_pool_census_mainnet.json')
+    rows = [l for l in (root / RFT).read_text().splitlines() if l.startswith('| GT-A')]
+    fixed = sum(1 for l in rows if l.split('|')[3].strip().startswith('FIXED'))
+    x = js(root, 'harness/runtime/gt_external_mainnet.json')
+    v3 = sum(1 for c in x['contracts'] if c['generation'].startswith(('v3', 'v4')))
+    want = {'boost': f'{(wt0 + scap) / wt0:g}', 'cap': str(st('cap')), 'alarm': str(round(100 * cv['threshold'])), 'burn': str(st('beta')),
+            'fixes': str(fixed), 'live': str(v3)}
+    got = {k: (re.search(r'id="gl-' + k + r'" data-param="' + k + r'" data-value="([^"]*)"', h) or [None, None])[1] for k in want}
+    got = {k: (f'{float(v):g}' if v and k == 'boost' else v) for k, v in got.items()}
+    shown = [r[1] for r in (table(h, 't-glance') or [])]
+    wshown = [f'×{want["boost"]}', f'{want["cap"]} %', f'{want["alarm"]} %', f'{want["burn"]} %', f'{fixed}/{len(rows)}', want['live']]
+    ok = got == want and shown == wshown
+    return ok, f'tiles {got} want {want}; table {shown}'
+
+
+def gp14(over):
+    root, h = R(over), page(over)
+    x = js(root, 'harness/runtime/gt_contracts_mainnet.json')
+    bad = []
+    for c in x['contracts']:
+        sid = f'{c["contract"]}-{c["generation"].split(" ")[0]}'
+        m = re.search(r'<article class="lcard[^"]*" id="lc-' + re.escape(sid) + r'" data-entries="(\d+)" data-held="(\d+)" data-keys="(\d+)">', h)
+        if not m or [int(v) for v in m.groups()] != [len(c['entries']), c['totals']['dero_held'], c['keys']]:
+            bad.append(f'{sid}: card {m.groups() if m else None}')
+            continue
+        if c['status'] != 'live':
+            continue
+        t = table(h, f't-lc-{sid}-entries') or []
+        if [re.sub(r'^(OURS|EXTERNAL)\s*', '', r[1]) for r in t] != [e['player'] for e in c['entries']]:
+            bad.append(f'{sid}: entries {len(t)} vs {len(c["entries"])}')
+        pt = {r[0]: r[1] for r in (table(h, f't-lc-{sid}-params') or [])}
+        want = {k: (f'{v["value"]:,}' if isinstance(v['value'], int) else str(v['value'])) for k, v in c['params'].items()}
+        if pt != want:
+            bad.append(f'{sid}: params {pt} vs {want}')
+        steps = len(re.findall(r'<text class="fnt"', (re.search(r'id="lc-' + re.escape(sid) + r'-flow-t".*?</svg>', h, re.S) or [''])[0]))
+        if steps != len(c['join']):
+            bad.append(f'{sid}: flow steps {steps} vs {len(c["join"])}')
+    return not bad, bad or f'{len(x["contracts"])} cards = record'
+
+
+KATS = [('GP0', gp0), ('GP1', gp1), ('GP2', gp2), ('GP3', gp3), ('GP4', gp4), ('GP5', gp5), ('GP6', gp6), ('GP7', gp7), ('GP8', gp8), ('GP9', gp9), ('GP10', gp10), ('GP11', gp11), ('GP12', gp12), ('GP13', gp13), ('GP14', gp14)]
+OWNERS = {f'{r} {k}': [k] for k, _ in KATS for r in ('r33', 'r34')}
+OWNERS['r33 GP8'] = ['GP8', 'GP12']   # r34: the dark-theme override also drops the external-players dark tokens (GP12)
 
 MUTATIONS = [
     ('gen', [("au = load(arel) if re_ else r['audit']", "au = r['audit']")], 'r33 GP2: the epoch figures come from the run audit, not the re-audit'),
@@ -313,6 +454,15 @@ MUTATIONS = [
     ('gen', [('@media (prefers-color-scheme: dark){{:root:not([data-theme="light"]){{', '@media (prefers-color-scheme: dark){{:root{{')],
      'r33 GP8: the OS dark theme overrides a chosen light theme'),
     ('gen', [("int(m.group(5)), float(m.group(6)))", "int(m.group(5)), float(m.group(5)))")], 'r33 GP9: the fee share shows atomic per block, not %'),
+    ('gen', [("D = lambda v: '—' if v is None else f'{v / 100000:,.5f}'", "D = lambda v: '—' if v is None else f'{v / 10000:,.5f}'")],
+     'r34 GP10: the status section shows atomic / 10,000, not DERO'),
+    ('gen', [("f'Measured rate: not yet measured ({mn.get(\"rate_counter\") or \"no chain-backed ticks\"}): since R34", "f'Measured rate: {0:.2f} DERO per day ({mn.get(\"rate_counter\") or \"no chain-backed ticks\"}): since R34")],
+     'r34 GP11: a null earn rate is shown as 0.00 DERO per day'),
+    ('gen', [("        'ext': '#e0609f', 'ext-bg': '#2b1624', 'ext-line': '#6a2b4e', 'shadow'", "        'shadow'")],
+     'r34 GP12: the dark theme loses the external-players tokens'),
+    ('gen', [("    boost = (wt0 + scap) / wt0\n", "    boost = 2.5\n")], 'r34 GP13: the stake-boost gauge is typed, not read from gt_pool.bas'),
+    ('gen', [("                for r in c['entries']]\n        note = ('<p class=\"note\">The bar", "                for r in c['entries'][:-1]]\n        note = ('<p class=\"note\">The bar")],
+     'r34 GP14: the claims table of a live contract card drops the newest claim'),
     ('gen', [("b.append('<section id=\"runbook\"><h2>", "b.append('<div id=\"runbook\"><h2>")], 'r33 GP1: a section is lost'),
 ]
 

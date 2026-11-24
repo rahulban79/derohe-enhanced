@@ -56,6 +56,7 @@ FIGURE_RX = re.compile(r'''(?<![\w.#/-])(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+
                        r'''|\d+(?:\.\d+)?\s?[kM]\s?(?:H/s|H/cpu-s|DERO|MB|GB)|\d+\s?(?:kH/s|H/s|H/cpu-s)|(?<!:)(?<!: )\d+\s?%)''')
 STRING_RX = re.compile(r'''(?:[rbfu]{0,2})("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')''', re.I)
 STAMP_RX = re.compile(r'^(?P<fam>.+?)_\d{8}(?:T\d{6}Z?)?')
+RID_RX = re.compile(r'^r\d+[a-z]?_(?P<rest>[a-z][a-z0-9_]{5,}\.\w+)$')
 OK_MARK = 'literal-ok:'
 
 
@@ -83,6 +84,18 @@ def kat_registry(root):
 
 def go_test_names(text):
     return re.findall(r'(?m)^func\s+((?:Test|Fuzz)\w+)\s*\(', text)
+
+
+def go_opt_in_names(text, lines=4):
+    """r34: the tests whose first `lines` lines skip unless an environment variable is set (an opt-in harness, e.g. the
+    GT-B45 mainnet replay). The same rule as harness/kat/test_new_tests_registered_r24.opt_in, which FAILS a registered
+    opt-in test: such a test is never in NEW_TESTS, so it is not an unregistered KAT. Pure."""
+    out = []
+    for m in re.finditer(r'(?m)^func\s+((?:Test|Fuzz)\w+)\s*\([^\n]*\n', text):
+        head = '\n'.join(text[m.end():].split('\n')[:lines])
+        if 'os.Getenv(' in head and 't.Skip' in head:
+            out.append(m.group(1))
+    return out
 
 
 def new_tests_text(root):
@@ -275,6 +288,10 @@ def audit(root, base, head='HEAD'):
         elif c == 'gotest':
             names = go_test_names(text(f))
             hit = [n for n in names if re.search(r'(?<![\w])' + n + r'(?![\w])', nt)]
+            oi = go_opt_in_names(text(f))
+            if names and not hit and set(names) <= set(oi):    # r34: an opt-in harness file (env-gated), never registered
+                rows[f] = (c, 'ok', f'opt-in harness ({len(oi)} env-gated test(s); not in NEW_TESTS by design)')
+                continue
             if not names:      # r33: a _test.go file of helpers only (no Test/Fuzz func) is not a KAT: nothing to register
                 rows[f] = (c, 'ok', 'test helpers only (no Test/Fuzz function)')
                 continue
@@ -311,19 +328,29 @@ def audit(root, base, head='HEAD'):
     for f in pending:
         rows[f] = ('code', 'ok', f'reached via {reached[f]}') if f in reached else ('code', 'FAIL', 'orphan tool: no KAT, gate, pipeline step or generator reaches it')
     # records and data: named by any tracked tool (records by family), else cited by the rft
-    tools = [t for t in tracked if t.endswith(CODE_SUFFIX) or t in ('harness/areas.json', 'harness/round.json')]
-    rft = text('artifacts/dero-rft.md')
+    # R34 close (2026-11-22): a frozen snapshot (artifacts/src/frozen/<round>/...) is a printed copy, not a live tool: it
+    # does not reach a record (test_coherence_cite_r34g C2/C3 found run logs 'named by' the r30 frozen fix_build_verify)
+    tools = [t for t in tracked if (t.endswith(CODE_SUFFIX) or t in ('harness/areas.json', 'harness/round.json'))
+             and not t.startswith('artifacts/src/frozen/')]
+    # R34 close (2026-11-22): the game-theory child rft is the round's active rft since R32 (D-37: the parent parked); a
+    # record it cites was WARNed 'unreferenced'. Both rfts cite, and a run log is cited by its stem (pipeline_<stamp>).
+    rft = '\n'.join(text(d) for d in RFT_DOCS)
     for f, v in list(rows.items()):
         if v[1] is not None:
             continue
         p = Path(f)
         m = STAMP_RX.match(p.name)
-        keys = [f, p.name] + ([m.group('fam') + '_'] if m and v[0] == 'record' else [])
+        # R34 close (2026-11-22): a run log under harness/loop/runs/ is named by its writer's family too
+        # (fix_build_verify: loop/runs/pipeline_{TS}.jsonl, flaky_{TS}.json; gt_pipeline: gt_pipeline_<ts>.jsonl), and a
+        # round-prefixed record by its suffix (coherence_audit --record: f'{rid}_coherence_audit.txt')
+        fam = m and (v[0] == 'record' or f.startswith('harness/loop/runs/'))
+        rr = RID_RX.match(p.name)
+        keys = [f, p.name] + ([m.group('fam') + '_'] if fam else []) + (['_' + rr.group('rest')] if rr else [])
         w = next((t for t in tools if t != f and any(k in text(t) for k in keys)), None)
         if w:
             rows[f] = (v[0], 'ok', f'named by {w}')
-        elif f in rft or p.name in rft:
-            rows[f] = (v[0], 'ok', 'cited by artifacts/dero-rft.md')
+        elif f in rft or p.name in rft or (len(p.stem) >= 12 and p.stem in rft):
+            rows[f] = (v[0], 'ok', 'cited by ' + next((d for d in RFT_DOCS if any(k in text(d) for k in (f, p.name, p.stem))), RFT_DOCS[0]))
         else:
             rows[f] = (v[0], 'WARN', 'unreferenced (no tool, registry or rft names it)')
     lits = literal_figures(root, base, head, [g for g in gens if (root / g).exists()])
@@ -334,6 +361,9 @@ DECISION_HEAD = '### 0.12 Decision log'
 DECISION_COLS = 8
 ANCHOR_RX = re.compile(r'`([^`]+)`')
 SECTION_RX = re.compile(r'§(\d+(?:\.\d+)*[a-z]?)')
+
+
+RFT_DOCS = ('artifacts/dero-rft.md', 'artifacts/dero-game-theory-rft.md')
 
 
 def section_exists(rft, num):

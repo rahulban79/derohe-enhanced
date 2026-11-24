@@ -121,7 +121,9 @@ KATS = [('SR1', kat_sr1), ('SR2', kat_sr2), ('SR3', kat_sr3), ('SR4', kat_sr4)]
 OWNERS = {'r31 sync-readme': [k for k, _ in KATS], 'r32a sync-readme': ['SR3'], 'r32a readme-build': ['SR4']}
 MUTATIONS = [
     ('tool', "    if round_id and m.group(1) != f'r{round_id}':", '    if False:', 'r32a readme-build: a build section of an older round passes'),
-    ('tool', "    prob = readme_round_problem(rtext, rep.get('version'), rep.get('round')) or readme_build_problem(rtext, rep.get('version'), rep.get('round'))", "    prob = readme_round_problem(rtext, rep.get('version'), rep.get('round'))", 'r32a readme-build: the sync does not check the build section'),
+    # R34 close (2026-11-22): the anchor follows the tool's current line (the R34f README title / docs-round checks wrapped
+    # it in parentheses); the planted defect is unchanged: the build-section check is dropped
+    ('tool', "readme_round_problem(rtext, rep.get('version'), rep.get('round')) or readme_build_problem(rtext, rep.get('version'), rep.get('round'))\n", "readme_round_problem(rtext, rep.get('version'), rep.get('round'))\n", 'r32a readme-build: the sync does not check the build section'),
     ('tool', "    want = round_id or (m.group(1) if m else None)", "    want = m.group(1) if m else None",
      'r32a sync-readme: the round is read from the build version, not the registry'),
     ('tool', "    ids = [r['id'] for r in json.loads(reg_text or '').get('rounds', []) if r.get('status') == 'measured']",

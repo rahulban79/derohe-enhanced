@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"runtime/debug"
 	"sync"
 
 	"github.com/deroproject/derohe/cryptography/crypto"
@@ -30,18 +29,31 @@ import (
 
 var lock sync.Mutex
 
-func Transfer(ctx context.Context, p rpc.Transfer_Params) (result rpc.Transfer_Result, err error) {
+// Transfer is the wallet's "transfer" method: the rpc package's params plus the r34 options (r34_preflight.go).
+func Transfer(ctx context.Context, p Transfer_R34_Params) (result rpc.Transfer_Result, err error) {
+	return transfer(ctx, p.Transfer_Params, p.options("transfer", p.Transfer_Params))
+}
+
+func transfer(ctx context.Context, p rpc.Transfer_Params, opt transfer_options) (result rpc.Transfer_Result, err error) {
 
 	lock.Lock()
 	defer lock.Unlock()
 
 	defer func() { // safety so if anything wrong happens, we return error
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic occured. stack trace %s", debug.Stack())
+			err = handler_panic("Transfer", r) // r34 INF-G7: no goroutine stack in the answer
 		}
 	}()
 
+	if opt.err != nil {
+		return result, opt.err
+	}
 	w := FromContext(ctx)
+
+	if txid, ok, ierr := idempotent.lookup(opt); ierr != nil || ok { // r34 INF-G5: a retried request answers its first txid
+		result.TXID = txid
+		return result, ierr
+	}
 
 	for _, t := range p.Transfers {
 		_, err = t.Payload_RPC.CheckPack(transaction.PAYLOAD0_LIMIT)
@@ -77,21 +89,53 @@ func Transfer(ctx context.Context, p rpc.Transfer_Params) (result rpc.Transfer_R
 		}
 	}
 
-	var tx *transaction.Transaction
-	for tries := 0; tries < 2; tries++ {
-		tx, err = w.wallet.TransferPayload0(p.Transfers, p.Ringsize, false, p.SC_RPC, p.Fees, false)
-		if err != nil {
-			w.logger.V(1).Error(err, "Error building tx")
+	// r34 DVM-I11: an SC install or call is first run in the daemon's simulator; a sure revert (which on chain keeps the
+	// fee) is refused before any ring or proof work, and a built tx whose fee is below the call's storage gas is not sent
+	var gas *preflight_result
+	if opt.preflight {
+		if gas, err = preflight(w, p); err != nil {
+			w.logger.V(1).Error(err, "transfer refused by preflight")
 			return result, err
-		}
-
-		err = w.wallet.SendTransaction(tx)
-		if err == nil {
-			break
 		}
 	}
 
-	// we must return a txid if everything went alright
-	result.TXID = tx.GetHash().String()
+	build := func() (*transaction.Transaction, error) {
+		tx, berr := w.wallet.TransferPayload0(p.Transfers, p.Ringsize, false, p.SC_RPC, p.Fees, false)
+		if berr == nil && gas != nil {
+			berr = gas.check_fee(tx.Fees())
+		}
+		return tx, berr
+	}
+	var txid string
+	if txid, err = build_and_send(build, w.wallet.SendTransaction, TRANSFER_SEND_TRIES); err != nil {
+		w.logger.V(1).Error(err, "transfer not sent")
+		return result, err
+	}
+	idempotent.record(opt, txid)
+	result.TXID = txid
 	return result, nil
+}
+
+// TRANSFER_SEND_TRIES is how many times Transfer builds and sends a transaction (upstream: 2).
+const TRANSFER_SEND_TRIES = 2
+
+// build_and_send (r34 INF-G1, dero-game-theory-rft R34 infra-go). Upstream's loop built and sent up to twice and then
+// answered the txid of the LAST built transaction with a nil error even when both sends failed, so a caller (wallet
+// RPC "transfer" and "scinvoke", the game playbooks) recorded a txid no daemon had accepted. Now a txid is returned
+// only for a transaction whose SendTransaction answered nil; otherwise the last send error is returned (naming the
+// attempts), and a build error is returned at once, as before. Wallet-side only: what is built and sent is unchanged.
+func build_and_send(build func() (*transaction.Transaction, error), send func(*transaction.Transaction) error, tries int) (txid string, err error) {
+	if tries < 1 {
+		tries = 1
+	}
+	for i := 0; i < tries; i++ {
+		var tx *transaction.Transaction
+		if tx, err = build(); err != nil {
+			return "", err
+		}
+		if err = send(tx); err == nil {
+			return tx.GetHash().String(), nil
+		}
+	}
+	return "", fmt.Errorf("transaction not accepted by the daemon after %d attempts: %w", tries, err)
 }

@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	mrand "math/rand"
+	"sort"
 	"testing"
 
 	"github.com/deroproject/derohe/block"
@@ -527,6 +528,7 @@ func TestR33VerifyPoolRandom(t *testing.T) {
 							hs = append(hs, h)
 						}
 					}
+					sort.Slice(hs, func(i, j int) bool { return hs[i] < hs[j] }) // R34: map order made the seeded walk irreproducible
 					if len(hs) > 0 {
 						h := hs[rng.Intn(len(hs))]
 						if rng.Intn(25) == 0 {
@@ -543,6 +545,7 @@ func TestR33VerifyPoolRandom(t *testing.T) {
 							hs = append(hs, h-1)
 						}
 					}
+					sort.Slice(hs, func(i, j int) bool { return hs[i] < hs[j] }) // R34: map order made the seeded walk irreproducible
 					if len(hs) > 0 {
 						h := hs[rng.Intn(len(hs))]
 						if rng.Intn(15) == 0 { // any height: refused unless its child is proven

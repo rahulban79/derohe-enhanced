@@ -1,0 +1,9 @@
+{
+ "_doc": "R34 WS2 proposed R8 plan (sizing.r8_plan + gt_sponsor.py). The budget is a PROPOSAL the user declares before any mainnet run; T = 3,000 atomic = 0.098 of the 30,750 block reward (T/R <= 0.1), 10 blocks; pool Fund 2 epochs x 50,000 (R34 sponsor Fund was 100,000 per epoch); prize Fund 11,000 = the v3 rbond (the per-round paid cap MIN(prize, rbond, maxn x fee)); planned calls = 1 escrow Publish + 2 pool Fund + 1 prize Fund + 10 tip Publish + 3 audit sponsor calls (Post, RevealSponsor, Settle) + 2 watcher challenges = 19 (sizing.r8_min_calls refuses fewer than the 17 the amounts imply); fee per call from sizing.fee_per_call(gt_gas_census.json); 1 audit round with 4 auditors at the D-GT-15 floor.",
+ "budget_atomic": 200000,
+ "planned_calls": 19,
+ "split": {"tips": 30000, "pool_fund": 100000, "prize_fund": 11000},
+ "audit": {"rounds": 1, "auditors": 4},
+ "locks_atomic": 0,
+ "sponsor": {"tip_T": 3000, "tip_blocks": 10, "pool_epochs": 2}
+}

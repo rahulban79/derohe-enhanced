@@ -51,7 +51,21 @@ GetSyncInfo. Writes only the --out series file, its *_metrics_NNN.prom scrapes a
   python3 -I harness/intel/live_window.py watch-start --dir D [--hours 24] [--step 300]   # same, under stallwatch
   python3 -I harness/intel/live_window.py watch-stop --dir D                              # STOP -> DONE, both exit
   python3 -I harness/intel/live_window.py watch-status --dir D                            # the row classes so far
-Exit 0 · 2 bad arguments or a refused endpoint · 3 the window has no usable sample · 4 --wait-restart saw no restart.
+  python3 -I harness/intel/live_window.py compare --out F [--rpc URL] [--rpc2 URL] [--series S.jsonl | --start T
+                                          [--end T] | --window N]     # R34 GT-B91: node 1 vs node 2 (below)
+
+R34 GT-B91 (D-GT-75): `compare` reads the same window on node 1 (--rpc) and node 2 (--rpc2, default 127.0.0.1:20102):
+  * headers: GetBlockHeadersRange over [lo, hi] (hi = min(both tips) - 8; lo = --start, the series' first topoheight
+    or hi - window + 1), refused (gtlib.BelowFloor, exit 2) when lo < max(both node floors) (node 2 was fastsynced at
+    7,930,057, so only heights at or above it are comparable); every header compared on LW_FIELDS, the output names
+    the differing FIELDS and 12-hex hash prefixes only;
+  * GetEmissionAudit / GetMonetaryIntegrity answer at the node's TIP only: they are compared only when both nodes
+    report the same tip topoheight before and after the reads, else the record says "not comparable (tips differ)";
+    a comparison is leaf by leaf and names the differing field paths only (never a value); the per-process counters
+    (NODE_LOCAL: audited, verdicts, CPU, reorgs seen, finality observed / lifetime, the series file) are listed as
+    node_local_differ context, not counted as a difference.
+Exit 0 · 2 bad arguments or a refused endpoint · 3 the window has no usable sample · 4 --wait-restart saw no restart
+(compare: 4 the nodes differ).
 """
 import argparse, glob, json, os, re, statistics, sys, time, urllib.parse, urllib.request
 from pathlib import Path
@@ -483,6 +497,127 @@ def summarise(rows, prom=(), restart_note=None):
     return L
 
 
+RPC2_URL = 'http://127.0.0.1:20102/json_rpc'     # R34 GT-B91: node 2 (same Mac, its own datadir and peers)
+LW_FIELDS = ('hash', 'height', 'topoheight', 'txcount', 'fees', 'reward', 'difficulty', 'timestamp')
+COMPARE_SETTLE = 8
+TIP_METHODS = ('DERO.GetEmissionAudit', 'DERO.GetMonetaryIntegrity')   # tip-only answers
+NOT_COMPARABLE = 'not comparable (tips differ)'
+# per-PROCESS observation counters of the two audits (cmd/derod/rpc/emission_audit.go and the finality monitor): how
+# much this node audited / observed since it started, its CPU cost, the reorgs it saw, its series file. They differ
+# between two healthy nodes by construction (measured 2026-11-22 at one shared tip: audited 4867 vs 4866, finality
+# reorgs 55 vs 54, every chain-derived field equal), so they are listed as context, never counted as a difference.
+# 'recent' and 'series.last' are the node's own last-N audited blocks / series points: they shift when one node's
+# asynchronous auditor is one block behind the other's (measured the same day: recent and series.last differed while
+# segment_to, verified_heights and both emissions were equal), so they are progress windows, not chain state.
+NODE_LOCAL = ('audited', 'cpu_micros_total', 'max_micros', 'mean_micros', 'reorgs', 'verdicts', 'series.path',
+              'series.records', 'recent', 'series.last', 'finality.observed', 'finality.reorgs', 'finality.replaced_total', 'finality.last.seq',
+              'finality.lifetime')
+
+
+def _leaves(d, pre=''):
+    """{dotted path: leaf} (a list is one leaf). Pure."""
+    if isinstance(d, dict):
+        out = {}
+        for k in sorted(d, key=str):
+            out.update(_leaves(d[k], f'{pre}.{k}' if pre else str(k)))
+        return out
+    return {pre: d}
+
+
+def node_local(path):
+    """True for a per-process counter path (NODE_LOCAL; GetMonetaryIntegrity's emission.* mirrors the audit). Pure."""
+    p = path[len('emission.'):] if path.startswith('emission.') else path
+    return any(p == x or p.startswith(x + '.') for x in NODE_LOCAL)
+
+
+def _gtlib():
+    """playbooks/gtlib.py (R34 GT-B88 node_floor / floor_check)"""
+    pb = str(Path(__file__).resolve().parent.parent.parent / 'playbooks')
+    if pb not in sys.path:
+        sys.path.insert(0, pb)
+    import gtlib
+    return gtlib
+
+
+def _topo(rpc):
+    i = rpc('DERO.GetInfo')
+    return int(i['topoheight']) if ok(i) and isinstance(i.get('topoheight'), int) else None
+
+
+def tip_compare(rpc1, rpc2, tries=3, sleep=time.sleep):
+    """R34 GT-B91: GetEmissionAudit / GetMonetaryIntegrity of both nodes, compared only when both report the same tip
+    topoheight before AND after the reads (they answer at the tip only); else {'comparable': False, 'state':
+    NOT_COMPARABLE}. Per method: 'match' / 'differ' with the differing top-level field NAMES, or 'unreadable'."""
+    t1 = t2 = None
+    for i in range(int(tries)):
+        t1, t2 = _topo(rpc1), _topo(rpc2)
+        if t1 is not None and t1 == t2:
+            res = {m: (rpc1(m), rpc2(m)) for m in TIP_METHODS}
+            if _topo(rpc1) == t1 and _topo(rpc2) == t1:
+                out = {}
+                for m, (x, y) in res.items():
+                    if not (ok(x) and ok(y)):
+                        out[m] = {'state': 'unreadable', 'node1_ok': ok(x), 'node2_ok': ok(y)}
+                        continue
+                    lx, ly = _leaves(x), _leaves(y)
+                    ks = sorted(set(lx) | set(ly))
+                    d = [k for k in ks if lx.get(k) != ly.get(k) or (k in lx) != (k in ly)]
+                    chain_d = [k for k in d if not node_local(k)]
+                    out[m] = {'state': 'differ' if chain_d else 'match', 'fields': len(ks), 'fields_differ': chain_d[:50],
+                              'node_local_differ': [k for k in d if node_local(k)][:50]}
+                return {'comparable': True, 'state': 'compared', 'topoheight': t1, 'methods': out}
+        if i + 1 < int(tries):
+            sleep(2)
+    return {'comparable': False, 'state': NOT_COMPARABLE, 'tips': [t1, t2]}
+
+
+def compare_nodes(rpc1, rpc2, start=None, end=None, window=600, settle=COMPARE_SETTLE, tries=3, sleep=time.sleep):
+    """R34 GT-B91: node 1 vs node 2 over [lo, hi] (headers, LW_FIELDS) plus the tip-only audits (tip_compare). Refused
+    (gtlib.BelowFloor, nothing but GetInfo read) when lo < max(both node floors); Refused when a node does not answer
+    GetInfo or the range is empty. Field names and 12-hex prefixes only. rpc1 / rpc2 = make_rpc() callables."""
+    i1, i2 = rpc1('DERO.GetInfo'), rpc2('DERO.GetInfo')
+    if not (ok(i1) and ok(i2)):
+        raise Refused('a node did not answer DERO.GetInfo')
+    gl = _gtlib()
+    f1 = gl.node_floor('node 1', rpc=lambda hp, m, p=None: i1)
+    f2 = gl.node_floor('node 2', rpc=lambda hp, m, p=None: i2)
+    floor = max(f1, f2)
+    top = min(int(i1['topoheight']), int(i2['topoheight'])) - int(settle)
+    hi = top if end is None else min(int(end), top)
+    lo = int(start) if start is not None else max(floor, hi - int(window) + 1)
+    gl.floor_check('node 1 + node 2', lo, floor=floor)
+    if hi < lo:
+        raise Refused(f'empty range [{lo}, {hi}]')
+    h = {'checked': 0, 'match': 0, 'mismatch': 0, 'absent': 0, 'by_field': {}, 'first_diffs': []}
+    for s0 in range(lo, hi + 1, 100):
+        e0 = min(hi, s0 + 99)
+        q = {'start_topoheight': s0, 'end_topoheight': e0}
+        r1, r2 = rpc1('DERO.GetBlockHeadersRange', q), rpc2('DERO.GetBlockHeadersRange', q)
+        m1 = {int(x['topoheight']): x for x in ((r1 or {}).get('headers') or []) if ok(r1)}
+        m2 = {int(x['topoheight']): x for x in ((r2 or {}).get('headers') or []) if ok(r2)}
+        for t in range(s0, e0 + 1):
+            h['checked'] += 1
+            a, b = m1.get(t), m2.get(t)
+            d = ['absent'] if a is None or b is None else [f for f in LW_FIELDS if a.get(f) != b.get(f)]
+            if not d:
+                h['match'] += 1
+                continue
+            h['absent' if d == ['absent'] else 'mismatch'] += 1
+            for f in d:
+                h['by_field'][f] = h['by_field'].get(f, 0) + 1
+            if len(h['first_diffs']) < 100:
+                h['first_diffs'].append({'topoheight': t, 'fields': d,
+                                         'hash12': [str((a or {}).get('hash', ''))[:12], str((b or {}).get('hash', ''))[:12]]})
+    tips = tip_compare(rpc1, rpc2, tries, sleep)
+    fp = lambda i, f: {'tip_topoheight': int(i['topoheight']), 'prunedheight': int(i.get('prunedheight') or 0), 'floor': f,   # noqa: E731
+                       'version': str(i.get('version', ''))[:40]}
+    hdr_ok = h['mismatch'] == 0 and h['absent'] == 0 and h['checked'] > 0
+    tip_ok = not tips['comparable'] or all(v['state'] == 'match' for v in tips['methods'].values())
+    return {'tool': 'live_window compare (R34 GT-B91)', 'measured_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+            'range': [lo, hi], 'floor': floor, 'fields': list(LW_FIELDS), 'nodes': [fp(i1, f1), fp(i2, f2)],
+            'headers': h, 'tip_audits': tips, 'agree': hdr_ok and tip_ok}
+
+
 def headers_range(rpc, a, b, pruned):
     """(blocks, txs, fees) over topoheights a..b by GetBlockHeadersRange in chunks of 100; refuses a < pruned."""
     if pruned and a < pruned:
@@ -782,12 +917,41 @@ def main(argv=None):
         x = sub.add_parser(nm)
         x.add_argument('--dir', required=True)
         x.add_argument('--rpc', default=RPC_URL)
+    c = sub.add_parser('compare', help='R34 GT-B91: node 1 vs node 2 (headers >= both floors; tip audits at one tip)')
+    c.add_argument('--out', required=True, help='the output file (a scratch path)')
+    c.add_argument('--rpc', default=RPC_URL)
+    c.add_argument('--rpc2', default=RPC2_URL)
+    c.add_argument('--series', default=None, help='the window of this series (its first..last topoheight)')
+    c.add_argument('--start', type=int, default=None)
+    c.add_argument('--end', type=int, default=None)
+    c.add_argument('--window', type=int, default=600)
     a = ap.parse_args(argv)
     try:
         rpc = make_rpc(a.rpc)
+        rpc2 = make_rpc(a.rpc2) if a.cmd == 'compare' else None
     except Refused as e:
         print(f'refused: {e}', file=sys.stderr)
         return 2
+    if a.cmd == 'compare':
+        start, end = a.start, a.end
+        if a.series:
+            good = [r for r in read_series(a.series) if ok(r.get('sync')) and isinstance(r['sync'].get('topoheight'), int)]
+            if not good:
+                print('no usable sample in the series', file=sys.stderr)
+                return 3
+            start, end = good[0]['sync']['topoheight'], good[-1]['sync']['topoheight']
+        try:
+            res = compare_nodes(rpc, rpc2, start, end, max(10, a.window))
+        except (Refused, _gtlib().BelowFloor) as e:
+            print(f'live_window compare: refused: {e}', file=sys.stderr)
+            return 2
+        _atomic(Path(a.out), json.dumps(res, indent=1, sort_keys=True) + '\n')
+        hd, tp = res['headers'], res['tip_audits']
+        print(f"live_window compare {res['range'][0]}..{res['range'][1]} (floor {res['floor']}): headers {hd['match']}/"
+              f"{hd['checked']} match, {hd['mismatch']} differ, {hd['absent']} absent; tip audits: "
+              + (', '.join(f"{m.split('.')[-1]} {v['state']}" for m, v in tp['methods'].items()) if tp['comparable']
+                 else tp['state']) + f" -> {'AGREE' if res['agree'] else 'DIFFER'}")
+        return 0 if res['agree'] else 4
     if a.cmd == 'watch-status':
         L, _ = watch_status(a.dir)
         print('\n'.join(L))

@@ -409,8 +409,9 @@ python3 -I kat/test_src_arch_page_r33.py   # the overhauled dero-src-arch.html =
 `../playbooks/gt_cycle.py --contracts audit --audit-tasks 3 --mainnet-confirm` deploys and plays only the named
 contracts (mainnet step 3c: the fixed gt_audit v2 with one turnstile round). A call fee the wallet has not indexed
 yet is resolved again at record time, else taken from the fee the tx set; the record carries `fee_source` and
-`fees_unresolved` (lesson 39). `gametheory/cycle_audit.py` also audits such audit-only records (no prize contract)
-and then writes only the per-record file, never G36's game-cycle file. DK31/DK33 read the raw miner lines from the
+`fees_unresolved` (lesson 39). `gametheory/cycle_audit.py` also audits such audit-only records and then writes only
+the per-record file, never G36's game-cycle file: since R34 (GT-B121) that file is written only for a mainnet record
+that played the prize game, also when its run holds a prize contract from an earlier cycle. DK31/DK33 read the raw miner lines from the
 live log or, in a checkout without it, from the snapshot's `raw_excerpt` (`intel/miner_intel.py`).
 
 ## Artifact PDFs stay in sync with their pages (r33, rft §7 B335)
@@ -430,5 +431,34 @@ python3 -I kit/pdfsync.py --list
 python3 -I kat/test_pdfsync_r33.py         # PS1-PS6 (forged pages; Chrome injected, never run)
 ```
 
-<!-- doc-current-through: r33 -->
+## Round 34: objectives, two nodes, lock-up supply, and a pipeline that fixes in place (r34)
+
+Step G checks that the objectives of R32..R34 (O1..O9, 36 pairs) still hold together, from the records:
+`gametheory/coherence_feeds.py --attach` derives the fields it reads, `gametheory/gt_coherence.py --write` writes
+`runtime/gt_objectives_mainnet.json` (gate G37), and `kit/omvgate.py` / `kit/audit_security_gate.py` are the KIT gates
+of the outside-miner value and audit-integrity records (gate G38). `gametheory/supply_lock.py` splits what our
+contracts hold into locked, burned-held and temporary DERO (a lock holds circulating coins; emission is untouched).
+
+Audits read two nodes. `gametheory/node2_check.py` checks the second node on the same host, `gametheory/audit_verify.py`
+re-derives every settled audit round on each distinct node, and `kit/restart_cert.py --commit C` names the full
+pipeline run that certifies a build before a restart is asked of the user. Live jobs never write into the tree:
+`kit/recordfence.py --ingest` copies their outbox records in at regen time. `../playbooks/gt_call_plan.py` calls every
+entrypoint of every live contract version; `../playbooks/gt_progress.py --run R` reads a run's progress read-only.
+
+The pipeline (`pipeline/fix_build_verify.py`) changed where its own runs failed: S3 runs a package's new tests in
+chunks of 40 (GT-B115); S3k runs every KAT and reports all failures, stopping early only on a hang (GT-B118);
+`intel/go_mutate.py` runs each mutation in place in one of `--jobs` scratch git worktrees of HEAD plus the work
+tree's changes, never the work tree and never a compiler overlay, which misses tests that read files from disk
+(GT-B119, GT-B120); `kit/stepbudget.py` judges a step against its budget times the project stage's measured
+contention factor and keeps the unstretched overruns as `over_raw` (GT-B122).
+
+```
+python3 -I gametheory/gt_coherence.py --check        # the step G record is current and private
+python3 -I kit/restart_cert.py --commit <commit>     # the full pipeline run that certifies it, or none
+python3 -I kat/test_gomut_overlay_r34i.py            # W1-W6: go_mutate's scratch worktrees
+python3 -I kat/test_gt_g36_game_r34i.py              # A1-A3: G36's audit file only for a played game
+python3 -I kat/test_stepbudget_r29.py                # SB1-SB8: budgets, incl. the contention factor
+```
+
+<!-- doc-current-through: r34 -->
 

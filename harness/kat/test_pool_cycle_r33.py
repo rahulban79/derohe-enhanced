@@ -127,7 +127,7 @@ KATS = [('PC1', pc1), ('PC2', pc2), ('PC3', pc3), ('PC4', pc4)]
 MUTATIONS = [  # (KAT, file key, old, new, what)
     ('PC1', 'cycle', "    if b[p] != ntx:", "    if False:", 'the tx count byte is not checked'),
     ('PC1', 'cycle', "x[32:40].hex()", "x[32:36].hex()", 'a 4-byte tag read (GT-B32)'),
-    ('PC2', 'cycle', "            if final or fl not in tags:", "            if fl not in tags:", 'the final miniblock is credited'),
+    ('PC2', 'cycle', "            if final or fl not in tags or (skip and (h, fl) in skip):", "            if fl not in tags or (skip and (h, fl) in skip):", 'the final miniblock is credited'),
     ('PC2', 'cycle', "b = min(100 * amt // S, 100) if amt and since + epochlen <= h else 0", "b = min(100 * amt // S, 100) if amt else 0", 'the stake maturity is ignored'),
     ('PC3', 'audit', "    proven = sorted(int(k[2:]) for k in v if k.startswith('pr') and k[2:].isdigit() and int(k[2:]) // epochlen == e)",
      "    proven = sorted(int(k[2:]) for k in v if k.startswith('pr') and k[2:].isdigit() and int(k[2:]) // epochlen == e)[:15]", 'the audit trusts a partial proven list (lesson 38)'),

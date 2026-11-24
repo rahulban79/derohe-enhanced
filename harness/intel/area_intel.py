@@ -932,7 +932,8 @@ def current_values(root, reg):
                     e = {'value': round(v, 4), 'display': f"{round(v, 4)}{unit} ({prom[s['num']][0]:g} / {prom[s['den']][0]:g}"
                                                           f"{' x ' + format(s['scale'], 'g') if s.get('scale', 1) != 1 else ''})",
                          'anchor': line_anchor(root, prel, prom[s['num']][1]),
-                         'anchor2': line_anchor(root, prel, prom[s['den']][1]), 'live_round': prom_round or UNKNOWN_ROUND}
+                         'anchor2': line_anchor(root, prel, prom[s['den']][1]), 'live_round': prom_round or UNKNOWN_ROUND,
+                         'counts': [prom[s['num']][0], prom[s['den']][0]]}      # R34 close: the ratio test needs the counts
                 else:
                     e = {'value': PENDING, 'why': f"{s['num']} / {s['den']} not both in the newest capture, or the denominator is 0"}
             elif k == 'logintel' and li:
@@ -1222,6 +1223,33 @@ def keyed_prev(measured, regimes):
     return None, True
 
 
+RATIO_ALPHA = 0.01          # R34 close (2026-11-22): a ratio regresses only when the drop is significant at this level
+COUNTS_RX = re.compile(r'\((\d+(?:\.\d+)?) / (\d+(?:\.\d+)?)')
+
+
+def ratio_counts(p):
+    """[num, den] of a ratio point: its 'counts', else parsed from its display ('0.9774 ratio (173 / 177)'). None when
+    neither holds whole counts. Pure."""
+    if not p:
+        return None
+    c = p.get('counts')
+    if not c:
+        mm = COUNTS_RX.search(str(p.get('display') or ''))
+        c = [float(mm.group(1)), float(mm.group(2))] if mm else None
+    if not c or c[1] <= 0 or c[0] < 0 or c[0] > c[1] or any(float(x) != int(x) for x in c):
+        return None
+    return [int(c[0]), int(c[1])]
+
+
+def fisher_lower(a, n1, b, n2):
+    """one-sided Fisher exact p that the second proportion b/n2 is this low or lower given a/n1 (hypergeometric tail over
+    the pooled successes). Pure."""
+    from math import comb
+    k, n = a + b, n1 + n2
+    tot = comb(n, k)
+    return sum(comb(n2, j) * comb(n1, k - j) for j in range(max(0, k - n1), b + 1) if 0 <= k - j <= n1) / tot
+
+
 def metric_trend(m, measured, root):
     """(prev, direction, regression) of a metric's measured points (r30 B201; split out of the area loop so its
     regime rule is testable, r30 fix D5a): a series keyed by REGIME_KEY compares its last point only with the newest
@@ -1239,6 +1267,16 @@ def metric_trend(m, measured, root):
                     m.get('better', 'none'), float(m.get('noise_rel', 0.05)))
     if regime_change:
         d, reg_ = 'regime-change', False
+    # R34 close (2026-11-22, AP-syncp2p-metric-regression-cf2e87): a prom_ratio of counts (compact_observed 4/4 at r26 vs
+    # 173/177 at r34) was a regression at 0 % noise although 4/4 is what a 0.977 rate gives 91 % of the time; with the
+    # counts of both points, a move against `better` is a regression only when Fisher's exact test says p < RATIO_ALPHA
+    if reg_ and (m.get('source') or {}).get('kind') == 'prom_ratio':
+        cp, cl = ratio_counts(prev), ratio_counts(last)
+        if cp and cl:
+            hi = m.get('better') == 'higher'
+            pv = fisher_lower(cp[0], cp[1], cl[0], cl[1]) if hi else fisher_lower(cp[1] - cp[0], cp[1], cl[1] - cl[0], cl[1])
+            if pv >= RATIO_ALPHA:
+                d, reg_ = d + ' (not significant)', False
     return prev, d, reg_
 
 
@@ -1325,6 +1363,7 @@ LEDGER_ROUNDS = ('23c', '24', '25', '26', '27', '28', '28d', '29', '30')   # rft
 LEDGER_CLOSED_RX = re.compile(r'\b(CLOSED|FIXED|CONFIRMED|DONE|REFUTED|SUPERSEDED|DECIDED|CLOSED-OBSOLETE|not pursued|'
                               r'IMPLEMENTED|answered|retired|REPORT-ONLY|MITIGATED|REJECTED|SHIPPED|ACCEPTED)(?![\w-])', re.I)
 ROW_RX = re.compile(r'\b(BD?\d{1,3}[a-z]?)\b')
+NON_GO_FILE = re.compile(r'\.(?!go$)[A-Za-z0-9]+$')
 GO_LIKE = ('harness/', 'artifacts/', '.skills/', 'memory-mirror/', '*.sh', 'tools/memory-mirror/')
 
 
@@ -1349,7 +1388,9 @@ def gap_findings(a, kat_present, mut_total, has_metrics):
     """coverage gaps of an active area (r31): 'kat-gap' (code paths but no harness KAT registered) and 'mutation-gap'
     (Go code paths but no go_mutate mutation in the newest record). Pure."""
     out = []
-    code = [p for p in a.get('code_paths', []) if not p.startswith(GO_LIKE)]
+    # R34 close (2026-11-22, AP-docs-mutation-gap-15466f, seen in 87 runs since r30): a path naming a non-Go file
+    # (ARCHITECTURE.md, RUN_REPORT.md, *.py, *.json) is not Go code; only .go files, directories and globs can hold Go
+    code = [p for p in a.get('code_paths', []) if not p.startswith(GO_LIKE) and not NON_GO_FILE.search(p)]
     if a.get('code_paths') and not kat_present:
         out.append(('kat-gap', 'medium', f"no harness KAT is registered for {len(a['code_paths'])} code path(s) "
                     f"(e.g. {a['code_paths'][0]}): add a KAT + mutation that fails on the area's newest fix", [], 'kat'))

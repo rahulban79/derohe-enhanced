@@ -222,9 +222,9 @@ func Execute_sc_function(w_sc_tree *Tree_Wrapper, data_tree *Tree_Wrapper, scid 
 		var zerohash crypto.Hash
 		switch {
 		case p.Type == Uint64 && p.Name == "value":
-			params[p.Name] = fmt.Sprintf("%d", state.Assets[zerohash]) // overide value
+			params[p.Name] = r34UintArg(state.Assets[zerohash]) // overide value
 		case p.Type == Uint64 && SCDATA.Has(p.Name, rpc.DataUint64):
-			params[p.Name] = fmt.Sprintf("%d", SCDATA.Value(p.Name, rpc.DataUint64).(uint64))
+			params[p.Name] = r34UintArg(SCDATA.Value(p.Name, rpc.DataUint64).(uint64))
 		case p.Type == String && SCDATA.Has(p.Name, rpc.DataString):
 			params[p.Name] = SCDATA.Value(p.Name, rpc.DataString).(string)
 		case p.Type == String && SCDATA.Has(p.Name, rpc.DataHash):
@@ -310,7 +310,7 @@ func ReadSC(w_sc_tree *Tree_Wrapper, data_tree *Tree_Wrapper, scid crypto.Hash) 
 		return
 	}
 
-	sc, pos, err := ParseSmartContract(v.ValueString)
+	sc, pos, err := parseSCCached(v.ValueString) // R34 DVM-P2
 	if err != nil {
 		return
 	}

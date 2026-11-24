@@ -279,6 +279,7 @@ func main() {
 	globals.Initialize() // setup network and proxy
 
 	logger.V(0).Info("", "MODE", globals.Config.Name)
+	warn_testnet_getwork_default(globals.Arguments, globals.IsMainnet()) // r34 W34-11 (testnet_r34.go)
 	logger.V(0).Info("", "Daemon data directory", globals.GetDataDirectory())
 	logger.Info("log rotation", "file", logfile.Filename, "max_size_mb", logfile.MaxSize, "max_backups", logfile.MaxBackups,
 		"max_age_days", logfile.MaxAge, "compress", logfile.Compress, "max_disk_mb", log_footprint_mb(logfile))
@@ -333,6 +334,7 @@ func main() {
 	// r31 (dero-rft §7 B288, D-21): the chain's "CORE" logger is derived from globals.Logger inside Blockchain_Start; the
 	// wrapper feeds its dvm lines to the sc_* /metrics families (glue/dvmobs) and prints exactly what it printed before
 	core_logger := globals.Logger
+	configure_sc_metrics(os.Getenv) // r34 W34-11: the per-SCID sc_scid_* families, bounded (sc_metrics_r34.go)
 	globals.Logger = dvmobs.Wrap(core_logger, nil)
 	chain, err := blockchain.Blockchain_Start(params)
 	globals.Logger = core_logger // every other package keeps the plain logger
@@ -1201,9 +1203,8 @@ restart_loop:
 			logger.Info(fmt.Sprintf("you said: %s", strconv.Quote(line)))
 		}
 	}
-
-	return fmt.Errorf("can never reach here")
-
+	// r34 W34-11: the upstream `return fmt.Errorf("can never reach here")` after this loop was the one go vet finding
+	// (unreachable code); the loop only returns from inside
 }
 
 func writenode(chain *blockchain.Blockchain, w *bufio.Writer, blid crypto.Hash, start_height int64) { // process a node, recursively

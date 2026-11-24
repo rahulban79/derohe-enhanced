@@ -27,6 +27,12 @@ shape is case-sensitive (one mixed-case spelling), so the lower-case daemon name
 every name of tooling_intel's 'box-proc' shape (case-insensitive, built from parts there) as PROC_WORD, and the same
 shape is a private hit, so a name redact() missed is refused, and tooling_intel's mirror_drift counts it.
 
+r34 WS1 (child rft §4 goal 6, §6 step G): REQUIRED_ENTRIES names the memory entries a mirror must carry (the child rft
+mirror, the standing lock-supply objective O9 and, since the R34 integration, the value-to-miners, audit-integrity
+and objective-coherence entries); every sync prints 'required entries k/n' and names a missing one;
+with --require it also exits 1 like a refused file (the others are still mirrored). The gate is harness/kit/mirrorsync.py
+--check, which reads the same list for this repository.
+
 Exit 0 mirrored · 1 a file was refused for a private identifier or an unexplained residual (the others are still
 mirrored) · 2 bad invocation.
 """
@@ -67,6 +73,15 @@ RESIDUAL_ALLOW = {
     'ext-impl': 'names of external implementations are public facts; the GitHub copy excludes memory-mirror/',
     'ext-author': 'a public author name of an external implementation; the GitHub copy excludes memory-mirror/',
 }
+REQUIRED_ENTRIES = ('dero-game-theory-rft.md', 'dero-lock-supply-objective.md', 'dero-omv-value-to-miners.md', 'dero-audit-integrity-r34.md',
+                    'dero-objective-coherence.md')   # r34 WS1 + integration (the standing R34 objectives)
+
+
+def required_missing(names, required=REQUIRED_ENTRIES):
+    """the required entries absent from `names` (the files actually mirrored). Pure."""
+    return [n for n in required if n not in set(names)]
+
+
 RESIDUAL_LINE = re.compile(r'^(\S+) \d+ rules \[.*?\] residual (\{.*?\}) ips (.*)$')
 
 
@@ -199,6 +214,7 @@ def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument('--stamp', required=True)
     ap.add_argument('--repo', required=True)
+    ap.add_argument('--require', action='store_true', help='r34 WS1: exit 1 when a REQUIRED_ENTRIES file is not mirrored')
     ap.add_argument('--pubscrub', default=None, help='default: harness/loop/TOOL_PATHS.json "pubscrub" of --repo')
     a = ap.parse_args(argv)
     stamp, repo = Path(a.stamp), Path(a.repo)
@@ -244,7 +260,10 @@ def main(argv):
           f'identifier or an unexplained residual {refused}, pubscrub rc raw {r.returncode} · final {r2.returncode}, '
           f"final residual {(left or 0) if residual is not None else 'pending (no report line)'}"
           + (f" (allowed: {sorted({k for f in left.values() for k in f if k in RESIDUAL_ALLOW})})" if left else ''))
-    return 1 if refused else 0
+    miss = required_missing([n for n, b in keep.items() if b is not None])
+    print(f'sync_mirror: required entries {len(REQUIRED_ENTRIES) - len(miss)}/{len(REQUIRED_ENTRIES)}'
+          + (f' · required missing {miss}' if miss else ''))
+    return 1 if refused or (miss and a.require) else 0
 
 
 if __name__ == '__main__':

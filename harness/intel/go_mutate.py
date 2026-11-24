@@ -28,7 +28,14 @@ moves to 'known_flaky' only when at least FLAKY_MIN_PASS of FLAKY_RERUNS re-runs
 stays OURS (NEWFAIL). Before r24 a load flake of Test_R22_MultiPayload_Distinct_Blinders (1 of 8 on 2026-11-02) failed
 the whole S3b as if the change broke it.
 
-  python3 harness/intel/go_mutate.py [--json out.json] [--only id-prefix] [--baseline REV]
+R34 (INF-H10, GT-B108, corrected by GT-B120): a mutation never edits the work tree. Each runs in place in one of --jobs
+scratch git worktrees (default 4) of HEAD plus the work tree's changed and untracked files, made under a temp dir and
+removed after the run, so a concurrent reader (a build, the autosync hook, another agent) never sees weakened source and
+a killed run leaves nothing in the tree (the journal is kept only to restore a run of an older version). GT-B108 first
+used `go test -overlay`; an overlay reaches only the compiler, so tests that read files from disk (source scans, repo
+globs, a .swift kernel) passed under 111 mutations. Every result records its seconds ('secs').
+
+  python3 harness/intel/go_mutate.py [--json out.json] [--only id-prefix] [--baseline REV] [--jobs N]
   exit 0 all caught · 7 any missed, stale, invalid, broken or a new package-test failure
 """
 import argparse, hashlib, json, os, re, subprocess, sys, tempfile
@@ -39,6 +46,83 @@ ROOT = HERE.parent.parent
 JOURNAL = HERE / '.go_mutate.journal'
 ORIG = HERE / '.go_mutate.orig'
 BUILD_FAILED = re.compile(r'\[(build|setup) failed\]|^# \S+\n.*\.go:\d+:\d+: ', re.M)
+
+
+def scratch_tree(tmpdir, runner=subprocess.run, root=None, name='scratch-tree-0'):
+    """r34 close (GT-B120): a detached git worktree of HEAD under tmpdir whose changed and untracked files are copied from
+    the work tree, so it holds exactly the files the pipeline tests; the work tree is only read. Returns its path."""
+    import shutil
+    root = Path(root or ROOT)
+    wt = Path(tmpdir) / name
+    r = runner(['git', 'worktree', 'add', '--detach', str(wt), 'HEAD'], cwd=root, capture_output=True, text=True,
+               errors='replace', timeout=900)
+    if r.returncode != 0:
+        raise RuntimeError(f'git worktree add failed: {(r.stdout + r.stderr).strip()[-300:]}')
+    st = runner(['git', 'status', '--porcelain', '--untracked-files=all', '-z'], cwd=root, capture_output=True, text=True,
+                errors='replace', timeout=300).stdout
+    for ent in [e for e in st.split('\0') if e]:
+        rel = ent[3:]
+        src, dst = root / rel, wt / rel
+        if src.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        elif not src.exists() and dst.exists():
+            dst.unlink()
+    return wt
+
+
+def drop_scratch_tree(wt, runner=subprocess.run, root=None):
+    runner(['git', 'worktree', 'remove', '--force', str(wt)], cwd=Path(root or ROOT), capture_output=True, text=True,
+           errors='replace', timeout=300)
+
+
+def run_mutation(m, text, known, wt, runner=subprocess.run, clock=None):
+    """R34 (INF-H10 GT-B108, corrected by GT-B120): one mutation written into the scratch worktree `wt` (never the work
+    tree), tested there, and restored. A worktree holds one mutation at a time. GT-B108 first used `go test -overlay`,
+    which changes only what the compiler builds: the pre-run after pipeline run 5k read 104, then 7, mutations MISSED
+    whose tests read files from disk (os.ReadFile of the target, filepath.Glob / WalkDir over the repo, a .swift kernel),
+    all CAUGHT in place on 2026-11-19. Every go test read decodes with errors='replace' (GT-B119, run 5k: byte 0x9e)."""
+    import time as _t
+    clock = clock or _t.monotonic
+    t0 = clock()
+    target = Path(wt) / m['file']
+    orig = target.read_bytes()
+    race = ['-race'] if m.get('race') else []
+    try:
+        target.write_text(text.replace(m['find'], m['replace'], 1))
+        r = runner(['go', 'test', m['pkg'], '-run', f"^{m['test']}$", '-count=1', '-timeout', '120s'] + race,
+                   cwd=str(wt), capture_output=True, text=True, errors='replace', timeout=900)
+        out = r.stdout + r.stderr
+        result = mutation_result(r.returncode, out)
+        why = out.strip().splitlines()[-1:] if out.strip() else ''
+        if result == 'CAUGHT' and m['test'] in (known.get('flaky', {}).get(m['pkg']) or set()):
+            rr = runner(['go', 'test', m['pkg'], '-run', f"^{m['test']}$", f'-count={FLAKY_RERUNS}', '-timeout', '360s', '-json']
+                        + race, cwd=str(wt), capture_output=True, text=True, errors='replace', timeout=1800)
+            result, why = flaky_target_result(rerun_counts(rr.stdout + rr.stderr)[0].get(m['test']), m['test'])
+    except subprocess.TimeoutExpired:
+        result, why = 'CAUGHT', 'the test hung under the mutation (a hang is a failure)'
+    finally:
+        target.write_bytes(orig)
+    return {**m, 'result': result, 'why': why, 'secs': round(clock() - t0, 2)}
+
+
+def run_all(todo, known, trees, runner=subprocess.run):
+    """R34 (GT-B120): every (mutation, text) of `todo`, len(trees) at a time, each in a worktree no other mutation
+    holds meanwhile; result rows in `todo` order."""
+    import queue
+    from concurrent.futures import ThreadPoolExecutor
+    free = queue.Queue()
+    for t in trees:
+        free.put(t)
+
+    def one(mt):
+        wt = free.get()
+        try:
+            return run_mutation(mt[0], mt[1], known, wt, runner=runner)
+        finally:
+            free.put(wt)
+    with ThreadPoolExecutor(max(1, len(trees))) as pool:
+        return list(pool.map(one, todo))
 
 
 def mutation_result(rc, text):
@@ -210,7 +294,7 @@ def flaky_target_result(counts, test):
 
 def rerun_here(pkg, tests, cwd=ROOT, timeout=1800):
     r = subprocess.run(['go', 'test', pkg, '-run', '^(' + '|'.join(tests) + ')$', f'-count={FLAKY_RERUNS}', '-json'],
-                       cwd=cwd, capture_output=True, text=True, timeout=timeout)
+                       cwd=cwd, capture_output=True, text=True, errors='replace', timeout=timeout)
     return rerun_counts(r.stdout + r.stderr)
 
 
@@ -227,7 +311,7 @@ def package_failures(pkgs, cwd, timeout=1800):
     out = {}
     for pkg in pkgs:
         try:
-            r = subprocess.run(['go', 'test', pkg, '-count=1', '-json'], cwd=cwd, capture_output=True, text=True,
+            r = subprocess.run(['go', 'test', pkg, '-count=1', '-json'], cwd=cwd, capture_output=True, text=True, errors='replace',
                                timeout=timeout)
         except subprocess.TimeoutExpired:
             out[pkg] = {'<timeout>'}                       # recorded, not a crash of the whole run
@@ -254,6 +338,7 @@ def main():
     ap.add_argument('--json')
     ap.add_argument('--only', help='run only the mutations whose id starts with this prefix')
     ap.add_argument('--baseline', help='also compare each mutation package\'s FULL test run with this git revision')
+    ap.add_argument('--jobs', type=int, default=4, help='R34 INF-H10: mutations run at a time (each in its own scratch worktree, GT-B120)')
     a = ap.parse_args()
     restored = journal_recover()
     if restored:
@@ -262,7 +347,7 @@ def main():
     known = load_known()                                  # r25 (B49): mutations that target a listed-flaky test
     if a.only:
         spec['mutations'] = [m for m in spec['mutations'] if m['id'].startswith(a.only)]
-    res = []
+    res, todo = [], []
     lists = {}                                            # r29 (B168): (pkg, race) -> the package's test names
     for m in spec['mutations']:
         p = ROOT / m['file']
@@ -274,41 +359,33 @@ def main():
         key = (m['pkg'], bool(m.get('race')))
         if key not in lists:
             lr = subprocess.run(['go', 'test', m['pkg'], '-list', '.'] + (['-race'] if m.get('race') else []), cwd=ROOT,
-                                capture_output=True, text=True, timeout=900)
+                                capture_output=True, text=True, errors='replace', timeout=900)
             lists[key] = listed_tests(lr.stdout) if lr.returncode == 0 else None
         gone = missing_tests(m['test'], lists[key])
         if gone:
             res.append({**m, 'result': 'STALE', 'why': f"test {gone} is not in `go test {m['pkg']} -list .` (renamed or removed)"})
             continue
+        todo.append((m, text))
+    # R34 (INF-H10 GT-B108, GT-B120): the mutations, --jobs at a time, each in place in its own scratch worktree of HEAD
+    # plus the work tree's changes (the work tree is only read; an overlay missed tests that read files from disk)
+    with tempfile.TemporaryDirectory(prefix='go-mutate-') as tmpdir:
+        trees = []
         try:
-            journal_begin(p, orig)
-            p.write_text(text.replace(m['find'], m['replace'], 1))
-            # -timeout: a mutation that removes a deadline would otherwise hang until go test's 10-minute default
-            r = subprocess.run(['go', 'test', m['pkg'], '-run', f"^{m['test']}$", '-count=1', '-timeout', '120s']
-                               + (['-race'] if m.get('race') else []), cwd=ROOT,
-                               capture_output=True, text=True, timeout=900)
-            result = mutation_result(r.returncode, r.stdout + r.stderr)
-            why = (r.stdout + r.stderr).strip().splitlines()[-1:] if (r.stdout + r.stderr).strip() else ''
-            if result == 'CAUGHT' and m['test'] in (known.get('flaky', {}).get(m['pkg']) or set()):
-                # r25 (B49): a listed-flaky test can fail by itself, so one red run does not prove the mutation is caught
-                rr = subprocess.run(['go', 'test', m['pkg'], '-run', f"^{m['test']}$", f'-count={FLAKY_RERUNS}', '-timeout',
-                                     '360s', '-json'] + (['-race'] if m.get('race') else []), cwd=ROOT,
-                                    capture_output=True, text=True, timeout=1800)
-                result, why = flaky_target_result(rerun_counts(rr.stdout + rr.stderr)[0].get(m['test']), m['test'])
-            res.append({**m, 'result': result, 'why': why})
-        except subprocess.TimeoutExpired:
-            res.append({**m, 'result': 'CAUGHT', 'why': 'the test hung under the mutation (a hang is a failure)'})
+            for i in range(max(1, a.jobs)):
+                trees.append(scratch_tree(tmpdir, name=f'scratch-tree-{i}'))
+            res += run_all(todo, known, trees)
         finally:
-            p.write_bytes(orig)                           # restore exactly, even on error or interrupt
-            journal_end()
-        # the restored file must build and pass its test again, or the run itself is invalid
+            for wt in trees:
+                drop_scratch_tree(wt)
+    print(f'  mutations: {len(todo)} in {len(trees)} scratch worktrees')
+    # the tree must build and pass the mutation tests, or the run itself is invalid
     # r19: run the mutation tests of each package, not the whole package: walletapi and walletapi/xswd carry upstream
     # tests that fail on the pristine base too (Test_Creation_TX, TestXSWDServer, ...), which made this check BROKEN
     # for reasons no mutation touches.
     for pkg in sorted({m['pkg'] for m in spec['mutations']}):
         tests = sorted({m['test'] for m in spec['mutations'] if m['pkg'] == pkg})
         r = subprocess.run(['go', 'test', pkg, '-run', '^(' + '|'.join(tests) + ')$', '-count=1'], cwd=ROOT,
-                           capture_output=True, text=True, timeout=1500)
+                           capture_output=True, text=True, errors='replace', timeout=1500)
         res.append({'id': f'restore-check {pkg}', 'result': 'OK' if r.returncode == 0 else 'BROKEN',
                     'why': (r.stdout + r.stderr).strip().splitlines()[-1:]})
     upstream, known_flaky = {}, {}

@@ -19,7 +19,6 @@ package rpcserver
 import (
 	"context"
 	"fmt"
-	"runtime/debug"
 	"strings"
 
 	"github.com/deroproject/derohe/rpc"
@@ -31,7 +30,7 @@ import (
 func QueryKey(ctx context.Context, p rpc.Query_Key_Params) (result rpc.Query_Key_Result, err error) {
 	defer func() { // safety so if anything wrong happens, we return error
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic occured. stack trace %s", debug.Stack())
+			err = handler_panic("QueryKey", r) // r34 INF-G7: no goroutine stack in the answer
 		}
 	}()
 

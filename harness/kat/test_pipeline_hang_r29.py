@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 HARNESS = ROOT / 'harness'
 PATHS = {'fbv': 'harness/pipeline/fix_build_verify.py'}
-NAMES = ['_hangkit', 'sh', 'step_timeout', 'run_step']
+NAMES = ['_hangkit', 'go_test_timeout', 'sh', 'step_timeout', 'run_step']   # r34: sh() calls go_test_timeout
 
 
 def P(over):
@@ -128,7 +128,7 @@ def kat_ph6(over):
               'event': lambda stage, status, **k: events.append((stage, status, k)),
               'finish': lambda code: (_ for _ in ()).throw(SystemExit(code)),
               '_hangkit': lambda: None, '_stepbudget': lambda: None, 'ab_census': lambda: {}, 'contention_factor': lambda c: 1.0,
-              'step_timeout': lambda *a: 30, 'sh': None,
+              'step_timeout': lambda *a: 30, 'sh': None, 'fence_check': lambda *a: [],   # r34 (INF-H4): no live writes
               'run_step': lambda argv, limit, sh, hk: (0, f'{Path(argv[-1]).name} KATs: 1/1 ok\n', '', None)}
         exec(compile(ast.Module(body=[fn], type_ignores=[]), str(P(over)), 'exec'), ns)   # noqa: S102 — this repo's own code
         ns['s3k_kats']()

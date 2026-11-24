@@ -10,6 +10,9 @@ asking for restarts past its cap.
   SW5 past max_restarts within an hour -> STUCK, no further relaunch
   SW6 own_pids: only this user's processes whose command contains the match, never the watchdog itself
   SW7 a progress file whose heartbeat ('t') refreshes while every counter is frozen is a stall (the 2026-11-08 B182 hang)
+  SW10 (R34) an alert-only watcher (--max-restarts 0) started before its job: WAITING within --start-grace-s, RUNNING
+       once the job appears, and a job never seen past the grace is STUCK (never a launch); a job seen once then gone
+       is STUCK DEAD at once
   SW8 end to end: a real job that hangs once is stopped and relaunched, and the relaunch finishes (done marker)
 
   python3 -I harness/kat/test_stallwatch_r29.py      # KATs, then the mutations; exit 0 · 3 KAT failed · 4 mutation missed
@@ -206,9 +209,31 @@ def kat_sw9(over):
             (s1, s2, s3, s4, act.calls)
 
 
+def kat_sw10(over):
+    m = load(over)
+    with tempfile.TemporaryDirectory() as d:
+        a, c, act = setup(d, max_restarts=0, start_grace_s=300), Clock(), Act(pids=())
+        w = m.Watch(a, c, act)
+        s1 = w.step()
+        c.t += 100
+        act.p = [7]
+        wp(a, 1, 1)
+        s2 = w.step()
+        act.p = []
+        c.t += 10
+        s3 = w.step()
+        a2, c2, act2 = setup(d, max_restarts=0, start_grace_s=300), Clock(), Act(pids=())
+        w2 = m.Watch(a2, c2, act2)
+        s4 = w2.step()
+        c2.t += 301
+        s5 = w2.step()
+        ok = (s1, s2, s3, s4, s5) == ('WAITING', 'RUNNING', 'STUCK', 'WAITING', 'STUCK') and not acts(act) and not acts(act2)
+        return ok, (s1, s2, s3, s4, s5, act.calls, act2.calls)
+
+
 KATS = [('SW1', kat_sw1), ('SW2', kat_sw2), ('SW3', kat_sw3), ('SW4', kat_sw4), ('SW5', kat_sw5), ('SW6', kat_sw6),
-        ('SW7', kat_sw7), ('SW8', kat_sw8), ('SW9', kat_sw9)]
-OWNERS = {'r29 stallwatch': [k for k, _ in KATS], 'B257': ['SW9']}
+        ('SW7', kat_sw7), ('SW8', kat_sw8), ('SW9', kat_sw9), ('SW10', kat_sw10)]
+OWNERS = {'r29 stallwatch': [k for k, _ in KATS], 'B257': ['SW9'], 'r34 SW10': ['SW10']}
 MUTATIONS = [
     ('tool', "        if sig != self.sig:", "        if True:", 'r29 stallwatch: a heartbeat counts as work'),
     ('tool', "        if uid == me and match in cmd", "        if match in cmd", 'r29 stallwatch: another user\'s process is matched'),
@@ -219,6 +244,9 @@ MUTATIONS = [
     ('tool', "            if Path(f).exists():\n                self.stopped_by = f\n                return 'STOPPED'",
      "            if False:\n                self.stopped_by = f\n                return 'STOPPED'", 'B257: a stop marker is ignored (a deliberate exit is relaunched)'),
     ('tool', "        for f in getattr(a, 'stop', None) or []:", "        for f in []:", 'B257: the --stop list is never read'),
+    ('tool', "            if now - self.t0 < getattr(a, 'start_grace_s', 300):\n                return 'WAITING'\n", "",
+     'r34 SW10: a watcher started before its job reports it STUCK at once'),
+    ('tool', "        self.seen = self.seen or bool(pids)\n", "", 'r34 SW10: a job seen and gone waits out the grace'),
 ]
 
 

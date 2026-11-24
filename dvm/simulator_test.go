@@ -137,7 +137,7 @@ func Test_Simulator_execution(t *testing.T) {
 	_ = gasstorage
 
 	// trigger first time lottery play
-	gascompute, gasstorage, err = s.RunSC(map[crypto.Hash]uint64{zerohash: 45}, rpc.Arguments{{rpc.SCACTION, rpc.DataUint64, uint64(rpc.SC_CALL)}, {rpc.SCID, rpc.DataHash, scid}, rpc.Argument{"entrypoint", rpc.DataString, "Lottery"}}, addr, 0)
+	gascompute, gasstorage, err = s.RunSC(map[crypto.Hash]uint64{zerohash: 45}, rpc.Arguments{{Name: rpc.SCACTION, DataType: rpc.DataUint64, Value: uint64(rpc.SC_CALL)}, {Name: rpc.SCID, DataType: rpc.DataHash, Value: scid}, rpc.Argument{Name: "entrypoint", DataType: rpc.DataString, Value: "Lottery"}}, addr, 0)
 	if err != nil {
 		t.Fatalf("cannot run contract %s\n", err)
 	}
@@ -154,7 +154,7 @@ func Test_Simulator_execution(t *testing.T) {
 	}
 
 	// trigger second time lottery play
-	gascompute, gasstorage, err = s.RunSC(map[crypto.Hash]uint64{zerohash: 55}, rpc.Arguments{{rpc.SCACTION, rpc.DataUint64, uint64(rpc.SC_CALL)}, {rpc.SCID, rpc.DataHash, scid}, rpc.Argument{"entrypoint", rpc.DataString, "Lottery"}}, addr, 0)
+	gascompute, gasstorage, err = s.RunSC(map[crypto.Hash]uint64{zerohash: 55}, rpc.Arguments{{Name: rpc.SCACTION, DataType: rpc.DataUint64, Value: uint64(rpc.SC_CALL)}, {Name: rpc.SCID, DataType: rpc.DataHash, Value: scid}, rpc.Argument{Name: "entrypoint", DataType: rpc.DataString, Value: "Lottery"}}, addr, 0)
 	if err != nil {
 		t.Fatalf("cannot run contract %s\n", err)
 	}

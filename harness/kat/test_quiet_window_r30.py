@@ -266,7 +266,11 @@ def kat_qw11(over):
             a = sw.parse(argv[i + 1:])
     except SystemExit as e:
         return False, f'stallwatch.parse exits {e.code} on the plan line: {line} ({err.getvalue().strip().splitlines()[-1:] or ""})'
-    return (a.log and a.done.endswith('r30_qw/DONE') and a.stop == [m.QW + '/REFUSED'] and a.match == 'quiet_window.py run'), vars(a)
+    # R34 close (2026-11-22): stallwatch's --log became optional (default <cmd-file dir>/stallwatch.log, lesson 48), so a
+    # parse no longer fails on a plan without --log; B255 is now checked directly: the plan names its log in the run dir
+    if '--log' not in argv[i + 1:] or not str(a.log).endswith('r30_qw/stallwatch.log'):
+        return False, f'the plan line names no --log in the run dir (stallwatch would log to {a.log}): {line}'
+    return (a.done.endswith('r30_qw/DONE') and a.stop == [m.QW + '/REFUSED'] and a.match == 'quiet_window.py run'), vars(a)
 
 
 def kat_qw15(over):

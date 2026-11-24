@@ -18,8 +18,6 @@ package rpcserver
 
 import (
 	"context"
-	"fmt"
-	"runtime/debug"
 
 	"github.com/deroproject/derohe/rpc"
 )
@@ -30,7 +28,7 @@ import (
 func GetAddress(ctx context.Context) (result rpc.GetAddress_Result, err error) {
 	defer func() { // safety so if anything wrong happens, we return error
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic occured. stack trace %s", debug.Stack())
+			err = handler_panic("GetAddress", r) // r34 INF-G7: no goroutine stack in the answer
 		}
 	}()
 	w := FromContext(ctx)

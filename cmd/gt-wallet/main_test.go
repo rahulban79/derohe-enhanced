@@ -103,7 +103,78 @@ func TestR32GTWalletIsRegistered(t *testing.T) {
 	}))
 	defer srv.Close()
 	host := strings.TrimPrefix(srv.URL, "http://")
-	if !isRegistered(host, "deto1known") || isRegistered(host, "deto1new") {
-		t.Fatal("isRegistered must follow the daemon's answer")
+	if r, err := registered(host, "deto1known"); !r || err != nil {
+		t.Fatalf("known: %v %v", r, err)
+	}
+	if r, err := registered(host, "deto1new"); r || err != nil {
+		t.Fatalf("unregistered must be (false, nil): %v %v", r, err)
+	}
+}
+
+// r34 INF-G3: a daemon that does not answer is an error, not "unregistered" (which started a blind grind)
+func TestR34GTWalletRegisteredDaemonDown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","error":{"code":-32050,"message":"rate limited"}}`))
+	}))
+	host := strings.TrimPrefix(srv.URL, "http://")
+	if r, err := registered(host, "deto1x"); r || err == nil {
+		t.Fatalf("rate-limited answer read as %v %v", r, err)
+	}
+	srv.Close()
+	if r, err := registered(host, "deto1x"); r || err == nil {
+		t.Fatalf("closed daemon read as %v %v", r, err)
+	}
+}
+
+// r34 INF-G3: the daemon's own GetInfo decides the network, not the port
+func TestR34GTWalletDaemonNetwork(t *testing.T) {
+	for _, c := range []struct {
+		body    string
+		testnet bool
+		ok      bool
+	}{
+		{`{"result":{"testnet":true,"network":"Simulator"}}`, true, true},
+		{`{"result":{"testnet":false,"network":"Mainnet"}}`, true, false}, // a mainnet node on a non-mainnet port
+		{`{"result":{"testnet":false,"network":"Mainnet"}}`, false, true},
+		{`{"result":{"testnet":true,"network":"Testnet"}}`, false, false},
+		{`{"result":{"network":"?"}}`, true, false}, // no testnet field: fail closed
+		{`{"error":{"code":-32601,"message":"x"}}`, true, false},
+	} {
+		var params bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req map[string]json.RawMessage
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_, params = req["params"]
+			_, _ = w.Write([]byte(c.body))
+		}))
+		err := checkDaemonNetwork(strings.TrimPrefix(srv.URL, "http://"), c.testnet)
+		srv.Close()
+		if (err == nil) != c.ok || params {
+			t.Errorf("%s testnet=%v: err %v (want ok=%v), params sent %v", c.body, c.testnet, err, c.ok, params)
+		}
+	}
+}
+
+// r34 INF-P14: GT_WALLET_RPC_LOGIN reaches the wallet RPC server's --rpc-login; unset leaves the login off
+func TestR34GTWalletRPCLoginFromEnv(t *testing.T) {
+	env := map[string]string{"GT_WALLET_RPC_LOGIN": "gt:secret"}
+	args := map[string]interface{}{"--rpc-login": nil}
+	applyRPCLogin(args, func(k string) string { return env[k] })
+	if args["--rpc-login"] != "gt:secret" {
+		t.Fatalf("login from env not applied: %v", args["--rpc-login"])
+	}
+	args = map[string]interface{}{"--rpc-login": nil}
+	applyRPCLogin(args, func(string) string { return "" })
+	if args["--rpc-login"] != nil {
+		t.Fatalf("unset env must leave the login off: %v", args["--rpc-login"])
+	}
+}
+
+// R34 close (2026-11-22, error-paths DF-cdc3b93519): params that cannot be encoded are an error before any request
+// is sent (the daemon address is never dialled: a closed port would also error, so it is unroutable on purpose).
+func TestR34gDaemonCallUnencodableParams(t *testing.T) {
+	_, err := daemonCall("127.0.0.1:1", "DERO.GetInfo", map[string]interface{}{"bad": make(chan int)})
+	if err == nil || !strings.Contains(err.Error(), "encoding DERO.GetInfo params") {
+		t.Fatalf("unencodable params: want an encoding error, got %v", err)
 	}
 }

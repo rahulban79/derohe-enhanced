@@ -5,7 +5,9 @@
    "attest": {
     "bond": 2000,
     "commitw": 100,
-    "maxmb": 10,
+    "maxch": 32,
+    "maxmb": 9,
+    "maxrc": 7,
     "minstake": 100000,
     "revealw": 100,
     "reward": 100,
@@ -18,11 +20,12 @@
     "caught": 0.5,
     "critical_bond": 307.5,
     "mat_value_atomic": 3.075,
-    "prize_cap_atomic": 30000
+    "prize_cap_atomic": 10000
    },
    "prize": {
     "boost": 100,
     "commitw": 100,
+    "fee": 1000,
     "maxn": 32,
     "minmat": 100,
     "rbond": 10000,
@@ -40,7 +43,9 @@
    "attest": {
     "bond": 2000,
     "commitw": 120,
-    "maxmb": 10,
+    "maxch": 32,
+    "maxmb": 9,
+    "maxrc": 7,
     "minstake": 100000,
     "revealw": 120,
     "reward": 100,
@@ -53,11 +58,12 @@
     "caught": 0.855,
     "critical_bond": 104.3,
     "mat_value_atomic": 6.15,
-    "prize_cap_atomic": 30000
+    "prize_cap_atomic": 10000
    },
    "prize": {
     "boost": 100,
     "commitw": 150,
+    "fee": 1000,
     "maxn": 32,
     "minmat": 100,
     "rbond": 10000,
@@ -75,7 +81,9 @@
    "attest": {
     "bond": 2000,
     "commitw": 120,
-    "maxmb": 10,
+    "maxch": 32,
+    "maxmb": 9,
+    "maxrc": 7,
     "minstake": 100000,
     "revealw": 120,
     "reward": 100,
@@ -88,11 +96,12 @@
     "caught": 0.855,
     "critical_bond": 104.3,
     "mat_value_atomic": 6.15,
-    "prize_cap_atomic": 30000
+    "prize_cap_atomic": 10000
    },
    "prize": {
     "boost": 100,
     "commitw": 150,
+    "fee": 1000,
     "maxn": 32,
     "minmat": 100,
     "rbond": 10000,

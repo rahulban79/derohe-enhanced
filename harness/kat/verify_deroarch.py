@@ -63,8 +63,10 @@ def scratch():
     # .skills is COPIED: a build writes the SKILL AUTO block, and through a symlink every scratch build (and every
     # mutation) rewrote the real skill file (discovery harness-gaps-02)
     shutil.copytree(ROOT / '.skills', d / '.skills', symlinks=True)
+    # R34 GT-B107: kit/.cache (retrofit's index pickles, 5 x 136 MB) is keyed by absolute path, so a scratch copy can
+    # never hit it; copying it cost ~1.3 s a scratch (as the other harness-copying KATs, it is left out)
     shutil.copytree(REAL, d / 'harness', symlinks=True,
-                    ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+                    ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.cache'))
     (d / 'artifacts').mkdir(exist_ok=True)
     return d
 

@@ -72,7 +72,7 @@ installed, so bin/ only ever receives binaries that passed every stage before IN
   S3b's go_mutate also compares every mutation package's FULL test run with the base (--baseline): failures red on
   both are recorded as upstream in the gomut record, failures only here stop the run.
 
-  python3 harness/pipeline/fix_build_verify.py [--shadow-seconds 1200] [--no-install] [--project-only]
+  python3 harness/pipeline/fix_build_verify.py [--shadow-seconds 1200] [--no-install] [--project-only [--keep-going] [--no-regen]]
                                                [--new-tests-base <rev>]   (r23c: default from harness/round.json)
 """
 import argparse, contextlib, datetime, fcntl, hashlib, importlib.util, json, os, re, shutil, signal, subprocess, sys, tempfile, time, urllib.request
@@ -86,7 +86,7 @@ BIN = ROOT / 'bin'
 STAGE = BIN / '.staging'
 LIVE_DATA = Path(os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '/mainnet')
 LIVE_RPC = 'http://127.0.0.1:10102/json_rpc'
-SHADOW_RPC = 'http://127.0.0.1:20102/json_rpc'
+SHADOW_RPC = 'http://127.0.0.1:40102/json_rpc'   # R34e: 20102/20100/21011 are node 2's (harness/gametheory/node2_check.py)
 OWNED = ['p2p/object_errors.go', 'p2p/object_errors_test.go', 'p2p/connection_pool.go', 'p2p/chain_sync.go',
          'blockchain/sc_revert_log.go', 'blockchain/sc_revert_log_test.go', 'blockchain/transaction_execute.go',
          'astrobwt/astrobwtv3/pow.go', 'astrobwt/astrobwtv3/gpu_bridge.go', 'cmd/dero-miner/miner.go',
@@ -848,10 +848,33 @@ def _hangkit():
     return m
 
 
+def go_test_timeout(cmd, timeout):
+    """r34: `go test` has its OWN default -timeout of 10 m, below most of the pipeline's limits: S3a's 148 new dvm
+    tests x 3 under -race passed every test and still panicked 'test timed out after 10m0s' at 600 s of 1800
+    (pipeline_20261119T015745, broken ['<package>']). A go test command without -timeout gets the pipeline's limit
+    less 60 s, so the harness limit (with its hang diagnosis) stays the outer bound. Pure."""
+    if not isinstance(cmd, list) or cmd[:2] != ['go', 'test'] or any(str(x).startswith(('-timeout', '--timeout')) for x in cmd):
+        return cmd
+    return cmd[:2] + [f'-timeout={max(60, int(timeout) - 60)}s'] + cmd[2:]
+
+
+def run_head(root=ROOT):
+    """R34 GT-B106 (D-GT-75): {'head': the HEAD commit, 'dirty': tracked files changed} for the run BEGIN event, so
+    harness/kit/restart_cert.py can name the full run that certifies a binary's source commit (a dirty tree certifies
+    no commit). {'head': None, ...} when git cannot answer."""
+    def g(*a):
+        r = subprocess.run(['git', *a], cwd=root, capture_output=True, text=True, timeout=60)
+        return r.stdout.strip() if r.returncode == 0 else None
+    head = g('rev-parse', 'HEAD')
+    st = g('status', '--porcelain', '--untracked-files=no')
+    return {'head': head, 'dirty': None if st is None else bool(st)}
+
+
 def sh(cmd, timeout=1800, cwd=ROOT, env=None):
     """r29: every command runs in its own process group under kit/hangkit.run_bounded: past `timeout` the WHOLE group
     is stopped (go test's test binaries included) and hangkit.Hung (a subprocess.TimeoutExpired) carries the leaf
-    frames and the last output lines; a 'hang' event records them before it propagates."""
+    frames and the last output lines; a 'hang' event records them before it propagates. r34: go_test_timeout."""
+    cmd = go_test_timeout(cmd, timeout)
     HK = _hangkit()
     env = {**os.environ, **(env or {})}
     if HK is None:
@@ -899,6 +922,11 @@ def step_timeout(step, budgets, hk, factor=1.0):
 PAGE_CHECKS = (['harness/kit/soundpage.py', '--check-gen'], ['harness/kit/soundpage.py', '--check-known'],
                ['harness/kit/soundpage.py', '--check-measured'], ['artifacts/src/gen_enhancements.py', '--check'])
 PAGE_SOURCES = ('artifacts/dero-rft.md', 'artifacts/dero-soundness-{r}.html', 'artifacts/dero-enhancements-r28-r30.html')
+# r34 (INF-H1): the round's static registration audit (orphan tool, unregistered KAT, literal figure; ~3-5 s) also runs
+# before S1. It ran only as the LAST S7 step: pipeline_20261115T234536, _20261116T121035 and _20261118T090148 failed
+# there after 3,612 s, 12,777 s and 4,058 s on a defect the tree already had at BEGIN. The S7 step stays (records the
+# run itself writes are added files too).
+REGISTRY_CHECKS = (['harness/intel/coherence_audit.py'],)
 
 
 def page_problems(checks, dirty):
@@ -920,6 +948,13 @@ def pages_preflight():
     st = sh(['git', 'status', '--porcelain', '--'] + srcs, timeout=60)
     dirty = sorted({ln[3:].strip() for ln in (st[1] or '').splitlines() if ln.strip()})
     probs = page_problems(checks, dirty)
+    for a in REGISTRY_CHECKS:                                           # r34 (INF-H1)
+        if (ROOT / a[0]).is_file():
+            rc_a, out_a, err_a = sh([sys.executable, '-I'] + a, timeout=300)
+            if rc_a != 0:
+                tail_a = [l for l in (out_a + err_a).splitlines() if l.startswith('FAIL')][:8]
+                probs.append(f"registry: {' '.join(a)} exit {rc_a} {tail_a} (register the file: areas.json kat_files, "
+                             f"STEP_BUDGETS row, NEW_TESTS or a reaching KAT; then commit)")
     if probs:
         event('pages', 'FAIL', why=probs)
         finish(10)
@@ -935,7 +970,72 @@ def run_step(st, timeout, sh_fn, hk):
     except Exception as e:                                           # noqa: BLE001 — only a Hung is turned into a verdict
         if hk is None or not isinstance(e, hk.Hung):
             raise
-        return None, e.tail or '', '', {'timeout': timeout, 'diagnosis': e.diagnosis, 'tail': e.tail}
+        return None, e.tail or '', '', {'timeout': timeout, 'diagnosis': e.diagnosis, 'tail': e.tail,
+                                        'bound': getattr(e, 'why', 'HUNG')}   # r34 (INF-H13): HUNG or RSS
+
+
+# ───────────────────────────── r34 (INF-H4): the record fence ─────────────────────────────
+# A live job that writes a record into the tracked tree while the run goes is lesson 40 from OUTSIDE the pipeline
+# (pipeline_20261118T025648: gt_pool_mainnet_<ts>.json landed at 03:50, GP9 failed ~2 h later). The snapshot of the
+# LIVE_RECORDS shapes (kit/recordfence.py) taken at BEGIN is compared at every S3k/S7 step boundary: a change no step
+# makes fails the run at once with the file name (exit 10), instead of a page KAT later. Live jobs write through the
+# outbox (recordfence.write_record); regen_round --apply ingests it with the page re-render.
+FENCE = {'mod': None, 'snap': None}
+
+
+def _recordfence():
+    if FENCE['mod'] is None:
+        try:
+            spec = importlib.util.spec_from_file_location(f'recordfence_for_pipeline_{id(HARNESS)}', HARNESS / 'kit/recordfence.py')
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            FENCE['mod'] = m
+        except (OSError, ImportError, SyntaxError):
+            FENCE['mod'] = False
+    return FENCE['mod'] or None
+
+
+def fence_begin():
+    """the BEGIN snapshot + the outbox records the tree lacks (INFO: a run judges the committed tree; regen ingests)."""
+    rf = _recordfence()
+    if rf is None:
+        return
+    FENCE['snap'] = rf.snapshot(ROOT)
+    pend = rf.pending(ROOT)
+    event('fence', 'INFO', live_records=len(FENCE['snap']), outbox_pending=len(pend),
+          pending=[r for r, _ in pend[:10]], note='regen_round --apply ingests them with the page re-render' if pend else '')
+
+
+def fence_check(stage, step):
+    """[rel] of LIVE_RECORDS changed since the last check (the snapshot moves on, so one write is reported once)."""
+    rf = _recordfence()
+    if rf is None or FENCE['snap'] is None:
+        return []
+    now_ = rf.snapshot(ROOT)
+    ext = rf.external_writes(FENCE['snap'], now_)
+    FENCE['snap'] = now_
+    if ext:
+        event(stage, 'INFO', external_write=ext[:20], after_step=step, fix=rf.FIX)
+    return ext
+
+
+# ───────────────────────────── r34 (INF-H6): --keep-going (project-only) ─────────────────────────────
+# Every S7 failure called finish(10) at once: lesson 25 recorded four project-only runs in a row, each finding ONE
+# defect; 33.9 h of the 43.8 h of pipeline wall since 2026-11-15 was spent in failed runs. With --keep-going (only
+# with --project-only: install still needs a clean full run) S7 runs every step, books each failure, and exits 10 at
+# the end naming all of them.
+KEEP_GOING = [False]
+S7_FAILS = []
+
+
+def s7_failed(step, **kv):
+    """one S7 step failed: fail now (default), or book it and go on (--keep-going)."""
+    if KEEP_GOING[0]:
+        S7_FAILS.append({'step': step, **{k: (str(v)[:300] if k == 'tail' else v) for k, v in kv.items()}})
+        event('project', 'INFO', failed_step=step, kept_going=len(S7_FAILS), **kv)
+        return
+    event('project', 'FAIL', step=step, **kv)
+    finish(10)
 
 
 LAST_RPC_ERROR = {}
@@ -1150,23 +1250,35 @@ def s3_test():
         runs = [(p, '|'.join(w for w in pat.split('|') if w not in names), r) if p == pkg else (p, pat, r)
                 for p, pat, r in runs]
         runs.append((pkg, '|'.join(names), False))
+    # R34 close (pipeline run 5i, 2026-11-23): S3 ran a package's new tests in ONE go test call; ./dvm's 461 alternatives
+    # under -race passed alone (TestR34R3RA1PartialFillBounded 2 s) but the call hit its -timeout=840s ('FAIL ./dvm
+    # 840.385s', the goroutine dump in that test). Like S3a (FLAKY_CHUNK), each call gets at most FLAKY_CHUNK
+    # alternatives and its own 900 s budget; a package's result is the union of its calls.
     for pkg, pat, race in runs:
         if not pat:
             continue
-        rc, out, err = sh(['go', 'test', pkg, '-run', pat, '-count=1', *(['-race'] if race else []), '-v'], timeout=900)
-        passed = re.findall(r'--- PASS: (\w+)', out)
-        failed = re.findall(r'--- FAIL: (\w+)', out)
-        # every alternative in the pattern must name a test that ran and passed: `go test -run X` with no match
-        # passes vacuously (discovery harness-gaps-06)
-        unmatched = [w for w in pat.split('|') if not any(p.startswith(w) for p in passed)]
-        res[pkg if race else pkg + ' (no -race)'] = {'passed': passed, 'failed': failed, 'unmatched': unmatched}
-        if rc != 0 or failed or unmatched:
-            ok_r, rec = s3_retry(pkg, race, failed, unmatched, out + err)   # r24 (B21): listed flaky tests get a re-run
-            res[pkg if race else pkg + ' (no -race)']['known_flaky'] = rec
-            if not ok_r:
-                event('test', 'FAIL', new_tests=res, tail=(out + err)[-800:])
-                finish(7)
-            SUMMARY.setdefault('known_flaky', {})[pkg] = rec
+        key = pkg if race else pkg + ' (no -race)'
+        res[key] = {'passed': [], 'failed': [], 'unmatched': [], 'calls': 0}
+        for part in chunks(pat.split('|')):
+            sub = '|'.join(part)
+            rc, out, err = sh(['go', 'test', pkg, '-run', sub, '-count=1', *(['-race'] if race else []), '-v'], timeout=900)
+            passed = re.findall(r'--- PASS: (\w+)', out)
+            failed = re.findall(r'--- FAIL: (\w+)', out)
+            # every alternative in the pattern must name a test that ran and passed: `go test -run X` with no match
+            # passes vacuously (discovery harness-gaps-06)
+            unmatched = [w for w in part if not any(p.startswith(w) for p in passed)]
+            r = res[key]
+            r['passed'] += passed
+            r['failed'] += failed
+            r['unmatched'] += unmatched
+            r['calls'] += 1
+            if rc != 0 or failed or unmatched:
+                ok_r, rec = s3_retry(pkg, race, failed, unmatched, out + err)   # r24 (B21): listed flaky tests get a re-run
+                r.setdefault('known_flaky', {}).update(rec)
+                if not ok_r:
+                    event('test', 'FAIL', new_tests=res, why=s3_why(out + err), tail=(out + err)[-800:])
+                    finish(7)
+                SUMMARY.setdefault('known_flaky', {}).setdefault(pkg, {}).update(rec)
     full = {}
     for pkg in ('./p2p/', './blockchain/'):
         rc, out, err = sh(['go', 'test', pkg, '-count=1'], timeout=1500)
@@ -1188,6 +1300,15 @@ def s3_test():
         event('test', 'PASS', new_tests=res, full=full, note=f'package failures also fail on {UPSTREAM_BASE}: {base}')
         return
     event('test', 'PASS', new_tests=res, full=full)
+
+
+S3_WHY = re.compile(r'^(--- FAIL: .*|panic: .*|\s+\S+_test\.go:\d+: .*|FAIL\t.*)$', re.M)
+
+
+def s3_why(text, n=12):
+    """r34 (run 5i): the lines that say WHY a go test call failed (--- FAIL, panic:, file_test.go:N: messages, FAIL pkg),
+    at most n, in order; the 800-char tail alone kept only a goroutine dump. Pure."""
+    return [m.group(1)[:300] for m in S3_WHY.finditer(text or '')][:n]
 
 
 KNOWN_FAILURES = HARNESS / 'loop/KNOWN_TEST_FAILURES.json'   # r24 (B21): tests known to fail, with evidence
@@ -1594,6 +1715,255 @@ for _pkg, _pat in {
     NEW_TESTS[_pkg] = f'{NEW_TESTS[_pkg]}|{_pat}' if _pkg in NEW_TESTS else _pat
 OWNED += sorted(__import__('glob').glob('dvm/r33_*_test.go')) + ['cmd/dero-miner/gametag.go', 'cmd/dero-miner/gametag_test.go']
 
+# r34 (dero-game-theory-rft R34; registered at the R34 integration from the workstream REGISTER lists): every TestR34*
+# the merged branches add (contracts v3 / v2 DVM tests, re-audit regressions, DVM robustness + differential, rpc-wallet
+# preflight / idempotency / GetSC paging, the isolated testnet, per-SCID metrics, SC encoding pins). The !race simulator
+# chain test is in NORACE_NEW_TESTS (the upstream wallet sync race, as in r29).
+for _pkg, _pat in {
+        './cmd/derod/': 'TestR34ConfigureSCMetrics|TestR34TestnetGetworkWarning|TestR34TestnetPlanParsesWithDerodUsage',
+        './cmd/derod/rpc/': 'TestR34GetSCMalformedScidRefused|TestR34GasEstimateFidelity|TestR34GasEstimateScidArgs'
+                            '|TestR34GasEstimateNextBlockHeight|TestR34GetSCInstalledField|TestR34GasEstimateRevertLineAndGas'
+                            '|TestR34GasEstimateNoStackInError|TestR34SanitizeDvmError|TestR34ReturnMarkedCopyLeavesOriginal'
+                            '|TestR34GasEstimateDuplicateBurnRefused|TestR34GetSCPagingEqualsFullListing'
+                            '|TestR34GetSCPagingRefusals|TestR34GetSCPagingDefaultAndMethodTable|TestR34GetSCStoreErrorNotOK',
+        './cmd/gt-wallet/': 'TestR34GTWalletRegisteredDaemonDown|TestR34GTWalletDaemonNetwork|TestR34GTWalletRPCLoginFromEnv',
+        './config/': 'TestR34TestnetPortsPinned|TestR34SeedNodesPinned|TestR34SCLimitsPinned',
+        './dvm/': 'TestR34AuditAttestFreeVeto|TestR34AuditAttestSlotFill|TestR34AuditAttestNoWindowFloor'
+                  '|TestR34AuditAttestMaxstakeBypass|TestR34AuditAttestForeignAssetStuck'
+                  '|TestR34AuditAttestReplayAndAnon|TestR34AuditGtAuditSponsorFreeOption|TestR34AuditGtAuditSlotSquat'
+                  '|TestR34AuditGtAuditTimeoutPreempt|TestR34AuditGtAuditCommitAmbiguity|TestR34AuditGtAuditStrayAsset'
+                  '|TestR34AuditGtAuditInstallDepositRefused|TestR34AuditGtAuditRevealForOther'
+                  '|TestR34AuditBeaconAssetStuck|TestR34AuditBeaconAnonInstall|TestR34AuditBeaconAccess'
+                  '|TestR34AuditBeaconOverwrite|TestR34AuditBeaconCounters|TestR34AuditBeaconGasFee'
+                  '|TestR34AuditPoolAltParseRefuted|TestR34AuditPool128TxUnprovable|TestR34AuditPoolRolloverSteering'
+                  '|TestR34AuditPoolProveBeforeRegister|TestR34AuditPoolSetMcountBricks|TestR34AuditPoolAssetStuck'
+                  '|TestR34AuditPoolAnonymous|TestR34AuditPoolFarFutureFund|TestR34AuditPoolR33FixesHold'
+                  '|TestR34AuditPrizeWithholdAboveBond|TestR34AuditPrizeSybilFillAboveFees|TestR34AuditPrizeCommitCopy'
+                  '|TestR34AuditPrizeStrayAsset|TestR34AuditPrizeR33FixesHold|TestR34AuditSvcFrontRunAttribution'
+                  '|TestR34AuditSvcSetMATSwapTheft|TestR34AuditSvcMinmatZeroPermanentBoost|TestR34AuditSvcStrayAssets'
+                  '|TestR34AuditSvcShortClaimWindow|TestR34AuditSvcRollSnipe|TestR34AuditSvcScaledPathRounding'
+                  '|TestR34AuditSvcCheckWrapArgsAndGas|TestR34BeaconV2FixAssetSweep|TestR34BeaconV2FixHistory'
+                  '|TestR34BeaconV2FixSubscribePseudonym|TestR34BeaconV2FixOwnership|TestR34BeaconV2Random'
+                  '|TestR34DiffParse|TestR34DiffPoolProveBlock|TestR34DiffAuditSettle|TestR34DiffMicro'
+                  '|TestR34DiffRandomExpressions|TestR34CacheConcurrent|TestR34DiffEdges|TestR34DiffCorpus'
+                  '|TestR34SimulatorFidelityPins|TestR34EstimateIgnoresStorageLimit|TestR34PoolV3Fix128Tx'
+                  '|TestR34PoolV3AltParseRefuted|TestR34PoolV3FixRolloverTarget|TestR34PoolV3FixProveBeforeRegister'
+                  '|TestR34PoolV3FixSetMcount|TestR34PoolV3FixAssetSweep|TestR34PoolV3FixAnonymousProver'
+                  '|TestR34PoolV3FixFundHorizon|TestR34PoolV3FixProverFee|TestR34PoolV3ChunkProof|TestR34PoolV3Random'
+                  '|TestR34PoolV3SplitNeutral|TestR34PoolV3BurnLocked|TestR34PoolV3GasBudget'
+                  '|TestR34RobustScenarioListComplete|TestR34RobustReplayScenarios|TestR34RobustTranscriptDeterminism'
+                  '|TestR34RobustCommitOrderIndependent|TestR34RobustBuiltinComputeGasCharged'
+                  '|TestR34RobustStorageGasPerWrite|TestR34RobustStorageWriteSitesCharged'
+                  '|TestR34RobustRecoverSitesPinned|TestR34RobustMalformedSourceNoCrash'
+                  '|TestR34RobustMalformedArgsNoCrash|TestR34RobustGTB7OwnAssetSanityPinned'
+                  '|TestR34V3AttestFreeVetoCostly|TestR34V3AttestSlotFill32|TestR34V3AttestWindowFloor'
+                  '|TestR34V3AttestMaxstakeCap|TestR34V3AttestSweepAsset|TestR34V3AttestLateChallengeCommitWindow'
+                  '|TestR34V3AttestOutcomesConserve|TestR34V3AttestAnon|TestR34V3SvcFrontRunAttribution'
+                  '|TestR34V3SvcSetMATSwap|TestR34V3SvcMinmatFloor|TestR34V3SvcStrayAssets|TestR34V3SvcClaimWindow'
+                  '|TestR34V3SvcSponsorRefund|TestR34V3SvcWrapArgsAndGas|TestR34V3SvcRandom'
+                  '|TestR34V3AttestTieEscapeClosed|TestR34V3AttestReClaimCap|TestR34V3AttestTieGas32'
+                  '|TestR34V3PrizeWithholdCapped|TestR34V3PrizeSybilFillCapped|TestR34V3PrizeCommitBound'
+                  '|TestR34V3PrizeStrayAssetAndCommitCase|TestR34V3PrizeGuards|TestR34V3PrizeInvariants'
+                  '|TestR34V3PrizeGuardSweep|TestR34V3CommitVector'
+                  '|TestR34V3PrizeMatFixedForStakes'
+                  '|TestR34V31PrizeOwnerWithholdNotFree|TestR34V31PrizeOwnerSybilFillNotFree'
+                  '|TestR34V31PrizeSetMATZeroRefused|TestR34AttestJurorBriberyPE'
+                  '|TestR34R3AttestTieVetoCostsGriefer|TestR34R3AttestTieEscapeClosed'
+                  '|TestR34R3AttestJurorlessChainRestarts|TestR34R3AttestRestartGuards'
+                  '|TestR34R3AttestTieEveryChallengerPays|TestR34R3AttestTieGas32|TestR34R3GtAuditSybilFillRR201'
+                  '|TestR34R3GtAuditPartialFillResidual|TestR34R3GtAuditEfeeRounding'
+                  '|TestR34R3GtAuditDisputeSpoofRR202|TestR34R3PortAuditSponsorFreeOptionClosed'
+                  '|TestR34R3PortAuditSlotSquatCosts|TestR34R3PortAuditNoTimeoutPreempt'
+                  '|TestR34R3PortAuditCommitUnique|TestR34R3PortAuditSweepAsset'
+                  '|TestR34R3PortAuditInstallDepositRefused|TestR34R3PortAuditRevealForOther'
+                  '|TestR34R3PortAuditGuards|TestR34R3PortAuditInvariants|TestR34R3PortAuditGuardSweep'
+                  '|TestR34R3PortV31AuditCarryDrainClosed|TestR34R3PortV31AuditSquatNeverFree'
+                  '|TestR34R3GtAuditWrongAnswerResidual|TestR34R3PortCommitVector|TestR34R3RA1PartialFillBounded'
+                  '|TestR34R3ReauditAttest1TieGriefRatioUnbounded|TestR34R3ReauditAttest1SlotFillResidual'
+                  '|TestR34R3ReauditAttest1CommitNotBoundToSCID|TestR34R3RA1PartialFillStillOpen'
+                  '|TestR34R3RA1SquatIsFree|TestR34R3RA1CeilRoundingFloorFix|TestR34R3RA1EdgesHold'
+                  '|TestR34R3RA2SquatFreeWithAnswer|TestR34R3RA2LegacyDepositRefused'
+                  '|TestR34R3RA2GuaranteedShareRandom',
+        './glue/dvmobs/': 'TestR34SCIDCallsGasReverts|TestR34SCIDCardinalityBounded|TestR34SCIDConfigFromEnv'
+                          '|TestR34SCIDExposition',
+        './glue/txcanon/': 'TestR34SCDATAPadIsNonCanonicalButEquivalent',
+        './testnet/': 'TestR34PlanIsIsolated|TestR34CheckRefuses|TestR34PlanRefuses|TestR34ReservedCoversConfigDefaults',
+        './testnet/gt-testnet/': 'TestR34GtTestnetPlanAndRefusals',
+        './transaction/': 'TestR34SCTxRoundTrip|TestR34SCDATALengthBound|TestR34SCDATATrailingBytes|TestR34SCDATADuplicateArgs'
+                          '|TestR34SCDATANoSizeBoundHere',
+        './walletapi/': 'TestR34AmountsRequiredOverflow|TestR34TransferPayload0RefusesOverflow|TestR34NoStdoutOnTransferPath',
+        './walletapi/rpcserver/': 'TestR34WalletPreflightIdempotencyOnASimulatorChain|TestR34PreflightParams|TestR34PreflightCheckFee'
+                                  '|TestR34Options|TestR34IdempotencyStore|TestR34HandlerPanicHasNoStack'
+                                  '|TestR34BuildAndSendBothSendsFailReturnsError|TestR34BuildAndSendSecondTryAcceptedReturnsItsTxid'
+                                  '|TestR34BuildAndSendBuildErrorAtOnce',
+}.items():
+    NEW_TESTS[_pkg] = f'{NEW_TESTS[_pkg]}|{_pat}' if _pkg in NEW_TESTS else _pat
+NORACE_NEW_TESTS.setdefault('./walletapi/rpcserver/', []).append('TestR34WalletPreflightIdempotencyOnASimulatorChain')
+# r34 execution: the D-GT-44 install storage-gas cap for every contract (the GT-B45 mainnet replay is an opt-in harness,
+# env-gated by DERO_R34_REPLAY_DATADIR: never registered, test_new_tests_registered_r24 NT1)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34InstallCapEveryContract|TestR34InstallCapPlantedOversized|TestR34InstallCapHelpersEnforce"
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34GasCensusVersioned"   # r34 close GT-B58 (playbooks workstream)
+# r34 integration (child rft D-GT-49/53, GT-B69/B78): the WS2 watcher / sponsor drills and the WS5 gt_pool v4 tests
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34WatchDrill|TestR34SponsorPreflight|TestR34PoolV4InstallAndBounds|TestR34PoolV4TiersDecayExpiry|TestR34PoolV4UnlockRules|TestR34PoolV4TierTransfer|TestR34PoolV4SplitNeutral|TestR34PoolV4StakeNoWorkAndCap|TestR34PoolV4LkbOverflowRefused|TestR34PoolV4ProofPathsIdentical|TestR34PoolV4Random|TestR34PoolV4SimPreflight|TestR34PoolV4GasBudget|TestR34PoolV4NoRetroactiveExtension|TestR34PoolV4OperatorNeutralDrill"
+# r34c (child rft GT-B42/B43/B44/B59/B60): gt_attest v4 (gametheory/contracts/r34/gt_attest_v4.bas) regressions, the
+# v3 headroom PoC and the v4 watcher drill (the v3 PoCs TestR34R3ReauditAttest1* are registered with loop 3)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34CAttestV3HeadroomPoC|TestR34CAttestV4TieOneToOne|TestR34CAttestV4EscalationKeptOnReject|TestR34CAttestV4UncappedChallengers|TestR34CAttestV4FinalizeGasFlat|TestR34CAttestV4CommitBoundToSCID|TestR34CAttestV4CommitVector|TestR34CAttestV4Outcomes|TestR34WatchDrillV4"
+# r34c audit round 1 (AUD-ATT4-R1-01..08): dvm/r34c_attest_v4_r1_test.go, the regressions of the fixed findings and
+# the bounds of the ACCEPTED ones
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34CAttestV4R1MinFrom|TestR34CAttestV4R1ChallengerFor|TestR34CAttestV4R1FirstChallengerFloor|TestR34CAttestV4R1OwnMatRefused|TestR34CAttestV4R1ChallengerListUsed|TestR34CAttestV4R1TieWarBounded|TestR34CAttestV4R1BurnedAndTreasuryBounded|TestR34CAttestV4R1CarriedResiduals"
+OWNED += [f for f in ['dvm/r34c_attest_v4_r1_test.go'] if f not in OWNED]
+# r34c audit round 2 (AUD-ATT4-R2-01..04): dvm/r34c_attest_v4_r2_test.go, the regressions of the four fixed findings
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34CAttestV4R2SameBlockFrontRun|TestR34CAttestV4R2MinFromBounded|TestR34CAttestV4R2SidecarEachFormula|TestR34CAttestV4R2NoDeadIncKey"
+OWNED += [f for f in ['dvm/r34c_attest_v4_r2_test.go'] if f not in OWNED]
+# r34d audit round 3 (AUD-ATT4-R3-01..04): dvm/r34d_attest_v4_r3_test.go, the regressions of the four fixed findings
+# (the auditor's PoCs TestR34CAuditAttestR3SelfJuryRecoversPool / TestR34CAuditAttestR3DeadRzKey turned around)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34DAttestV4R3SelfJuryBound|TestR34DAttestV4R3NoDeadRzKey|TestR34DAttestV4R3FinalizeGasStated|TestR34DAttestV4R3Freshness"
+OWNED += [f for f in ['dvm/r34d_attest_v4_r3_test.go'] if f not in OWNED]
+# r34d audit round 4 (AUD-ATT4-R4-01..02): dvm/r34d_attest_v4_r4_test.go, exact juror payout + maxmb = 9 (M1), each
+# with a planted mutant that must be reported; the auditor's refuted checks kept as a regression
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34DAttestV4R4FallbackExact|TestR34DAttestV4R4MaxmbNormalSlots|TestR34DAttestV4R4RefutedChecks"
+OWNED += [f for f in ['dvm/r34d_attest_v4_r4_test.go'] if f not in OWNED]
+# r34d audit round 5 (closure round 2, AUD-ATT4-R5-01): dvm/r34d_attest_v4_r5_test.go, the per-claim challenge capital
+# bound maxcb (three planted mutants must be reported); the auditor's refuted checks kept as a regression
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34DAttestV4R5ChallengeCapitalBounded|TestR34DAttestV4R5RefutedChecks"
+OWNED += [f for f in ['dvm/r34d_attest_v4_r5_test.go'] if f not in OWNED]
+# r34e audit round 6 (closure round 3, AUD-ATT4-R6-01..03): dvm/r34e_attest_v4_r6_test.go, the sidecar's install
+# storage gas, challenger lock and claimant-bond bound each measured and pinned (the round-5 sentence must be reported)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34EAttestV4R6InstallGasStated|TestR34EAttestV4R6ChallengeLockStated|TestR34EAttestV4R6ClaimBondStated"
+OWNED += [f for f in ['dvm/r34e_attest_v4_r6_test.go'] if f not in OWNED]
+# r34 closure (child rft GT-B41/B50/B59/B80/B83): gt_audit v3.4 (gametheory/contracts/r34/gt_audit_v34.bas): the slot
+# price, the floor entry fee, the stated limits R3/R4 bounded, the PoW-gated Enter and the DVM sim pre-flight
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34V34SquatPriced|TestR34V34EfeeFloor|TestR34V34DisputeSpoofBounded|TestR34V34SponsorCensorBounded|TestR34V34NoCarryKeysCounted|TestR34V34PowGateOffByDefault|TestR34V34PowGateOn|TestR34V34WorkGuards|TestR34V34Random|TestR34V34UnchangedPaths|TestR34V34GasBudget|TestR34V34SimPreflight"
+# r34 closure, gt_audit v3.4 audit round 1 (AUD1-01..09): fixes and stated-limit bounds (dvm/r34_gt_audit_v34_aud1_test.go)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34CAuditR1SetWorkBound|TestR34CAuditR1GateWindowSkew|TestR34CAuditR1WrongSponsorHonestLoss|TestR34CAuditR1AnswerBoundToDeployment|TestR34CAuditR1WorkMaxTxGas|TestR34CAuditR1CreditsFollowTag|TestR34CAuditR1MiniblockVersion|TestR34CAuditR1OwnerTransfer|TestR34CAuditR1StrayAsset"
+# r34 closure, gt_audit v3.4 audit round 2 (AUD2-01..05): fixes and the AUD2-03 bound (dvm/r34_gt_audit_v34_aud2_test.go)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34CAuditR2OwnerEntrantSameRound|TestR34CAuditR2TagCollisionSharesCredits|TestR34CAuditR2ProofChainCost|TestR34CAuditR2WindowMinimums"
+# r34 closure round 2, gt_audit v3.4 audit round 3 (AUD3-01..05): fixes and the AUD3-01 / AUD3-04 bounds (dvm/r34_gt_audit_v34_aud3_test.go)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34CAuditR3V33DigestUnlocksV34|TestR34CAuditR3TransferToSelf|TestR34CAuditR3AnonValueRefused|TestR34CAuditR3WindowLockBound"
+# r34d independent audit R4D-01..05 of gt_audit v3.4: raw-digest guard shapes and copier bounds (dvm/r34_gt_audit_v34_aud4_test.go)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34DAuditR1V33AuditorAnsUnlocksV34|TestR34DAuditR1V33InFlightUnlocksV34|TestR34DAuditR1V33LateRevealNoStorage"
+# r34d independent audit R2D-01..03 of gt_audit v3.4: sidecar Work figures checked, commit-window work and no-grace bounds (dvm/r34_gt_audit_v34_aud5_test.go)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34DAuditR2SidecarWorkFigures|TestR34DAuditR2GateCountsCommitWindowWork|TestR34DAuditR2LateProofBounded"
+# r34e independent audit R3D-01..02 of gt_audit v3.4: ceil(b/nr) junk burn and the split-epoch pw reach, sidecar checked (dvm/r34_gt_audit_v34_aud6_test.go)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34DAuditR3JunkBurnIsCeil|TestR34DAuditR3PwMaxWithoutWholeEpoch"
+# r34e independent audit R5D-01 of gt_audit v3.4: gt_cycle.py --audit-work-depth help figures checked against the measurement (dvm/r34_gt_audit_v34_aud7_test.go)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34EAuditR5CycleHelpWorkFigures|TestR34EAuditOverlapTransferConserve"
+# r34e independent audit E2-01..02 of gt_audit v3.4: junk burn floor(b/nr) + (b mod nr), the maxtx chain cut and keeper bound (dvm/r34_gt_audit_v34_aud8_test.go)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34EAuditE2JunkBurnFloorPlusMod|TestR34EAuditE2OverMaxTxCutsChain"
+# r34 GT-B47 / GT-B78 / GT-B86 (contracts/pool close): the gt_pool v4 revision PoCs + regressions and gt_beacon v3
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34PoolV4RA101ShiftedParse|TestR34PoolV4RA102StagedBigBlock|TestR34PoolV4RA103RolloverWindow|TestR34PoolV4RA104CopiedProofBound|TestR34PoolV4RA105SweepRecipient|TestR34PoolV4PA03LateRegisterBound|TestR34PoolV4MakeWholeEscrow|TestR34PoolV4EveryEntrypointTested|TestR34PoolV4NoDepositRefused|TestR34PoolV4RevisionDiffExact|TestR34PoolV4RevisionGas|TestR34BeaconV3RABCI1History|TestR34BeaconV3RABCI2Sweep|TestR34BeaconV3RABCI3Cancel|TestR34BeaconV3RABCL1Duplicate|TestR34BeaconV3Random|TestR34BeaconV3EveryEntrypointTested"
+# r34c audit round 1 (contracts/pool): AP1-01..04 / AB1-01..02 regressions and bounds on gt_pool v4 and gt_beacon v3
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34PoolV4AP101WeightFixedAtBlock|TestR34PoolV4AP102CrossDeploymentBound|TestR34PoolV4AP103DropStage|TestR34PoolV4AP104SBound|TestR34PoolV4AP105CapNoWrap|TestR34BeaconV3AB101SubKeyScidBound|TestR34BeaconV3AB102FromRegressBound"
+# R34c audit round 2 (contracts/pool): AP2-01 FIXED; AP2-02 / AP2-03 / AB2-01 ACCEPTED with bound tests (L10, L11, beacon)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34PoolV4AP201DelayedProofGraceBound|TestR34PoolV4AP202BoostRentalBound|TestR34PoolV4AP203EscrowHeldForTag|TestR34BeaconV3AB201SubKeyPseudonym"
+# R34d closure round 2 (contracts/pool): AP3-01 FIXED (ProveS deletes in its join loop; L2 re-measured over every
+# credit shape by AUD-P1 below); AP3-03 the snapshot-path hex worst case in TestR34PoolV4GasBudget (sidecar figures checked)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34PoolV4AP301StagedWorstCase"
+# R34d closure round 2 fix 1 (contracts/pool), independent audit round 1 AUD-P1..P7: STAGE_PROVABLE_TX = the minimum over
+# every credit shape (5,043, compute-bound), the every-shape hex maximum, the Late gas spread (dvm/r34d_pool_r1_test.go)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34dPoolR1StagedEveryShape|TestR34dPoolR1HexEveryShape|TestR34dPoolR1LateGasVaries"
+# R34d closure round 2 fix 2 (contracts/pool), independent audit round 2: R2-A the staged race-loss bound (L4 restated),
+# R2-B the 280-tx hex worst case with mainnet-sized and saturated stored values (dvm/r34d_pool_r2_test.go)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34dPoolR2StagedRaceLossBound|TestR34dPoolR2HexSaturatedValues"
+# R34e closure round 3 (contracts/pool), independent audit round 3 R3-P1: the at-proof vectors pool_audit weighs a credit
+# with (outsider double top-up, own Unlock + re-Lock, a same-block Lock on either side of the proof; dvm/r34e_pool_r3_test.go)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34ePoolR3AtProofVectors"
+# R34e closure round 3 fix 1 (contracts/pool), independent audit round 1 R34e-A1..A4 on the pool tooling: a scoped
+# history with an event-less tag, --tags subsets, an at_proof record without a tag, unanchored L8 blocks
+# (dvm/r34e_audit_pool_r1_test.go; vectors harness/kat/data/r34e_pool_audit_r1.json)
+NEW_TESTS['./dvm/'] = (f"{NEW_TESTS['./dvm/']}|TestR34eAuditPoolA1HistoryEmptyScopeTag|TestR34eAuditPoolA3AtProofMissingTag"
+                       "|TestR34eAuditPoolA4L8PendingUnanchored|TestR34eAuditPoolR1Vectors")
+# R34e closure round 3 fix 2 (contracts/pool), independent audit round 2 R2-F1: two blocks of one height (b<h> and
+# tip<h+1> name different blocks); the audit PASSes in either topo order, prove_call sends each entry its own id
+# (dvm/r34e_audit_pool_r2_test.go; vectors harness/kat/data/r34e_pool_audit_r2.json)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34eAuditR2F1TwoIdsAtOneHeight|TestR34eAuditPoolR2Vectors"
+# R34f closure round 3 (contracts/pool), independent audit round 3 R3-F1..F4: a height another prover proved first is
+# skipped (not an error), a failed walk still claims and audits, open claims are swept; --tags refuses labels; the B2
+# gate refuses UNVERIFIED; storage-exact credits beat a stale at_proof record (dvm/r34f_audit_pool_r3_test.go)
+NEW_TESTS['./dvm/'] = (f"{NEW_TESTS['./dvm/']}|TestR34fAuditR3F1RaceProvenSkipped|TestR34fAuditR3F2TagsRefused"
+                       "|TestR34fAuditR3F3GateRefusesUnverified|TestR34fAuditR3F4StorageExactWins")
+# R34f closure round 3 fix 1 (contracts/pool), independent audit R34f-P1-F1/F2: Claim / Late keep an inclusion margin
+# before their deadline; a proof copy that reverted after another prover's proof is not recorded as ours
+# (dvm/r34f_audit_pool_p1_test.go; F3/F4 in KAT harness/kat/test_gt_pool_r34f_p1.py)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34fAuditP1F1DeadlineMargin|TestR34fAuditP1F2RevertedCopy"
+# R34f closure round 3 fix 2 (contracts/pool), independent audit R34f-P2-F1: a proof stored in a LATER block after our
+# call reverted is not recorded as ours (dvm/r34f_audit_pool_p2_test.go; KAT harness/kat/test_gt_pool_r34f_p1.py Q2 'later')
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34fAuditP2F1LaterProof"
+# R34h closure round 3 (contracts/pool), independent audit R34g-A3-F1: the rollover make-whole (the boost also shrinks
+# the leftover Rollover spreads into e + 6 .. e + 13) restores every later pot (dvm/r34g_audit_pool_r3_test.go; KAT
+# harness/kat/test_gt_pool_r34h.py Y1..Y3)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34gAuditPoolR3RolloverMadeWhole"
+# R34h closure round 3 fix 1 (contracts/pool), independent audit R34h-A1-F3: a rollover make-whole pass after the
+# Fund(e + 6) window still reaches pots e + 7 .. e + 13 with Fund(e + 7) and names pot e + 6 unreachable
+# (dvm/r34h_audit_pool_r1_test.go; KAT harness/kat/test_gt_pool_r34h_a1.py B1..B5 cover R34h-A1-F1..F5)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34hAuditPoolR1LateFundReachesOpenPots"
+# R34h closure round 3 fix 2 (contracts/pool), independent audit R34h-A2-F1/F2: the Rollover height the make-whole
+# targets by is the block that first stored Fo<e> (chain, not a run-state note); a reverted Rollover of ours is never
+# noted (dvm/r34h_audit_pool_r2_test.go; KAT harness/kat/test_gt_pool_r34h_a2.py C1..C3)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34hAuditPoolR2RolloverHeightFromChain"
+# R34i closure round 3 (contracts/pool), independent audit R34h-A3-F1/F3: a rolled claim-less boosted epoch reads
+# P0 = Fo<e> and owes nothing; the make-whole Fund's pot-s excess is <= M - 1 with allowance rise <= 4 (stated limit
+# L15) (dvm/r34i_pool_r3_test.go; KAT harness/kat/test_gt_pool_r34h_a3.py D1..D3, D2 covers R34h-A3-F2)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34iPoolR3RolledClaimlessEpoch|TestR34iPoolR3FundOverfillBound"
+# R34i closure round 3 fix 1 (contracts/pool), independent audit R34i-A1-F1: gt_pool_close.open_duties lists every
+# open-proof-window epoch holding an unproven block of ours a later proof would credit boosted (pool_v4.boost_unproven)
+# (dvm/r34i_pool_a1_test.go; KAT harness/kat/test_gt_pool_r34i_a1.py E1..E4)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34iPoolA1CloseListsUnprovenBoost"
+# R34i closure round 3 fix 2 (contracts/pool), independent audit R34i-PA-F1 (info): sidecar row L6 states the
+# pre-AP2-01 delayed-registration exposure as L + grace - 1 = 499 blocks, measured on the contract
+# (dvm/r34i_pool_pa_test.go)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34iPoolPAF1DelayedRegistrationWindow"
+OWNED += [f for f in sorted(__import__('glob').glob('dvm/r34i_*_test.go')) if f not in OWNED]
+OWNED += [f for f in sorted(__import__('glob').glob('dvm/r34h_*_test.go')) if f not in OWNED]
+OWNED += [f for f in sorted(__import__('glob').glob('dvm/r34g_*_test.go')) if f not in OWNED]
+OWNED += [f for f in sorted(__import__('glob').glob('dvm/r34e_*_test.go')) if f not in OWNED]
+OWNED += [f for f in sorted(__import__('glob').glob('dvm/r34f_*_test.go')) if f not in OWNED]
+OWNED += [f for f in sorted(__import__('glob').glob('dvm/r34d_*_test.go')) if f not in OWNED]
+OWNED += [f for f in sorted(__import__('glob').glob('dvm/r34_*_test.go')) + ['testnet/isolate.go', 'testnet/isolate_test.go',
+          'testnet/gt-testnet/main.go', 'testnet/gt-testnet/main_test.go'] if f not in OWNED and not f.startswith('dvm/r34r3_')]
+# r34r3 port: the round-3 contract fix and re-audit test files (gt_audit v3.3, gt_attest D-GT-41) are merged now
+OWNED += [f for f in sorted(__import__('glob').glob('dvm/r34r3_*_test.go')) if f not in OWNED]
+# r34 closure GT-B48/B49 (prize v3.2, service v3.1: gametheory/contracts/r34/; PoCs on the live sources, regressions on
+# the new versions, random models, gas, the DVM sim pre-flights)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34cPrizeV31MinmatZeroStaleBoostPoC|TestR34cPrizeV32MinmatBounded|TestR34cPrizeV31CapNetZeroPoC|TestR34cPrizeV32CapStrict|TestR34cPrizeV31DrawCallerFirstPoC|TestR34cPrizeV32EnterDelay|TestR34cPrizeV32StatedCensorWhaleBound|TestR34cPrizeLongSaltBounded|TestR34cPrizeV31SponsorFundStrandedPoC|TestR34cPrizeV32RefundFund|TestR34cPrizeV31MatBeforeSetMATPoC|TestR34cPrizeV32MatBeforeSetMATSweep|TestR34cPrizeV32Invariants|TestR34cPrizeV32Gas|TestR34cPrizeV32SimPreflight|TestR34cSvcV3TieByRevealOrderPoC|TestR34cSvcV31TieContested|TestR34cSvcV3LastBlockSubsidyPoC|TestR34cSvcV31SubsidyNeedsMinW|TestR34cSvcV3SweepAssetNomatPoC|TestR34cSvcV3SetMATZeroPoC|TestR34cSvcV3AssetBeforeSetMATPoC|TestR34cSvcV31AssetGuards|TestR34cSvcV31AnonSponsorBounded|TestR34cSvcV31Random|TestR34cSvcV31Gas|TestR34cSvcV31SimPreflight"
+OWNED += [f for f in sorted(__import__('glob').glob('dvm/r34c_*_test.go')) if f not in OWNED]
+# r34 closure: independent audit round 1 of prize v3.2 / service v3.1 (AUD1-S1..S4, AUD1-P1..P3), regressions and bounds
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34cAud1SvcOwnerCaptureBounded|TestR34cAud1SvcSettleBySweep|TestR34cAud1SvcMinWFeeBound|TestR34cAud1SvcUpperHexRefused|TestR34cAud1SvcTipOverMinWBounded|TestR34cAud1PrizeFundNeedsFreeze|TestR34cAud1PrizeReuseSteerBounded|TestR34cAud1PrizeFundTimingBounded"
+# R34 closure independent audit round 2 (AUD2-S1/S3/P2 regressions; AUD2-P1 is KAT Q15): dvm/r34c_audit_prizesvc_r2_test.go
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34cAud2SvcDustSponsorBounded|TestR34cAud2SvcDustRollBounded|TestR34cAud2SvcOwnerCaptureSmallS|TestR34cAud2SvcUnboostedCommitNoLock|TestR34cAud2PrizeLockBounded"
+# R34 closure round 2 (r34d): independent audit round 3 (AUD3-S1 rho-priced Freeze, AUD3-S2 no StakeMAT lock; AUD3-C1
+# is KAT IG5 + Q16): dvm/r34d_audit_prizesvc_r3_test.go
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34dAud3SvcRhoPricedCapture|TestR34dAud3SvcStakeNoLockWithoutCommit|TestR34dAud3PrizeStakeNoLockWithoutEnter"
+# R34 closure round 2 (r34d): independent audit round 4 (AUD4-P1 no lock unboosted, AUD4-P2 revealw >= 11, AUD4-S1
+# sidecar invariant, ACCEPTED AUD4-S2 bound; client parts are KAT Q17): dvm/r34d_audit_prizesvc_r4_test.go
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34dAud4PrizeUnboostedEnterNoLock|TestR34dAud4PrizeRevealwFloor|TestR34dAud4SvcSidecarInvariant|TestR34dAud4SvcCrossDeploymentBounded"
+# R34 closure round 2 (r34d): independent audit round 5 (AUD5-S1 own rebate part + subsidy-only boost, AUD5-P1 worst-case
+# Draw gas; static parts are KAT Q18): dvm/r34d_audit_prizesvc_r5_test.go
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34dAud5SvcOwnerBoostWashBounded|TestR34dAud5SvcSubsidyStillBoosted|TestR34dAud5PrizeDrawWorstGas"
+OWNED += [f for f in sorted(__import__('glob').glob('dvm/r34d_*_test.go')) if f not in OWNED]
+# R34 closure round 3 (r34e): independent audit round 6 (AUD6-S1 a subsidised epoch burns all of T<e>, Sponsor >= one
+# fee; ACCEPTED one-fee grief bound; static parts are KAT Q19): dvm/r34e_audit_prizesvc_r6_test.go
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34eAud6SvcOwnerSubsidisedWashBounded|TestR34eAud6SvcSponsorFloorGriefBounded"
+OWNED += [f for f in sorted(__import__('glob').glob('dvm/r34e_*_test.go')) if f not in OWNED]
+VET_PKGS += [p for p in ('./testnet/', './testnet/gt-testnet/') if p not in VET_PKGS]
+# r34c gorpc closure (child rft GT-B46, GT-B53..B56): the DVM-S1 estimate screen + deadline + replay budget, the remote
+# answer-size charge (INF-G4), the state-read counter (INF-G6), the per-SCID tracker off switch and junk fill, the
+# testnet NTP switch, the wallet duplicate-burn refusal (I12), and the GT-B56 robust-test upgrades (same test names)
+for _pkg, _pat in {
+        './cmd/derod/rpc/': 'TestR34DVMS1HazardScreen|TestR34GasEstimateDVMS1Refused|TestR34GasEstimateDeadlineRealHang'
+                            '|TestR34EstimateBoundedRunner|TestR34DVMS1InstalledScreen|TestR34EstimateReplayBudget'
+                            '|TestR34cResponseCostCharged|TestR34cRemoteLargeAnswerPaysBytes|TestR34cStateReadFailedCounted',
+        './glue/dvmobs/': 'TestR34cSCIDDisabledCountsNothing|TestR34cSCIDTrackedGaugeFollowsConfig|TestR34cSCIDAutoSlotsJunkFill',
+        './p2p/': 'TestR34cNTPDisableOnlyOffMainnet',
+        './walletapi/': 'TestR34cBurnsDistinct',
+}.items():
+    NEW_TESTS[_pkg] = f'{NEW_TESTS[_pkg]}|{_pat}' if _pkg in NEW_TESTS else _pat
+OWNED += [f for f in ('cmd/derod/rpc/r34_estimate_guard.go', 'cmd/derod/rpc/r34_estimate_guard_test.go',
+                      'cmd/derod/rpc/r34c_response_cost.go', 'cmd/derod/rpc/r34c_response_cost_test.go',
+                      'glue/dvmobs/scid_r34.go', 'glue/dvmobs/r34c_scid_test.go', 'p2p/timecheck.go',
+                      'p2p/r34c_ntp_disable_test.go', 'walletapi/r34_wallet_guards.go', 'walletapi/r34_wallet_guards_test.go')
+          if f not in OWNED]
+
 UPSTREAM_BASE = 'bf274e5'           # pristine Release153 content (harness/baseline); rule #28 compares against it
 NEW_TESTS_BASE = 'HEAD'
 # r31 Part B dimension 4 (observability; rft §7 B285): Add_TX_To_Pool refusals counted by reason at the admission wrapper
@@ -1602,6 +1972,16 @@ NEW_TESTS['./glue/txpolicy/'] = (f"{NEW_TESTS['./glue/txpolicy/']}|" if './glue/
 OWNED += [f for f in ('glue/txpolicy/txpolicy.go', 'glue/txpolicy/pool_refused_r31.go', 'glue/txpolicy/r31_pool_refused_test.go')
           if f not in OWNED]
 VET_PKGS += [] if './glue/txpolicy/' in VET_PKGS else ['./glue/txpolicy/']
+# R34 close (2026-11-22, child rft D-GT-73): the error-paths detector's discarded errors in game-theory code, fixed
+NEW_TESTS['./walletapi/rpcserver/'] = f"{NEW_TESTS['./walletapi/rpcserver/']}|TestR34gOptionsUnencodableRequestRefused"
+NEW_TESTS['./cmd/gt-wallet/'] = f"{NEW_TESTS['./cmd/gt-wallet/']}|TestR34gDaemonCallUnencodableParams"
+OWNED += [f for f in ('walletapi/rpcserver/r34g_options_err_test.go',) if f not in OWNED]
+# R34 D-GT-75 W3 (GT-B59 install headroom, GT-B58 census, GT-B54 xswd race-free / hermetic)
+NEW_TESTS['./dvm/'] = f"{NEW_TESTS['./dvm/']}|TestR34hInstallHeadroomLive|TestR34hInstallHeadroomRulePlanted"
+OWNED += [f for f in ('dvm/r34_gas_census_v3_test.go', 'dvm/r34_install_cap_test.go', 'walletapi/xswd/xswd.go',
+                      'walletapi/xswd/methods.go', 'walletapi/xswd/xswd_test.go', 'walletapi/xswd/r34h_fakedaemon_test.go')
+          if f not in OWNED]
+VET_PKGS += [] if './walletapi/xswd/' in VET_PKGS else ['./walletapi/xswd/']
 
 # r23c: the round registry. Before r23c every round re-typed its ids into the run command (--new-tests-base) and into
 # this file (ROUND_NEW_METHODS), and the next session had to dig them out of a transcript. harness/round.json now
@@ -1711,6 +2091,33 @@ def version_suffix_of(text):
 
 ROUND_REG, CUR_ROUND = load_round()
 FLAKY_COUNT = 3
+# R34 close (2026-11-22, pipeline_20261122T093743): S3a ran a package's new tests in ONE go test call; ./dvm's 348 R34
+# tests x 3 under -race need about 2,600 s (TestR34dPoolR1StagedEveryShape 191 s, TestR34PoolV4AP301StagedWorstCase 173 s
+# and TestR34DiffCorpus 114 s per run) and hit go test's -timeout (29 m: 'panic: test timed out', 822 of 1,044 runs
+# passed, none failed) -> broken ['<package>']. Each call now gets at most FLAKY_CHUNK tests, each call its own budget.
+FLAKY_CHUNK = 40
+
+
+def chunks(names, n=None):
+    """[[name]] of at most n names each, order kept, every name exactly once. Pure."""
+    n = max(1, int(n or FLAKY_CHUNK))
+    names = list(names)
+    return [names[i:i + n] for i in range(0, len(names), n)]
+
+
+def measured_row_problems(reg, root=None):
+    """r34 (the user: "nothing is left open or partial"; harness/kit/roundrows.py): when the registry marks the current
+    round measured, every child-rft §7 row is DONE / CLOSED / STANDING / NO-GO (FIXED) or carried by a D-GT decision that
+    names it and the round it moves to; otherwise the violations (one per row). [] when the round is not measured, or
+    the tree has no kit/roundrows.py or no child rft (a KAT copy)."""
+    root = Path(root or ROOT)
+    tool, rft = HARNESS / 'kit/roundrows.py', root / 'artifacts/dero-game-theory-rft.md'
+    if not tool.is_file() or not rft.is_file():
+        return []
+    spec = importlib.util.spec_from_file_location(f'roundrows_for_pipeline_{id(HARNESS)}', tool)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m.problems(rft.read_text(), reg)[1]
 
 
 def _roundtracks():
@@ -1895,9 +2302,14 @@ def s3a_flaky():
         for subset, race in zip(race_split(names, srcs), (True, False)):
             if not subset:
                 continue
-            rc, out, err = sh(['go', 'test', pkg, '-run', '^(' + '|'.join(subset) + ')$', f'-count={FLAKY_COUNT}',
-                               *(['-race'] if race else []), '-v'], timeout=1800)
-            r1, f1, b1 = s3a_package_result(rc, out + err, subset, FLAKY_COUNT)
+            r1, f1, b1 = {}, [], []
+            for part in chunks(subset):
+                rc, out, err = sh(['go', 'test', pkg, '-run', '^(' + '|'.join(part) + ')$', f'-count={FLAKY_COUNT}',
+                                   *(['-race'] if race else []), '-v'], timeout=1800)
+                rp, fp, bp = s3a_package_result(rc, out + err, part, FLAKY_COUNT)
+                r1.update(rp)
+                f1 += fp or []
+                b1 += bp or []
             res.update(r1 if race else {k: dict(v, race=False) for k, v in r1.items()})
             fl += f1 or []
             br += b1 or []
@@ -2002,7 +2414,7 @@ def s3s_soundness():
 
 def s3k_kats():
     event('kats', 'START')
-    done = {}
+    done, failed, tails = {}, [], {}
     kats = sorted((HARNESS / 'kat').glob('test_*.py'))
     if not kats:                                       # R22: zero KAT files passed vacuously
         event('kats', 'FAIL', why='no harness/kat/test_*.py found')
@@ -2021,15 +2433,26 @@ def s3k_kats():
         t0 = time.monotonic()
         rc, out, err, hung = run_step([sys.executable, '-I', str(p)], limit, sh, _HK)
         if hung:
-            event('kats', 'FAIL', kat=p.name, why='HUNG', **hung)
+            event('kats', 'FAIL', kat=p.name, why='HUNG' if hung.pop('bound', 'HUNG') == 'HUNG' else 'RSS', **hung)
             finish(13)
         done[p.name] = (out + err).strip().splitlines()[-1:] if (out + err).strip() else []
         # r31 (B250): one INFO event per KAT, so the record shows the stage's work while it runs (a watchdog judging
         # liveness by the log / record saw nothing for 40-76 min and declared closed-loop run 4 STALLED in S3k)
         event('kats', 'INFO', kat=p.name, rc=rc, secs=round(time.monotonic() - t0, 1), last=done[p.name])
         if rc != 0:
-            event('kats', 'FAIL', kat=p.name, tail=(out + err)[-800:])
+            # r34 close (GT-B118, D-GT-82): a failing KAT no longer ends the stage: every KAT runs and the stage FAILs
+            # once naming all of them (run 4 hid 7 failures behind the first; each hidden one cost a ~2 h full run).
+            # A hang or an external write still stops at once (resource and safety bounds).
+            failed.append(p.name)
+            tails[p.name] = (out + err)[-800:]
+        ext = fence_check('kats', p.name)                  # r34 (INF-H4)
+        if ext:
+            event('kats', 'FAIL', kat=p.name, why='external_write', files=ext[:20])
             finish(13)
+    if failed:
+        event('kats', 'FAIL', kat=failed[0], failed=failed, n_failed=len(failed), n_kats=len(kats),
+              tail=tails[failed[0]], tails={k: v[-400:] for k, v in tails.items()})
+        finish(13)
     event('kats', 'PASS', results=done)
 
 
@@ -2783,7 +3206,7 @@ def _s5_shadow(seconds, base, live):
     event('shadow', 'INFO', control_bin=str(ctl_bin.relative_to(ROOT)), why=ctl_why)
     nodes = {'control': {'bin': ctl_bin, 'rpc': 'http://127.0.0.1:30102/json_rpc', 'ports': (30102, 30100, 31011),
                          'via': '127.0.0.1:11011'},
-             'candidate': {'bin': STAGE / 'derod', 'rpc': SHADOW_RPC, 'ports': (20102, 20100, 21011),
+             'candidate': {'bin': STAGE / 'derod', 'rpc': SHADOW_RPC, 'ports': (40102, 40100, 41011),
                            'via': f'{lan}:11011'}}
     live['nodes'] = nodes                                  # B98: the teardown stops whatever was started
     # NETWORK mode, when the live node is not running (the operator stopped it during Round 15's first run and both
@@ -3092,7 +3515,10 @@ JUDGED = {'datadir_intel': ((0, 6), 'datadir_*.json'), 'miner_intel': ((0, 7), '
           'tooling_intel': ((0, 5), 'tooling_*.json'),
           # r25 (forensics): exit 0 AND a new record; a FAIL (5 / 9) fails the step
           's7_replay': ((0,), 'forensics_s7_replay.json'),
-          'facts': ((0,), 'forensics_intel.json')}
+          'facts': ((0,), 'forensics_intel.json'),
+          # r34 WS1 (step G): exit 0 coherent or 6 sound-but-PENDING, AND a rewritten record; 4 (a check FAILED or a
+          # private value) or 3 fails the step
+          'gt_coherence': ((0, 6), 'gt_objectives_mainnet.json')}
 
 
 def judged_step(step, rc, before, after):
@@ -3174,6 +3600,37 @@ def s7_project():
              # r33 (project-only pipeline_20261118T071831, GP0 STALE): gt_pipeline just rewrote gt_sizing_last.json
              # from the live earn log, and test_gt_page_r33 (in the KAT files below) checks the page against it, so
              # re-render the game-theory page here, before the KATs (the later render + --check still runs)
+             # r34 (GT-B38): the read-only snapshot of the game wallets, mining and contracts the page's status section shows
+             [sys.executable, 'harness/gametheory/gt_status.py'],
+             # r34 (GT-B63, D-GT-45): the outside accounts in our contracts, read-only; the page's External players section
+             [sys.executable, 'harness/gametheory/gt_external.py'],
+             # r34 (GT-B65, D-GT-46): the joiner-facing card of every live contract (reads the external labels above)
+             [sys.executable, 'harness/gametheory/gt_contracts.py'],
+             # r34 integration (child rft D-GT-49..56): the WS2-WS5 records, read-only, before step G reads them.
+             # WS2 OMV (K1) + claim gate + watcher / sponsor / R8 records (the OMV rebuild needs the node: --check here)
+             [sys.executable, 'harness/gametheory/miner_value.py', '--check'],
+             [sys.executable, 'harness/kit/omvgate.py'],
+             # r34 GT-B19 / GT-B26: the announcement draft and the gt_beacon content regenerated from the records above
+             # (OR-4 ranges, OR-5 no forward word, OR-8 only k >= 5 aggregates, claim gate; exit 3 a rule fails)
+             [sys.executable, 'harness/gametheory/gt_announce.py'],
+             # r34 GT-B69: the sponsor budget is a template or a valid user declaration (exit 3 otherwise)
+             [sys.executable, 'playbooks/gt_sponsor.py', '--check-budget'],
+             # WS3 audit integrity: C1 verdicts answered, costly identity, clusters, sentinel responses (V1..V5)
+             [sys.executable, 'harness/kit/audit_security_gate.py'],
+             # WS4 supply / lock ledger from the committed records (no RPC), its summary on the status record, the
+             # realized boost transfer of every committed epoch audit, then the ledger's own identities
+             [sys.executable, 'harness/gametheory/supply_lock.py', '--from-records'],
+             [sys.executable, 'harness/gametheory/gt_status.py', '--attach-supply-lock'],
+             [sys.executable, 'harness/gametheory/pool_audit.py', '--records'],
+             [sys.executable, 'harness/gametheory/supply_lock.py', '--check'],
+             # WS5 gt_pool v4: the pre-flight / lock-exercise records, and the inputs v4 needs (lock gates, S, surplus)
+             [sys.executable, 'harness/gametheory/pool_v4.py', '--check'],
+             [sys.executable, 'harness/gametheory/pool_v4.py', '--integration'],
+             # the KPI / proof fields gt_coherence reads, derived from those records (K1..K4, R6/R7/R2 ok fields)
+             [sys.executable, 'harness/gametheory/coherence_feeds.py', '--attach'],
+             # r34 WS1 (child rft §6 step G, gate G37): the objective-coherence record the page's #objectives renders
+             # (exit 6 = sound but a proof is UNMEASURED / PENDING: a valid record; G37 in run_gates judges it)
+             [sys.executable, 'harness/gametheory/gt_coherence.py', '--write'],
              [sys.executable, 'artifacts/src/gen_gametheory.py']]
     # the stand-alone KAT files (harness/kat/test_*.py): before R19 test_guard_build_inputs.py existed but no stage ran it
     # r33 (project-only pipeline_20261118T080213, SA1/SA8): test_src_arch_page_r33 checks dero-src-arch.html against the
@@ -3201,7 +3658,10 @@ def s7_project():
         steps += [[sys.executable, 'artifacts/src/gen_ledger.py', '--last', _lm.group(1), f'artifacts/dero-r1-r{_lm.group(1)}.html']]
     # r30 (B225): the soundness page's generated record blocks must be current before G22 judges the page (exit 3 =
     # stale: run soundpage.py --write-gen, as regen_round does)
-    steps += [[sys.executable, 'harness/kit/soundpage.py', '--check-gen']]
+    # r34 (child rft GT-B52): the round-open step first: a round whose soundness page does not exist yet gets it from the
+    # newest earlier page (a no-op when it exists; until R34 it was created by hand, a8674605)
+    steps += [[sys.executable, 'harness/kit/soundpage.py', '--open'],
+              [sys.executable, 'harness/kit/soundpage.py', '--check-gen']]
     # r31 prep (user 2026-11-12, rft §2.27): the R28-R30 summary page is current and every figure on it is still on an
     # rft line naming its row (exit 4 an unbacked figure, 3 the page is stale: run artifacts/src/gen_enhancements.py)
     steps += [[sys.executable, 'artifacts/src/gen_enhancements.py', '--check']]
@@ -3243,15 +3703,20 @@ def s7_project():
         rc, out, err, hung = run_step(st, limit, sh, _HK)
         secs = round(time.monotonic() - t_step, 1)                         # r28 (B133): the step's own wall seconds
         if hung:
-            event('project', 'FAIL', step=' '.join(st[1:3]), why='HUNG', secs=secs, **hung)
-            finish(10)
+            s7_failed(' '.join(st[1:3]), why='HUNG' if hung.pop('bound', 'HUNG') == 'HUNG' else 'RSS', secs=secs, **hung)
+            continue
         after = [(p.name, p.stat().st_mtime_ns) for p in (HARNESS / 'runtime').glob(pat)] if pat else []
         last = (out + err).strip().splitlines()[-1:] if (out + err).strip() else []
         event('project', 'INFO', step=' '.join(st[1:3]), rc=rc, last=last, secs=secs)
+        _peak = (getattr(_HK, 'LAST', None) or {}).get('peak_rss_mb')    # r34 (INF-H13): the step's measured peak
+        if _peak:
+            event('project', 'INFO', rss_of=' '.join(st[1:3]), peak_rss_mb=_peak)
         ok_step, why = judged_step(st[1], rc, before, after)
         if not ok_step:
-            event('project', 'FAIL', step=' '.join(st[1:3]), why=why, tail=(out + err)[-800:])
-            finish(10)
+            s7_failed(' '.join(st[1:3]), why=why, tail=(out + err)[-800:])
+        ext = fence_check('project', ' '.join(st[1:3]))    # r34 (INF-H4)
+        if ext:
+            s7_failed(' '.join(st[1:3]), why='external_write', files=ext[:20])
     kat = json.loads((HARNESS / 'loop/KAT_LAST.json').read_text())
     gl = [l for l in (HARNESS / 'loop/GATES.md').read_text().splitlines() if f'pipeline-{TS}' in l]
     # r24: a PAUSED row counts only for G17/G18/G21 while the miner track is paused (kit/roundtracks.gate_tally)
@@ -3260,6 +3725,9 @@ def s7_project():
     else:
         passed, paused, failing = sum(1 for l in gl if '| PASS |' in l), 0, [l.split('|')[3].strip() for l in gl if '| PASS |' not in l]
     ok = kat['ok'] == kat['total'] and kat['mut_proved'] == kat['muts'] and passed + paused == len(gl) and not failing and gl
+    ok = ok and not S7_FAILS                                              # r34 (INF-H6): every booked failure counts
+    if KEEP_GOING[0]:                                                     # r34 (INF-H6): every failed step, named
+        event('project', 'INFO', keep_going=True, failed_steps=[f['step'] for f in S7_FAILS], failures=S7_FAILS[:40])
     try:                                                                  # r28 (B133): report-only step budgets
         _ev = [json.loads(l) for l in EVENTS.read_text().splitlines() if l.strip()]
     except (OSError, ValueError):
@@ -3269,6 +3737,64 @@ def s7_project():
           failing=failing, over_budget=budget_report(_ev))
     if not ok:
         finish(10)
+
+
+# ───────────────────────────── r34 (INF-H16): the project-only run closes the regen cycle ─────────────────────────────
+# Each S7 rewrites captures the committed pages derive from, so the tree was stale again after every run and the next
+# run's pages preflight or KATs failed until a hand-run regen_round --apply + commit: 37 of the 111 commits since
+# 2026-11-15 are regen commits, and pipeline_20261115T181154 / _20261118T075301 failed in the pages preflight that way.
+# A PASSing project-only run now ends with regen_round --apply (no captures: it never reads the node; it ingests the
+# record outbox and syncs the memory mirror first) and a tree check: every dirty path must be a generated output.
+# The commit of those outputs is the round's ONE regen commit (the event names it). Exit 15 = the regen failed or a
+# source file is dirty. --no-regen skips the stage (recorded).
+REGEN_OUTPUT_PREFIXES = PIPELINE_OUTPUT_PREFIXES + ('harness/model/', 'harness/corpus/', 'harness/stamp.json', 'artifacts/',
+                                                   'memory-mirror/', '.skills/', 'playbooks/params_r32.json',
+                                                   # R34 GT-B125: gt_announce.py (a regen step since R34) rewrites the draft
+                                                   # from records; an exact path, the rest of gametheory/ stays source
+                                                   'gametheory/ANNOUNCE_DRAFT.md')
+REGEN_SOURCE_SUFFIXES = ('.py', '.go', '.bas', '.sh', '.swift', '.metal', '.c', '.h', '.mod', '.sum')
+REGEN_SOURCE_DIRS = ('artifacts/src/',)                 # under artifacts/ but source: never a generated output
+REGEN_SOURCE_DOCS = ('artifacts/dero-rft.md', 'artifacts/dero-game-theory-rft.md')   # hand-written (no regen step writes them)
+
+
+def tree_dirt(paths):
+    """the dirty paths that are NOT generated outputs: outside REGEN_OUTPUT_PREFIXES, or a source file (by suffix, or
+    under artifacts/src/) inside one. Pure."""
+    bad = []
+    for x in paths:
+        out = any(x == q or x.startswith(q) for q in REGEN_OUTPUT_PREFIXES)
+        src = x.endswith(REGEN_SOURCE_SUFFIXES) or any(x.startswith(d) for d in REGEN_SOURCE_DIRS) or x in REGEN_SOURCE_DOCS
+        if not out or src:
+            bad.append(x)
+    return sorted(bad)
+
+
+def s8_regen_close(budgets=None):
+    event('regen', 'START')
+    HK = _hangkit()
+    sb = _stepbudget()
+    try:
+        budgets = budgets if budgets is not None else (sb.load(ROOT) if sb else None)
+    except (OSError, ValueError):
+        budgets = None
+    limit = step_timeout('harness/pipeline/regen_round.py --apply', budgets, HK)
+    t0 = time.monotonic()
+    rc, out, err, hung = run_step([sys.executable, '-I', 'harness/pipeline/regen_round.py', '--apply'], limit, sh, HK)
+    secs = round(time.monotonic() - t0, 1)
+    last = (out + err).strip().splitlines()[-3:] if (out + err).strip() else []
+    if hung or rc not in (0, 5):                         # 5 = the area feed is stale: named, not a failure of the regen
+        event('regen', 'FAIL', rc=rc, secs=secs, last=last, why=(hung or {}).get('bound') or f'regen_round --apply exit {rc}')
+        finish(15)
+    st = sh(['git', 'status', '--porcelain', '--untracked-files=all'], timeout=60)
+    dirty = porcelain_paths(st[1] or '')
+    bad = tree_dirt(dirty)
+    if bad:
+        event('regen', 'FAIL', secs=secs, why='tree not clean except outputs: commit (or revert) these sources, then re-run',
+              paths=bad[:40])
+        finish(15)
+    event('regen', 'PASS', rc=rc, secs=secs, last=last, outputs=len(dirty),
+          commit=f"git add -A -- {' '.join(sorted({q.split('/')[0] + '/' if '/' in q else q for q in dirty}))} && "
+                 f"git commit -m '<round>: regen (project-only pipeline-{TS})'" if dirty else 'tree clean: nothing to commit')
 
 
 def reexec_argv(argv, root, here):
@@ -3295,6 +3821,10 @@ def main():
     ap.add_argument('--shadow-seconds', type=int, default=1200)
     ap.add_argument('--no-install', action='store_true')
     ap.add_argument('--project-only', action='store_true', help='only S7: re-project and gate the installed state')
+    ap.add_argument('--keep-going', action='store_true', help='r34 (INF-H6; --project-only only): S7 runs every step and '
+                    'fails at the end naming every failed step')
+    ap.add_argument('--no-regen', action='store_true', help='r34 (INF-H16; --project-only): skip the closing regen_round '
+                    '--apply + tree check (recorded SKIP)')
     ap.add_argument('--new-tests-base', default=None,
                     help='S3a: tests added since this revision are re-run -count=3 (r23c: default = harness/round.json '
                          'rounds[current].new_tests_base, else HEAD)')
@@ -3313,6 +3843,8 @@ def main():
     ap.add_argument('--root', default=None, help='r25 (B49): run this pipeline in another checkout (its own copy of this '
                                                  'file, cwd = that root), e.g. a dimension clone; default: this file\'s repo')
     a = ap.parse_args()
+    if (a.keep_going or a.no_regen) and not a.project_only:
+        ap.error('--keep-going and --no-regen need --project-only (a full run that installs stops at its first failure)')
     rx = reexec_argv(sys.argv[1:], a.root, ROOT)
     if rx is not None:                       # r25 (B49): every path here is module-level, so the other root runs its own copy
         if not rx[2:3] or not Path(rx[2]).is_file():
@@ -3331,11 +3863,14 @@ def main():
     EVENTS.parent.mkdir(parents=True, exist_ok=True)
     event('run', 'BEGIN', events=str(EVENTS.relative_to(ROOT)),
           round=CUR_ROUND.get('id') or 'no registry', new_tests_base=NEW_TESTS_BASE, new_tests_base_from=base_src,  # r23c
-          miner_track=MINER_TRACK[0], miner_track_why=MINER_TRACK[1])                                            # r24
+          miner_track=MINER_TRACK[0], miner_track_why=MINER_TRACK[1],                                            # r24
+          **run_head())                                   # R34 GT-B106: the commit this run certifies (restart_cert F3)
     SUMMARY['tracks'] = {'miner': MINER_TRACK[0], 'why': MINER_TRACK[1]}
+    fence_begin()                                                       # r34 (INF-H4)
     if ROUND_REG:                                                       # r23c: a broken registry stops the run
         rerr, rwarn = round_problems(ROUND_REG, version_suffix_of((ROOT / 'config/version.go').read_text()),
                                      lambda v: sh(['git', 'rev-parse', '--verify', '-q', f'{v}^{{commit}}'], timeout=60)[0] == 0)
+        rerr += measured_row_problems(ROUND_REG)       # r34: a measured round owns no open backlog row
         if rerr:
             event('round', 'FAIL', errors=rerr, warnings=rwarn)
             finish(2)
@@ -3343,8 +3878,13 @@ def main():
     if a.project_only:
         SUMMARY['mode'] = 'project-only'
         pages_preflight()                     # r30 post-close (B271a): stale committed pages fail in seconds, not at S7
+        KEEP_GOING[0] = bool(a.keep_going)
         s1_guard()
         s7_project()
+        if a.no_regen:
+            event('regen', 'SKIP', why='--no-regen')
+        else:
+            s8_regen_close()                  # r34 (INF-H16)
         finish(0)
     if a.soundness_only:
         SUMMARY['mode'] = 'soundness-only'

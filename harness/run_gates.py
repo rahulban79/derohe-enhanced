@@ -94,6 +94,11 @@
        feeds a co-process's stdin in a loop and reads its stdout without a feeder thread (B182 hang 1), no network call
        without a timeout; hits pass only via pipeline/liveness_allow.json with a reason, stale entries fail (KAT
        test_liveness_lint_r29.py).
+  r34 G37 the R32-R34 objectives O1..O9 are coherent (harness/gametheory/gt_gate.py g37_status; child rft §6 step G,
+       D-GT-47/48): 36 pairs complete, every tension proven by its record field or check OC1..OC8, KAT
+       test_gt_objective_coherence_r34.py passes, the step-G record current for the round; UNMEASURED/PENDING -> INFO.
+  r34 G38 the WS2-WS5 records that feed step G are sound (harness/gametheory/gt_gate.py g38; D-GT-49..56): omvgate,
+       audit_security_gate, supply_lock --check, pool_v4 pre-flight / exercise / integration, coherence_feeds current.
   r32 G35 the game-theory layer is proven and private (harness/gametheory/gt_gate.py; dero-game-theory-rft): the newest
        gt_pipeline record passed research, discovery, implementation, debug, enhancement and playbook, every econsim
        check ok, every GO mechanism has its contract, no banned address in the tree (KAT test_gt_mechanisms_r32.py).
@@ -938,6 +943,27 @@ def main():
         res.append(('G36 one full mainnet game-theory cycle measured end to end', G34_INFO if ok36 == 'INFO' else ok36, det36))
     except Exception as e:                                           # noqa: BLE001 — a gate that cannot look fails
         res.append(('G36 one full mainnet game-theory cycle measured end to end', False, f'gt_gate could not run: {type(e).__name__}: {e}'))
+
+    # G37 (r34 WS1, child rft §6 step G, D-GT-47/48) — the R32-R34 objectives O1..O9 are coherent: the 36-pair matrix
+    # is complete, every tension is proven by its record field or check OC1..OC8 NOW, the KAT passes and the step-G
+    # record is current for this round. A proof whose record (WS2-WS5) is not yet in the tree is PENDING -> INFO
+    # (report-only, like G36); a failed check or proof, a KAT failure or a stale record FAILS
+    try:
+        st37, det37 = GG.g37_status(HERE.parent)
+        res.append(('G37 R32-R34 objectives coherent: every tension proven by its record (gt_coherence step G)',
+                    True if st37 == 'PASS' else (G34_INFO if st37 == 'PENDING' else False), det37))
+    except Exception as e:                                           # noqa: BLE001 — a gate that cannot look fails
+        res.append(('G37 R32-R34 objectives coherent: every tension proven by its record (gt_coherence step G)', False,
+                    f'gt_gate could not run: {type(e).__name__}: {e}'))
+
+    # G38 (r34 integration, D-GT-49..56) — the records step G reads are sound NOW: WS2 omvgate, WS3 audit_security_gate,
+    # WS4 supply_lock --check, WS5 pool_v4 pre-flight / exercise / integration, and the coherence_feeds fields current
+    try:
+        ok38, det38 = GG.g38(HERE.parent)
+        res.append(('G38 R34 workstream records sound (OMV, audit security, supply/lock, pool v4, coherence feeds)', ok38, det38))
+    except Exception as e:                                           # noqa: BLE001 — a gate that cannot look fails
+        res.append(('G38 R34 workstream records sound (OMV, audit security, supply/lock, pool v4, coherence feeds)', False,
+                    f'gt_gate could not run: {type(e).__name__}: {e}'))
 
     # G13 — a fix may change logging and peer handling, never what the node accepts or computes
     import consensus_guard as CG

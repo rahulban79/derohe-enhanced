@@ -20,6 +20,7 @@ package p2p
 import "time"
 import "sort"
 import "math/rand"
+import "os"
 
 import "github.com/beevik/ntp"
 
@@ -41,10 +42,25 @@ var timeservers = []string{ // facebook/google do leap smearing, so they should 
 
 }
 
+// ENV_NTP_DISABLE (r34c GT-B55, INF-H11 residual): DERO_NTP_DISABLE=1 makes a NON-mainnet node (testnet or simulator)
+// skip the public NTP queries, so an isolated testnet (testnet/isolate.go) sends nothing to the internet. The clock
+// is then the system clock with offset 0, exactly the state of a node whose NTP queries all fail. Mainnet ignores
+// the variable (ntp_disabled), so a stray environment cannot change a mainnet node's clock source.
+const ENV_NTP_DISABLE = "DERO_NTP_DISABLE"
+
+// ntp_disabled is the switch's decision. Pure on its inputs.
+func ntp_disabled(mainnet bool, getenv func(string) string) bool {
+	return !mainnet && getenv(ENV_NTP_DISABLE) == "1"
+}
+
 // continusosly checks time for deviation if possible
 // ToDo initial warning should NOT get hidden in messages
 // TODO we need to spport interleaved NTP protocol, possibly over TCP
 func time_check_routine() {
+	if ntp_disabled(globals.IsMainnet(), os.Getenv) { // r34c GT-B55
+		logger.Info("NTP time check disabled (" + ENV_NTP_DISABLE + "=1, non-mainnet): using the system clock")
+		return
+	}
 
 	const offset_count = 128
 	var offsets [offset_count]time.Duration

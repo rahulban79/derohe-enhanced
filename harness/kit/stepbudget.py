@@ -15,6 +15,10 @@ tooling_intel reads the same function for the KPI steps_over_budget (target 0).
   python3 -I harness/kit/stepbudget.py --derive <rec1.jsonl> <rec2.jsonl> <rec3.jsonl> [--landed key=secs ...] [--write]
       # r29 (B192): the budget document the `_doc` rule gives for those records (print, or --write it); a step newer
       # than every record (a KAT that lands this round) takes its measured seconds from --landed
+  python3 -I harness/kit/stepbudget.py --rederive-rows over|KEY[,KEY...] <rec1.jsonl> <rec2.jsonl> <rec3.jsonl> [--write]
+      # r34 (GT-B57): re-derive only the named rows (or 'over': every row a step of those records overran) by the same
+      # rule over three NEWER project-only records; the rest of the document keeps its derivation. The _doc then names
+      # the rows and the records (ROWS_RX), and rows_from_doc() lets the KAT (SB3, SB7) recompute the whole file
 
 r29 (B192): the r28d project stage ran 2,384-2,390 s against 1,840 s. stepbudget found the two R28 KATs over budget
 (test_miners_r28.py 441 s, test_tools_kats_r28.py 377 s); both had no row of their own and ran on the 60 s default,
@@ -63,14 +67,26 @@ def step_secs(events):
     return out
 
 
-def over(steps, doc):
-    """[(key, seconds, budget)] of the steps over their budget, slowest overrun first. Pure."""
+CF_MAX = 3.0     # the pipeline's CONTENTION_FACTOR_MAX: a budget stretches at most x3 under CPU contention
+
+
+def stage_cf(events):
+    """R34 GT-B122: the contention factor the project stage measured at its start (its INFO contention_factor event),
+    clamped to [1, CF_MAX]; 1.0 when the record has none (records before r30). Pure."""
+    for o in events:
+        if o.get('stage') == 'project' and isinstance(o.get('contention_factor'), (int, float)):
+            return min(CF_MAX, max(1.0, float(o['contention_factor'])))
+    return 1.0
+
+
+def over(steps, doc, cf=1.0):
+    """[(key, seconds, budget)] of the steps over their budget (x cf, R34 GT-B122), slowest overrun first. Pure."""
     default = float(doc.get('default_s', 60))
     b = doc.get('steps') or {}
     res = []
     for s, n in steps:
         k = norm(s)
-        lim = float(b.get(k, default))
+        lim = round(float(b.get(k, default)) * cf, 1)
         if n > lim:
             res.append((k, round(n, 1), lim))
     return sorted(res, key=lambda x: -(x[1] - x[2]))
@@ -129,12 +145,50 @@ def project_only_pass(event_lists):
     return None
 
 
+ROWS_RX = re.compile(r'r34 \(GT-B57\) rows re-derived by the same rule over (pipeline_\d{8}T\d{6}\.jsonl), '
+                     r'(pipeline_\d{8}T\d{6}\.jsonl), (pipeline_\d{8}T\d{6}\.jsonl): (.*?)\.(?: |$)')
+
+
+def rows_rederive(records, keys):
+    """r34 (GT-B57): {key: budget} for `keys` by the `_doc` rule over `records` (event lists of three project-only PASS
+    runs): max(30, 1.5 x the slowest time of the key, rounded up to 10 s). A key no record measured is refused
+    (KeyError): a row is never re-derived from nothing. Pure."""
+    slow = {}
+    for ev in records:
+        for s, n in step_secs(ev):
+            k = norm(s)
+            slow[k] = max(slow.get(k, 0.0), n)
+    missing = [k for k in keys if norm(k) not in slow]
+    if missing:
+        raise KeyError(f'no record measured {missing}')
+    return {norm(k): max(30, _up10(1.5 * slow.get(norm(k), 0.0))) for k in keys}
+
+
+def over_keys(records, doc):
+    """r34 (GT-B57): the sorted row keys some step of `records` overran under `doc`. Pure."""
+    return sorted({k for ev in records for k, _, _ in over(step_secs(ev), doc)})
+
+
+def rows_from_doc(doc):
+    """r34 (GT-B57): ([record names], {key: budget}) of the row re-derivation the `_doc` states, or ([], {}). Pure."""
+    m = ROWS_RX.search(doc.get('_doc', ''))
+    if not m:
+        return [], {}
+    rows = dict((k, int(v)) for k, v in re.findall(r'(\S+\.py(?: --?[\w-]+| [a-z]+)*) -> (\d+) s', m.group(4)))
+    return [m.group(1), m.group(2), m.group(3)], rows
+
+
 def report(events, doc):
     """the `over_budget` field the pipeline writes into its project PASS/FAIL event. Pure."""
     st = step_secs(events)
     tot, lim, wo = wall_over(st, doc)
-    return {'steps': len(st), 'wall_s': tot, 'wall_budget_s': lim, 'wall_over': wo,
-            'over': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc)], 'unbudgeted': unbudgeted(st, doc)}
+    # R34 GT-B122 (pipeline run 5l, contention 2.07): the hard step limit already stretches by the stage's contention
+    # factor (fix_build_verify step_timeout), the report did not, so load read as a regression. 'over' is judged
+    # against budget x cf; 'over_raw' keeps the unstretched overruns visible, never hidden
+    cf = stage_cf(events)
+    return {'steps': len(st), 'wall_s': tot, 'wall_budget_s': lim, 'wall_over': wo, 'contention_factor': cf,
+            'over': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc, cf)], 'unbudgeted': unbudgeted(st, doc),
+            'over_raw': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc)]}
 
 
 def main(argv):
@@ -143,6 +197,8 @@ def main(argv):
         return 0
     if '--derive' in argv:
         return derive_main(argv)
+    if '--rederive-rows' in argv:
+        return rows_main(argv)
     try:
         doc = load(ROOT)
         rec = Path(argv[argv.index('--record') + 1]) if '--record' in argv else \
@@ -195,6 +251,44 @@ def derive_main(argv):
         print(f'stepbudget: wrote {BUDGETS}: {len(doc["steps"])} rows, project_wall_s {doc["project_wall_s"]}')
     else:
         print(text, end='')
+    return 0
+
+
+def rows_main(argv):
+    """--rederive-rows over|KEY,... rec1 rec2 rec3 [--write]: re-derive those rows only (r34 GT-B57). exit 0 · 2
+    unreadable / not three records / a key no record measured"""
+    i = argv.index('--rederive-rows')
+    sel = argv[i + 1] if i + 1 < len(argv) else ''
+    recs = [Path(x) for x in argv[i + 2:] if not x.startswith('--')]
+    try:
+        evs = [[json.loads(l) for l in (p if p.is_absolute() else ROOT / p).read_text().splitlines() if l.strip()] for p in recs]
+        doc = load(ROOT)
+    except (OSError, ValueError) as e:
+        print(f'stepbudget: unreadable ({type(e).__name__}: {e})')
+        return 2
+    if len(evs) != 3:
+        print('stepbudget: --rederive-rows takes exactly three records (the rule)')
+        return 2
+    keys = over_keys(evs, doc) if sel == 'over' else [k for k in sel.split(',') if k]
+    try:
+        new = rows_rederive(evs, keys)
+    except KeyError as e:
+        print(f'stepbudget: {e}')
+        return 2
+    _, old_rows = rows_from_doc(doc)
+    rows = dict(old_rows, **new)
+    steps = dict(doc.get('steps') or {})
+    for k, b in new.items():
+        print(f"ROW {k}: {steps.get(k, 'none')} -> {b} s")
+        steps[k] = b
+    note = ('r34 (GT-B57) rows re-derived by the same rule over ' + ', '.join(p.name for p in recs) + ': '
+            + ', '.join(f'{k} -> {b} s' for k, b in sorted(rows.items())) + '.')
+    base = ROWS_RX.sub('', doc.get('_doc', '')).rstrip()
+    out = dict(doc, _doc=f'{base} {note}', steps=dict(sorted(steps.items())))
+    out = {'_doc': out.pop('_doc'), **out}
+    if '--write' in argv:
+        (ROOT / BUDGETS).write_text(json.dumps(out, indent=1, sort_keys=False) + '\n')
+        print(f'stepbudget: wrote {BUDGETS}: {len(new)} row(s) re-derived')
     return 0
 
 

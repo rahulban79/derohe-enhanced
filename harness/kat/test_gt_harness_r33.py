@@ -93,12 +93,21 @@ def kat_h3(over):
     return ok, e, sorted(s), bad, real.get('mainnet', {}).get('calls')
 
 
+def _earn_counter():
+    """gtlib.EARN_COUNTER, read from the source (the KAT does not import the playbooks)."""
+    import re
+    return re.search(r"^EARN_COUNTER = '([^']+)'", (ROOT / 'playbooks/gtlib.py').read_text(), re.M).group(1)
+
+
 def _earn_log(d):
+    # r34 CRIT-06: only ticks of the fee-inclusive chain counter (named, with a launch id) feed the rate; each launch counts
+    # from 0 (cycle_audit.chain_rate), so the relaunch at 04:00 starts launch L2
+    cn = _earn_counter()
     rows = [{'kind': 'registered', 'ts': '2026-11-15T03:00:00-08:00'},
-            {'kind': 'earn_tick', 'ts': '2026-11-15T03:00:00-08:00', 'chain_credited': {'m1': 0}},
-            {'kind': 'earn_tick', 'ts': '2026-11-15T03:30:00-08:00', 'chain_credited': {'m1': 30750}},
-            {'kind': 'earn_tick', 'ts': '2026-11-15T04:00:00-08:00', 'chain_credited': {'m1': 6150}},   # relaunch
-            {'kind': 'earn_tick', 'ts': '2026-11-15T04:30:00-08:00', 'chain_credited': {'m1': 12300}}]
+            {'kind': 'earn_tick', 'ts': '2026-11-15T03:00:00-08:00', 'chain_credited': {'m1': 0}, 'counter': cn, 'launch': 'L1'},
+            {'kind': 'earn_tick', 'ts': '2026-11-15T03:30:00-08:00', 'chain_credited': {'m1': 30750}, 'counter': cn, 'launch': 'L1'},
+            {'kind': 'earn_tick', 'ts': '2026-11-15T04:00:00-08:00', 'chain_credited': {'m1': 6150}, 'counter': cn, 'launch': 'L2'},
+            {'kind': 'earn_tick', 'ts': '2026-11-15T04:30:00-08:00', 'chain_credited': {'m1': 12300}, 'counter': cn, 'launch': 'L2'}]
     f = Path(d) / 'events.jsonl'
     f.write_text('\n'.join(json.dumps(r) for r in rows) + '\nnot json\n')
     return f
@@ -118,10 +127,10 @@ def kat_h11(over):
         with contextlib.redirect_stdout(buf):
             rc = T.main(['--difficulty', str(D), '--height', str(ht), '--from-earn-log', str(f)])
         out = json.loads(buf.getvalue())
-    want_rate = (30750 + 6150 + 6150) / 100000 / 1.5 * 24
+    want_rate = (30750 + 12300) / 100000 / 1.0 * 24          # per launch: L1 30750 over 0.5 h, L2 12300 over 0.5 h
     ok = (quiet['our_hs'] == round(5344 * 8 * 0.8) and given['our_hs'] == 22400 and given['fraction'] < quiet['fraction']
           and back is not None and abs(back - 22400) / 22400 < 0.01
-          and rate is not None and abs(rate - want_rate) < 1e-9 and abs(hours - 1.5) < 1e-9
+          and rate is not None and abs(rate - want_rate) < 1e-9 and abs(hours - 1.0) < 1e-9
           and rc == 0 and out.get('measured', {}).get('measured_dero_per_day') == round(want_rate, 3)
           and out['our_hs'] == out['measured']['effective_hs'] and out['our_hs'] != quiet['our_hs']
           and abs(out['dero_per_day'] - want_rate) < 0.01 and '/' not in out['measured']['earn_log'].split('/', 1)[1])
@@ -270,9 +279,11 @@ MUTATIONS = [
     ('earn', "                credited += chain_credits(lambda m, p: rpc_call(daemon, m, p), seen + 1, h - 2, {a.wallet: addr})[a.wallet]",
      "                credited += sum(int(rpc_call(daemon, 'DERO.GetBlock', {'height': x})['block_header'].get('reward', 0)) // 10 for x in range(seen + 1, h - 1))",
      'r33 earnsplit: the one-wallet earn loop keeps its own reward // 10 counter'),
-    ('lib', "            if hp.read_text().strip() != source_hash(root, BIN_SOURCES[b]):", "            if False:",
-     'r33 srchash: a recorded hash never makes a binary stale'),
-    ('lib', "        if bp.exists() and hp.is_file():", "        if False:", 'r33 srchash: the recorded hash is ignored (file times decide)'),
+    ('lib', "        if bp.exists() and hp.is_file() and hp.read_text().strip() == source_hash(root, BIN_SOURCES[b]):",
+     "        if bp.exists() and hp.is_file():", 'r33 srchash: a recorded hash never makes a binary stale'),
+    ('lib', "        if bp.exists() and hp.is_file() and hp.read_text().strip() == source_hash(root, BIN_SOURCES[b]):",
+     "        if bp.exists() and not (newest and newest.stat().st_mtime > bp.stat().st_mtime):",
+     'r33 srchash: the recorded hash is ignored (file times decide)'),
     ('lib', "                    todo.append(root / ip[len(mod):].lstrip('/'))", "                    pass",
      'r33 srchash: an imported in-module package is not hashed'),
     ('lib', "                elif (root / 'vendor' / ip).is_dir():", "                elif False:", 'r33 srchash: a vendored package is not hashed'),

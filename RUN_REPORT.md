@@ -1939,11 +1939,12 @@ outside miners), auditor collusion and Sybil resistance (not prevented, stated),
 (reward // 10, display only), GT-B11 (measured hashrate below the plan), a content-hash staleness check for gt binaries.
 
 
-## Round 33 (2026-11-17) — delegated: a verified mining pool, a security audit of every contract, R32/R32a objectives closed
+## Round 33 (2026-11-17) — delegated: a verified mining pool, a security audit of every contract, R32/R32a objectives carried through R33
 
 **Why.** The user asked for fixes to the R32a security limits (collusion, Sybil auditors), deflation, chain forensics,
 reward sharing for many miners, stake weighting without plutocracy, peer-attack protection and outside participation,
-every open R32/R32a objective taken through R33, all contracts security audited, and a contracts tutorial; R33 lives
+every open R32/R32a objective taken through R33, all contracts security audited (the independent re-audit stayed partial;
+R34 readiness completes it), and a contracts tutorial; R33 lives
 only in the child rft (D-GT-18).
 
 **Built.** gt_pool (verified mining by in-contract block proofs and miner tags), gt_beacon, `--game-tag` in the miner,
@@ -1955,8 +1956,95 @@ burned; the largest miner 18.7 % of 918 verified miniblocks (23 KeyHashes, no al
 hashrate prediction (z = +0.01); the stake boost measured in epoch 19,798 (weight 200 per credit, the claim held at
 the 30 % cap); the fixed gt_audit v2 settled a turnstile round with 4 matching auditors (chain audit sum = −fees).
 Private chain: six strategies (spoofed work goes to the tag owner, untagged earns nothing, stake boost 2×), the dispute
-drill, the turnstile audit round. Three harness defects found and fixed in flight (lessons 37–39). Full pipeline
+drill, the turnstile audit round. Harness defects found and fixed in flight (lessons 37–40). Full pipeline
 pipeline_20261118T025648: every Go stage PASS (go mutations 1763/1763, race 27/0, shadow 240 treehashes 0 mismatches);
-its one project failure was a page made stale by a mid-run epoch, closed by a project-only run (D-GT-32).
+its one project failure was a page made stale by a mid-run epoch (D-GT-32); the first project-only run
+(pipeline_20261118T090148) failed coherence_audit and was fixed in place (D-GT-33); the second, pipeline_20261118T103001,
+PASSED and closed R33.
 
-<!-- doc-current-through: r33 -->
+## Round 34 (2026-11-19 .. 2026-11-23) — the upgraded contracts on mainnet: four new generations installed, two nodes auditing, lock-up supply measured, the dispute drill run on chain
+
+**Why.** R34 readiness (below) planned the round; the user started it on 2026-11-19 14:07 by restarting the node onto
+`+22102026.r34` ("start R34"). During the round the user added two concerns (2026-11-20: fees are the only real value
+the games send to miners; the audit bounty buys detection, not prevention) and a standing objective O9, lock-up
+incentives that reduce the circulating float without touching emission, coherent with every objective since R32
+(child rft D-GT-47/48). Everything for R34 goes through the child rft, nothing left open or partial (D-GT-57).
+
+**Built.** New contract generations, each closed by independent re-audits at 0 findings before install (D-GT-37/59):
+gt_attest v4, gt_audit v3.4, gt_prize v3.2, gt_service v3.1, gt_pool v4 (lock-up with a stake that saturates the boost
+at S = 500,000 atomic, D-GT-56) and gt_beacon v3; the objective-coherence step G (O1..O9, 36 pairs, K1..K5; gates
+G37/G38); outside-miner value (K1) and audit-integrity tools (auditor node diversity, a C1 verifier on a second node);
+a supply-lock tool; the call-plan executor that calls every entrypoint of every live contract on mainnet; a second
+node on the same host for detection-capable audits. Node build `+22102026.r34` (DVM fast paths, RPC guards); a later
+rebuild from the same version string carries the RPC estimate guard, GetSC paging and response-cost changes.
+
+**Measured on mainnet.** (records under `harness/runtime/`)
+- DVM replay (GT-B45): 1,022 mainnet SC transactions since the pruned height identical on the legacy and r34 DVM paths;
+  807/807 blocks reproduce the stored state.
+- v2 pool closed (2026-11-19, `gt_pool_close_mainnet_20261119T224557`): 4/4 calls, 0 reverts, fees 952; the decomposition
+  before 195,780 = 100,000 + 54,780 + 41,000 and after 95,780 checks.
+- v3 game cycle (run r34-mainnet-v3, 2026-11-19): 150 calls, fees 161,343; claims equal the chain's miniblocks; 5 prize
+  rounds; an honest audit round and a planted-wrong drill round (verdict ok); the first outside account on our
+  contracts (external #1: claim bond 12,300 on gt_attest v3, finalized and minted 2,000 MAT).
+- v3 pool (run r34-pool-mainnet-1): epochs 19,818 and 19,820 pass pool_audit; 549 miniblocks, 21 keyhashes, top miner
+  19.5 % (alarm at 40 %).
+- Audit turnstile over 16 SCIDs and the first two-node audit (2026-11-20, `gt_cycle_mainnet_20261120T114102`): 4
+  auditors, nodes_distinct 2, chain_agree, C1 VERIFIED both rounds, detection-capable in the gate's sense: two distinct
+  endpoints on one host and one build, not two independent observers (R34 close analysis). The fixes GT-B100..B104 were
+  then done in R34 (D-GT-75, below); a third, independent node stays R35 work for the user (GT-B105).
+- Install step 1 (2026-11-21, run r34e-mainnet-v4): attest v4 4de695a0a061, audit v3.4 69dede347140, prize v3.2
+  771f66c7db1a, service v3.1 34f2e2a9717e; 118 calls, 0 reverts; cycle_audit sum check ok.
+- Install step 2 (run r34e-pool-mainnet-v4): pool v4 fa79475b0cc4 and beacon v3 947ab913015b; epochs 19,834 and 19,836,
+  40/40 proven each, pool_audit v4 PASS in-cycle and on an independent re-read; the v3 pool migrated (10 Rollovers).
+- Every-entrypoint call plan (GT-B3): 1,383 mainnet calls in the census, 103 entrypoints called over the 12 deployed
+  versions. The 18 entrypoints never called on mainnet each wait on a precondition R34 did not meet (a disputed claim and our tagged miner, a foreign asset, a treasury due, a lock the R4 gate allows, a late member, a block above 280 txs, pw > 0); they are carried as GT-B99.
+- Dispute drill on the live v3.4 audit (GT-B16, `gt_cycle_mainnet_20261121T201702`): the planted wrong sponsor answer
+  was disputed by all 3 revealers, no winner, the 1,000 bounty burned; fees 5,767. Gated by the v3.4 sim drill
+  `gt_cycle_sim_20261121T194337`.
+- Split neutrality (GT-B8, the earn job's rotation over 5 wallets): K = 2,001 miniblocks over 146.6 mining hours,
+  chi-square p 0.299, every Holm-corrected per-wallet p >= 0.05: split-neutral.
+- Realized vs expected (GT-B13): credits against the normal-slot expectation 0.883 (CI 0.844–0.923) over 143.8 h; credits
+  equal the node-accepted miniblocks (~0.99), so the gap is in the model's inputs; GT-B97 then measured the split by
+  run: ratio 1.0172 (CI 0.976-1.060) over 420 runs, the residual was the model's normal-phase share. A final miniblock pays
+  the integrator, not its finder, so it is never counted as the wallet's.
+- Objective coherence at the close (K1..K5, harness/runtime/gt_objectives_mainnet.json): K1 0.4259 % of the block reward
+  reaches miners through our fees (0.4219 % to outside keys); K2 0 locked (no v4 lock: the R4 gate refused S 500,000);
+  K3 0.2354 % of one day's emission burned (formula total supply never drops); K4 0 external auditors (4 ours); K5 1
+  outside account (2 claims, on gt_attest).
+- Continuous mode (GT-B12): one unattended run of 3 pool v4 epochs (19,842 / 19,844 / 19,846, 2026-11-21 20:56 .. 2026-11-22 06:45, rc 0, no restart): every pool audit PASS, and the independent read-only re-audit PASS on both nodes with identical results. One proof was falsely reported lost (it was mined after the 60 s loss window); the playbook now re-checks earlier attempts on chain before resending.
+- Sponsor run (GT-B69): the declared budget 200,000 atomic (the user, 2026-11-21); 155,323 spent on 2026-11-22: escrow 111,000 announced on gt_beacon before use (pool Fund for epochs 19,847 and 19,848, 50,000 each, and a sponsor-only prize 11,000), then 10 tips of 3,000 in 10 consecutive blocks; 14 calls, fees 44,323 including the tips, 100 % of them paid to outside miner keys (miner_value, 14/14 calls resolved). Labelled sponsor, never organic.
+- Open into R35 with reasons (child rft §7): 13 rows. Three wait on the user or a trigger: outside participation and posting (GT-B19 / B26), an outside auditor (GT-B83), a lock the R4 gate allows (GT-B86); a third, independent node (GT-B105); the H9 grant spec (GT-B82); KAT wall-time work that needs read-set traces no run has taken (GT-B109..B111); two model measurements and extensions (GT-B112 / B113); parallel provers (GT-B114); one step-budget row re-derived once three records exist (GT-B124). Standing: supply-lock and step-G measurement every round (GT-B84 / B85), node 1's peer bans (GT-B116). The rows the R34 close of 2026-11-22 had carried (the two-node audit GT-B100..B104, node 2 in the tools GT-B87..B95, GT-B97, GT-B13, GT-B34, GT-B21, GT-B99, GT-B54 / B56 / B58 / B59) were done in R34 under D-GT-75.
+
+**Harness defects found and fixed in flight** (lessons 41–45 and the live log): wallet credits compared with an
+expectation that counted the final miniblock; a kept sim chain whose miners were stopped; a dispute drill with no
+planted round; per-version SCID routing in the call plan; a shadow test node on node 2's ports; a public README title
+that named the build and not the round (every sync now refuses a doc without the round's finished section).
+**Closing pipeline.** Full run `pipeline_20261123T115502` (S1-S6 + install PASS; the build the nodes run) and the certifying
+project-only run `pipeline_20261123T222248` (KATs 35/35, harness KAT mutations 34/34, gates 35/38 + 3 PAUSED for the
+paused miner track, failing none). 13 rows carry into R35, each by a decision with its reason (child rft D-GT-75 /
+D-GT-79 / D-GT-84 / D-GT-85).
+
+**Close (2026-11-22 .. 2026-11-23): every defect found in R34 fixed in R34 (D-GT-75).** The user ruled that a failure
+or warning found in a pipeline, a measurement or the code is fixed in the round, not carried. The open rows were fixed
+in three worktrees and a fourth pass, then the full pipeline was run until it passed, each failure fixed in place:
+- run 5i: one `go test -race` call over the 461 new DVM tests hit its 840 s limit; S3 now runs a package's tests in
+  chunks of 40 and names the failing tests (GT-B115).
+- run 5j: the W13 split pooled the biased follow+chunks epochs; every follow variant is now excluded (GT-B117); the KAT
+  stage now runs every KAT and reports all failures at once, stopping early only on a hang (GT-B118).
+- run 5k: a mutated test printed a non-UTF-8 byte and stopped the mutation stage (GT-B119). The full pre-run then
+  showed that `go test -overlay` never reaches a test that reads source from disk (104, then 7 mutations MISSED);
+  every mutation now runs in place in one of four scratch git worktrees: 1,763 / 1,763 caught (GT-B120).
+- run 5l: every stage through install PASS (S3a 417 tests 0 flaky, 234 KATs, 1,763 / 1,763 mutations, race 27
+  packages 0 races, shadow 120 / 120 blocks per node with 0 treehash mismatches); the user restarted both nodes onto the
+  new build (node 2 now under launchd; both at the same tip, tip age 1 s). Its report stage failed G36 alone: later
+  audit-only cycles had overwritten the settled game's audit file; the file is now written only for a cycle that played
+  the game, and G36 passes on the re-audit (GT-B121, lesson 74).
+
+**Readiness (2026-11-18, before the start).** The user asked for R34 to be made ready before it starts: every OPEN / IN
+PROGRESS / PARTLY backlog row of the child rft resolved or planned, alternatives to every NO-GO, the R32/R32a/R33
+objectives carried forward, a fresh security audit of every game contract, a DVM performance and security pass, and
+harness upgrades (child rft D-GT-34, §8.4). Discovery (27 agents, 26 reports; scrubbed copies in
+`gametheory/research/r34/`): no critical or high contract finding, 7 medium confirmed by DVM proofs of concept, 25 stale
+§7 status cells; eleven workstreams merged by branch, then an independent re-audit and the full pipeline.
+
+<!-- doc-current-through: r34 -->

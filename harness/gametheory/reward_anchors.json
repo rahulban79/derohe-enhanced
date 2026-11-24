@@ -355,11 +355,11 @@
   },
   {
    "id": "RW45",
-   "what": "gas estimate RPC runs the simulator (fees = 0), reports gas only",
-   "formula": "GetGasEstimate -> SCInstall/RunSC(..., fees 0)",
+   "what": "gas estimate RPC runs the simulator with the request's fees (r34: the fee is the storage-gas limit, as on chain), reports gas only",
+   "formula": "GetGasEstimate -> SCInstall/RunSC(..., p.Fees)",
    "file": "cmd/derod/rpc/rpc_dero_estimategas.go",
-   "line": 78,
-   "quote": "if result.GasCompute, result.GasStorage, err = s.RunSC(incoming_values, p.SC_RPC, signer, 0); err != nil {"
+   "line": 169,
+   "quote": "if result.GasCompute, result.GasStorage, err = s.RunSC(incoming_values, p.SC_RPC, signer, p.Fees); err != nil {"
   },
   {
    "id": "RW46",

@@ -33,6 +33,21 @@ header, is read from harness/round.json (the current round's status and its 'MEA
   write_measured(root)      splices it into the page and replaces the `measured-*` entry of SOUNDNESS_CLAIMS.json
   python3 -I harness/kit/soundpage.py --write-measured | --check-measured     (exit 0 · 3 the line is stale)
 G22 (harness/soundness.py) fails while the page lacks the current block. KAT: harness/kat/test_artifacts_memory_r27.py.
+
+r34 (child rft §7 GT-B52, parent B118 precedent): the round-open step. Until R34 the current round's page was created
+by hand when a round opened (a8674605 copied dero-soundness-r33.html to -r34 and edited the title and the claim
+registry by hand). open_page() does it from the newest EARLIER round's page:
+
+  open_page(root)           (created?, page rel, source page name): when artifacts/dero-soundness-<current>.html is
+                            missing, copy the newest earlier round's page, retitle it (<title> and the
+                            head-dero-soundness-review claim), point SOUNDNESS_CLAIMS.json `page` at it, then write the
+                            generated blocks and the measured line (write_gen, write_measured); on any failure the new
+                            page and the claim registry are restored (nothing half-opened). An existing page is never
+                            touched (False).
+  python3 -I harness/kit/soundpage.py --open      (exit 0 opened or already there · 2 no earlier page / a step failed)
+  python3 -I harness/kit/soundpage.py --check-open   (exit 0 the page exists · 3 missing; harness/kit/regenclose.py)
+Run by harness/pipeline/regen_round.py --apply (pre step; the regeneration a round opens with, rft §6 step 3a) and by
+the pipeline's S7 before --check-gen. KAT: harness/kat/test_regen_close_r34.py RC1-RC3.
 """
 import html, importlib.util, json, re, sys
 from pathlib import Path
@@ -496,6 +511,47 @@ def write_gen(root=ROOT, check=False, retire=()):
     return changed, rel(root)
 
 
+TITLE_FMT = '<title>DERO Soundness Review {R}</title>'
+HEAD_CLAIM = 'head-dero-soundness-review'
+
+
+def open_page(root=ROOT):
+    """r34 (GT-B52): create the current round's page from the newest earlier one (see the module doc). Returns
+    (created, page rel, source name or None); raises ValueError when there is no earlier page or a step fails (the tree
+    is restored first)."""
+    root = Path(root)
+    cur = current(root)
+    pp = root / rel(root)
+    if pp.exists():
+        return False, rel(root), None
+    earlier = [h for h in history(root) if _key(page_round(h)) < _key(cur)]
+    if not earlier:
+        raise ValueError(f'no earlier dero-soundness-r*.html to open {name(root)} from')
+    src = earlier[-1]
+    old_t, new_t = TITLE_FMT.format(R=page_round(src).upper()), TITLE_FMT.format(R=cur.upper())
+    text = (root / 'artifacts' / src).read_text()
+    if text.count(old_t) != 1:
+        raise ValueError(f'{src}: its <title> is not {old_t!r}')
+    cp = root / CLAIMS
+    claims_old = cp.read_text()
+    reg = json.loads(claims_old)
+    head = [c for c in reg.get('claims', []) if c.get('id') == HEAD_CLAIM]
+    if len(head) != 1:
+        raise ValueError(f'{CLAIMS}: no single {HEAD_CLAIM} claim')
+    head[0]['match'] = new_t[len('<title>'):-len('</title>')]
+    reg['page'] = rel(root)
+    try:
+        pp.write_text(text.replace(old_t, new_t))
+        cp.write_text(json.dumps(reg, indent=1, ensure_ascii=False) + '\n')
+        write_gen(root)
+        write_measured(root)
+    except Exception as e:                          # noqa: BLE001 — restore, then report: never a half-opened round
+        pp.unlink(missing_ok=True)
+        cp.write_text(claims_old)
+        raise ValueError(f'opening {name(root)} failed and was undone: {type(e).__name__}: {e}') from e
+    return True, rel(root), src
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser()
@@ -506,8 +562,22 @@ def main(argv=None):
     ap.add_argument('--write-gen', action='store_true', help='r30 (B225): splice the generated record blocks')
     ap.add_argument('--check-gen', action='store_true', help='r30 (B225): exit 3 when a generated block is stale')
     ap.add_argument('--retire', default='', help='comma-separated hand claim ids the blocks replace on first use')
+    ap.add_argument('--open', action='store_true', help='r34 (GT-B52): create the current round page when it is missing')
+    ap.add_argument('--check-open', action='store_true', help='r34 (GT-B52): exit 3 when the current round page is missing')
     ap.add_argument('--root', default=str(ROOT))
     a = ap.parse_args(argv)
+    if a.check_open:
+        there = (Path(a.root) / rel(a.root)).exists()
+        print(f'{rel(a.root)}: {"open" if there else "MISSING (run python3 -I harness/kit/soundpage.py --open)"}')
+        return 0 if there else 3
+    if a.open:
+        try:
+            made, r, src = open_page(a.root)
+        except ValueError as e:
+            print(f'soundpage --open: {e}')
+            return 2
+        print(f'{r}: opened from {src} (generated blocks and measured line written)' if made else f'{r}: already open')
+        return 0
     if a.write_gen or a.check_gen:
         ch, r = write_gen(a.root, check=a.check_gen, retire=tuple(x for x in a.retire.split(',') if x))
         print(f'{r}: generated blocks {"stale" if a.check_gen and ch else "written" if ch else "current"}')

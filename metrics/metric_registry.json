@@ -2630,6 +2630,61 @@
    "unit": "1"
   },
   {
+   "area": "rpcws",
+   "help": "GetGasEstimate calls refused because too many abandoned simulations are still running (r34c)",
+   "name": "rpc_estimate_capacity_refused_total",
+   "source": "cmd/derod/rpc/r34_estimate_guard.go",
+   "type": "counter",
+   "not_read": "test-pinned: r34c GT-B46/GT-B55 estimate bounds, pinned by TestR34GasEstimateDeadlineRealHang (cmd/derod/rpc/r34_estimate_guard_test.go); read once a derod built from r34c is installed",
+   "help_source": "hand",
+   "in_scrape": false,
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "GetGasEstimate simulations that passed the DERO_ESTIMATE_DEADLINE_MS deadline (r34c)",
+   "name": "rpc_estimate_deadline_total",
+   "source": "cmd/derod/rpc/r34_estimate_guard.go",
+   "type": "counter",
+   "not_read": "test-pinned: r34c GT-B46/GT-B55 estimate bounds, pinned by TestR34GasEstimateDeadlineRealHang (cmd/derod/rpc/r34_estimate_guard_test.go); read once a derod built from r34c is installed",
+   "help_source": "hand",
+   "in_scrape": false,
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "GetGasEstimate refusals of a contract holding a jump to an empty line (DVM-S1, r34c)",
+   "name": "rpc_estimate_dvms1_refused_total",
+   "source": "cmd/derod/rpc/r34_estimate_guard.go",
+   "type": "counter",
+   "not_read": "test-pinned: r34c GT-B46/GT-B55 estimate bounds, pinned by TestR34GasEstimateDVMS1Refused (cmd/derod/rpc/r34_estimate_guard_test.go); read once a derod built from r34c is installed",
+   "help_source": "hand",
+   "in_scrape": false,
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "GetGasEstimate revert-line replays skipped by the node-wide replay budget (r34c)",
+   "name": "rpc_estimate_replay_skipped_total",
+   "source": "cmd/derod/rpc/r34_estimate_guard.go",
+   "type": "counter",
+   "not_read": "test-pinned: r34c GT-B46/GT-B55 estimate bounds, pinned by TestR34EstimateReplayBudget (cmd/derod/rpc/r34_estimate_guard_test.go); read once a derod built from r34c is installed",
+   "help_source": "hand",
+   "in_scrape": false,
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "GetGasEstimate simulations abandoned at their deadline and still running (r34c)",
+   "name": "rpc_estimate_runaway",
+   "source": "cmd/derod/rpc/r34_estimate_guard.go",
+   "type": "gauge",
+   "not_read": "test-pinned: r34c GT-B46/GT-B55 estimate bounds, pinned by TestR34EstimateBoundedRunner (cmd/derod/rpc/r34_estimate_guard_test.go); read once a derod built from r34c is installed",
+   "help_source": "hand",
+   "in_scrape": false,
+   "unit": "1"
+  },
+  {
    "area": "security",
    "help": "calls refused -32029 on a cross-site (foreign Origin) websocket",
    "help_source": "hand",
@@ -2814,6 +2869,17 @@
    "unit": "1"
   },
   {
+   "area": "rpcws",
+   "help": "extra bucket tokens charged to remote callers for answers above 64 KiB (r34c INF-G4)",
+   "name": "rpc_response_bytes_tokens_total",
+   "source": "cmd/derod/rpc/r34c_response_cost.go",
+   "type": "counter",
+   "not_read": "test-pinned: r34c INF-G4, pinned by TestR34cResponseCostCharged (cmd/derod/rpc/r34c_response_cost_test.go); read once a derod built from r34c is installed",
+   "help_source": "hand",
+   "in_scrape": false,
+   "unit": "1"
+  },
+  {
    "area": "security",
    "help": "JSON-RPC response bytes, by method",
    "help_source": "hand",
@@ -2823,6 +2889,17 @@
    "source": "cmd/derod/rpc/ws_hardening.go",
    "type": "counter",
    "unit": "bytes"
+  },
+  {
+   "area": "rpcws",
+   "help": "store reads that failed and were answered as an error, by method (r34c INF-G6)",
+   "name": "rpc_state_read_failed_total",
+   "source": "cmd/derod/rpc/r34_getsc_paging.go",
+   "type": "counter",
+   "not_read": "test-pinned: r34c INF-G6, pinned by TestR34cStateReadFailedCounted (cmd/derod/rpc/r34c_response_cost_test.go); read once a derod built from r34c is installed",
+   "help_source": "hand",
+   "in_scrape": false,
+   "unit": "1"
   },
   {
    "area": "rpcws",
@@ -3041,6 +3118,77 @@
    "source": "glue/dvmobs/dvmobs.go",
    "type": "counter",
    "unit": "1"
+  },
+  {
+   "area": "dvm",
+   "help": "SC executions of one contract (r34; bounded labels: watched or auto-admitted SCIDs, else scid=\"other\"), by kind (invoke, install) and result (ok, error)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "lazy": "labelled",
+   "name": "sc_scid_calls_total",
+   "source": "glue/dvmobs/scid_r34.go",
+   "type": "counter",
+   "unit": "1",
+   "not_read": "test-pinned: per-SCID game-contract counters, pinned by TestR34SCIDCallsGasReverts and TestR34SCIDExposition (glue/dvmobs/r34_scid_test.go); the game audits read them once a derod built from R34 is installed (INF-G2 follow-up)"
+  },
+  {
+   "area": "dvm",
+   "help": "SC executions of one contract by entrypoint (r34; an entrypoint gets a label after its first success, at most 32 per SCID, else entrypoint=\"other\"; installs are entrypoint=\"_install\"), by result",
+   "help_source": "hand",
+   "in_scrape": false,
+   "lazy": "labelled",
+   "name": "sc_scid_entrypoint_calls_total",
+   "source": "glue/dvmobs/scid_r34.go",
+   "type": "counter",
+   "unit": "1",
+   "not_read": "test-pinned: per-SCID game-contract counters, pinned by TestR34SCIDCallsGasReverts and TestR34SCIDExposition (glue/dvmobs/r34_scid_test.go); the game audits read them once a derod built from R34 is installed (INF-G2 follow-up)"
+  },
+  {
+   "area": "dvm",
+   "help": "compute gas the VM reported, summed per contract (r34; same SCID bound as sc_scid_calls_total)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "lazy": "labelled",
+   "name": "sc_scid_gas_compute_total",
+   "source": "glue/dvmobs/scid_r34.go",
+   "type": "counter",
+   "unit": "1",
+   "not_read": "test-pinned: per-SCID game-contract counters, pinned by TestR34SCIDCallsGasReverts and TestR34SCIDExposition (glue/dvmobs/r34_scid_test.go); the game audits read them once a derod built from R34 is installed (INF-G2 follow-up)"
+  },
+  {
+   "area": "dvm",
+   "help": "storage gas the VM reported, summed per contract (r34; same SCID bound as sc_scid_calls_total)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "lazy": "labelled",
+   "name": "sc_scid_gas_storage_total",
+   "source": "glue/dvmobs/scid_r34.go",
+   "type": "counter",
+   "unit": "1",
+   "not_read": "test-pinned: per-SCID game-contract counters, pinned by TestR34SCIDCallsGasReverts and TestR34SCIDExposition (glue/dvmobs/r34_scid_test.go); the game audits read them once a derod built from R34 is installed (INF-G2 follow-up)"
+  },
+  {
+   "area": "dvm",
+   "help": "failed SC executions per contract, by the reason of sc_revert_total (r34; same SCID bound as sc_scid_calls_total)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "lazy": "labelled",
+   "name": "sc_scid_reverts_total",
+   "source": "glue/dvmobs/scid_r34.go",
+   "type": "counter",
+   "unit": "1",
+   "not_read": "test-pinned: per-SCID game-contract counters, pinned by TestR34SCIDCallsGasReverts and TestR34SCIDExposition (glue/dvmobs/r34_scid_test.go); the game audits read them once a derod built from R34 is installed (INF-G2 follow-up)"
+  },
+  {
+   "area": "dvm",
+   "help": "SCIDs that carry their own label in the sc_scid_* families (r34; DERO_SC_METRICS_MAX_SCIDS auto-admitted plus the DERO_SC_METRICS_SCIDS watch list)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "sc_scid_tracked",
+   "source": "glue/dvmobs/scid_r34.go",
+   "type": "gauge",
+   "unit": "1",
+   "not_read": "test-pinned: the per-SCID tracker size, pinned by TestR34SCIDCardinalityBounded (glue/dvmobs/r34_scid_test.go); no harness decision reads it until a derod built from R34 is installed (INF-G2 follow-up)"
   },
   {
    "area": "chainperf",

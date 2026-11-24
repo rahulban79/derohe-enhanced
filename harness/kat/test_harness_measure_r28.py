@@ -368,7 +368,7 @@ def kat_hs7(over):
     rc3, done3 = RG.apply(Path('.'), run=lambda a, c: (seq.append(a), 1 if 'mine_flows' in a[0] else 0)[1], log=lambda *x: None)
     if rc3 != 3 or not done3 or 'mine_flows' not in done3[-1][0]:
         bad.append(f'apply did not stop at the failing step (rc {rc3}, last {done3[-1:] if done3 else None})')
-    rc4, _ = RG.apply(Path('.'), run=lambda a, c: 4 if 'coherence' in a[0] else 0, log=lambda *x: None)
+    rc4, _ = RG.apply(Path('.'), run=lambda a, c: 4 if a[0] == 'harness/intel/coherence.py' else 0, log=lambda *x: None)   # r34 WS1: not gt_coherence
     if rc4 != 4:
         bad.append(f'coherence drift returns {rc4} (want 4)')
     # r31 (B271b): the current round's ledger page is re-rendered as S7 does, the round read from harness/round.json
@@ -632,7 +632,8 @@ MUTATIONS = [
     ('rg', "    return HEAD_STEPS[:1] + detector_step(root) + HEAD_STEPS[1:] + ledger_step(root) + TAIL_STEPS",
      "    return HEAD_STEPS[:1] + detector_step(root) + HEAD_STEPS[1:] + TAIL_STEPS[:-2] + ledger_step(root) + TAIL_STEPS[-2:]",
      'B271b: the ledger re-render runs after gen_index'),
-    ('rg', "    for s in steps(root):", "    for s in STEPS:", 'B271b: apply() runs the import-time steps, not the tree\'s'),
+    ('rg', "    for s in pre_steps(root) + steps(root):", "    for s in pre_steps(root) + STEPS:",   # r34: the pre steps (INF-H4/H12)
+     'B271b: apply() runs the import-time steps, not the tree\'s'),
     ('rg', "        if rc not in OK_RC.get(s[0], (0,)):", "        if False:", 'B53: a failing step does not stop the regeneration'),
     ('rg', "    return [[DETECTORS, '--all']] if detector_stale(root, D) else []", "    return []",
      'r31 regen-feed: a stale detector record is not re-run'),

@@ -20,6 +20,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/deroproject/derohe/cryptography/crypto"
@@ -50,7 +51,20 @@ func gtNew(t *testing.T, names ...string) *gtWorld {
 	return w
 }
 
+// gtCode reads the R33 source of a contract: gametheory/contracts/r33/ is the frozen copy of the code the R32/R32a/R33
+// tests proved and the R33 mainnet rounds installed (R34 readiness, D-GT-37), so upgrading gametheory/contracts/*.bas
+// to v3 cannot silently change what these tests attest. R34 tests read the current source with gtCodeV3.
 func gtCode(t *testing.T, file string) string {
+	t.Helper()
+	b, err := os.ReadFile("../gametheory/contracts/r33/" + file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	return string(b)
+}
+
+// gtCodeV3 reads the current (R34 v3) source of a contract from gametheory/contracts/.
+func gtCodeV3(t *testing.T, file string) string {
 	t.Helper()
 	b, err := os.ReadFile("../gametheory/contracts/" + file)
 	if err != nil {
@@ -103,6 +117,9 @@ func (w *gtWorld) call(scid crypto.Hash, entry, signer string, dero uint64, asse
 	before := w.held(scid, crypto.ZEROHASH)
 	gc, gs, err := w.s.RunSC(in, a, w.addr[signer], 0)
 	w.note(w.owners[scid]+":"+entry, gc, gs)
+	if tap := gtCallTapGet(); tap != nil { // R34h GT-B58: the live-version census (r34_gas_census_v3_test.go gcLive)
+		tap(w, scid, entry, gc, gs, err)
+	}
 	if err != nil {
 		if got := w.held(scid, crypto.ZEROHASH); got != before {
 			w.t.Fatalf("%s by %s reverted but the SC DERO balance moved %d -> %d", entry, signer, before, got)
@@ -178,14 +195,48 @@ func gtCommitNum(n uint64, salt string) string {
 	return hex.EncodeToString(h[:])
 }
 
+// gtCallTap, when set, sees every gtWorld.call with its outcome (R34h GT-B58: TestR34GasCensusVersioned attributes each
+// successful call to the contract VERSION it ran on, by the installed code's sha256). Guarded: tests may run scenario
+// helpers concurrently.
+var (
+	gtCallTapMu sync.Mutex
+	gtCallTap   func(w *gtWorld, scid crypto.Hash, entry string, gc, gs uint64, err error)
+)
+
+func gtCallTapGet() func(*gtWorld, crypto.Hash, string, uint64, uint64, error) {
+	gtCallTapMu.Lock()
+	defer gtCallTapMu.Unlock()
+	return gtCallTap
+}
+
+func gtCallTapSet(f func(*gtWorld, crypto.Hash, string, uint64, uint64, error)) {
+	gtCallTapMu.Lock()
+	defer gtCallTapMu.Unlock()
+	gtCallTap = f
+}
+
+// gtGasProcess is the R33 census of THIS test process: R34h GT-B58 retires the merge into the previous GT_GAS_OUT
+// file (an entrypoint removed from a source, e.g. gt_prize / gt_service WithdrawTreasury, stayed in it for ever).
+// The file is rewritten whole from this process's tests only (max over the tests of the process that wrote to the SAME
+// path, as each test keeps its own gtWorld; keyed by path so TestR34RobustReplayScenarios' two runs stay independent),
+// so a run starts fresh. This census keeps its frozen purpose (the R33 sources, gtCode); the versioned census of the
+// current and live sources is TestR34GasCensusVersioned (GT_GAS_CENSUS_V3_OUT).
+var (
+	gtGasProcessMu sync.Mutex
+	gtGasProcess   = map[string]map[string][2]uint64{} // GT_GAS_OUT path -> entry -> max (compute, storage)
+)
+
 func (w *gtWorld) dumpGas() {
 	out := os.Getenv("GT_GAS_OUT")
 	if out == "" {
 		return
 	}
-	prev := map[string][2]uint64{}
-	if b, err := os.ReadFile(out); err == nil {
-		_ = json.Unmarshal(b, &prev)
+	gtGasProcessMu.Lock()
+	defer gtGasProcessMu.Unlock()
+	prev := gtGasProcess[out]
+	if prev == nil {
+		prev = map[string][2]uint64{}
+		gtGasProcess[out] = prev
 	}
 	for k, v := range w.gas {
 		p := prev[k]

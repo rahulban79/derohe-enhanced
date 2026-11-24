@@ -120,11 +120,14 @@ type Observer struct {
 	mu      sync.Mutex
 	pending map[string]*pending
 	now     func() time.Time
+	tracker *Tracker // r34 W34-11: per-SCID families (scid_r34.go); nil: off
 }
 
 const maxPending = 4096 // a start without an outcome (cannot happen: the outcome is deferred) never grows the map past this
 
-func New() *Observer { return &Observer{pending: map[string]*pending{}, now: time.Now} }
+func New() *Observer {
+	return &Observer{pending: map[string]*pending{}, now: time.Now, tracker: NewTracker(TrackerConfig{MaxAuto: DefaultMaxAutoSCIDs})}
+}
 
 // Default is the observer derod installs.
 var Default = New()
@@ -179,12 +182,12 @@ func (o *Observer) Handle(msg string, kv []interface{}) (mine bool) {
 	case MsgOutcome:
 		p := o.entry(txid, false)
 		delete(o.pending, txid)
-		o.outcome(p, m)
+		o.outcome(p, txid, m)
 	}
 	return true
 }
 
-func (o *Observer) outcome(p *pending, m map[string]interface{}) {
+func (o *Observer) outcome(p *pending, txid string, m map[string]interface{}) {
 	if p == nil {
 		p = &pending{}
 	}
@@ -201,11 +204,13 @@ func (o *Observer) outcome(p *pending, m map[string]interface{}) {
 	if !p.start.IsZero() {
 		ExecSeconds.Update(o.now().Sub(p.start).Seconds())
 	}
-	if g, ok := m["gascompute"].(uint64); ok {
-		GasCompute.Update(float64(g))
+	gc, okc := m["gascompute"].(uint64)
+	if okc {
+		GasCompute.Update(float64(gc))
 	}
-	if g, ok := m["gasstorage"].(uint64); ok {
-		GasStorage.Update(float64(g))
+	gs, oks := m["gasstorage"].(uint64)
+	if oks {
+		GasStorage.Update(float64(gs))
 	}
 	switch {
 	case install && failed:
@@ -217,21 +222,22 @@ func (o *Observer) outcome(p *pending, m map[string]interface{}) {
 	default:
 		InvokeOK.Inc()
 	}
-	if !failed {
-		return
+	reason := ""
+	if failed {
+		reason = Classify(err)
+		switch {
+		case reason == "out_of_gas":
+		case p.panicked:
+			reason = "exec_panic"
+		case p.parse:
+			reason = "parse"
+		}
+		Revert[reason].Inc()
+		if reason == "out_of_gas" {
+			OutOfGas.Inc()
+		}
 	}
-	reason := Classify(err)
-	switch {
-	case reason == "out_of_gas":
-	case p.panicked:
-		reason = "exec_panic"
-	case p.parse:
-		reason = "parse"
-	}
-	Revert[reason].Inc()
-	if reason == "out_of_gas" {
-		OutOfGas.Inc()
-	}
+	o.tracker.Observe(scidOf(install, txid, args), entrypointOf(args), install, failed, reason, gc, gs) // nil tracker: no-op
 }
 
 // sink wraps the chain's log sink. Only the logger named CoreName is force-enabled (so its V(9) dvm lines reach the

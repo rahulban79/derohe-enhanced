@@ -420,7 +420,7 @@ func (w *Wallet_Memory) GetSelfEncryptedBalanceAtTopoHeight(scid crypto.Hash, to
 	defer func() {
 		if r := recover(); r != nil {
 			logger.V(1).Error(nil, "Recovered while GetSelfEncryptedBalanceAtTopoHeight", "r", r, "stack", debug.Stack())
-			err = fmt.Errorf("Recovered while GetSelfEncryptedBalanceAtTopoHeight r %s stack %s", r, string(debug.Stack()))
+			err = fmt.Errorf("Recovered while GetSelfEncryptedBalanceAtTopoHeight r %v", r) // r34 INF-G7: the stack is logged above, not answered
 		}
 	}()
 
@@ -438,7 +438,7 @@ func (w *Wallet_Memory) GetEncryptedBalanceAtTopoHeight(scid crypto.Hash, topohe
 	defer func() {
 		if r := recover(); r != nil {
 			logger.V(1).Error(nil, "Recovered while GetEncryptedBalanceAtTopoHeight", "r", r, "stack", debug.Stack())
-			err = fmt.Errorf("Recovered while GetEncryptedBalanceAtTopoHeight  r %s stack %s", r, debug.Stack())
+			err = fmt.Errorf("Recovered while GetEncryptedBalanceAtTopoHeight r %v", r) // r34 INF-G7
 		}
 	}()
 
@@ -923,7 +923,7 @@ func (w *Wallet_Memory) synchistory_block(scid crypto.Hash, topo int64) (err err
 						for k := range tx.Payloads[t].Statement.Publickeylist_compressed {
 							var p bn256.G1
 							if err = p.DecodeCompressed(tx.Payloads[t].Statement.Publickeylist_compressed[k][:]); err != nil {
-								fmt.Printf("key could not be decompressed")
+								logger.V(1).Info("key could not be decompressed") // r34 INF-G9: was stdout
 
 							} else {
 								tx.Payloads[t].Statement.Publickeylist = append(tx.Payloads[t].Statement.Publickeylist, &p)

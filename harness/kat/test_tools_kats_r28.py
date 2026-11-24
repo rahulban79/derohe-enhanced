@@ -676,7 +676,7 @@ MUTATIONS = [   # (repo-relative file, find, replace, why): applied in the mutan
     ('harness/kit/urlcheck.py', ".replace('“', '\"').replace('”', '\"')", "", 'r28 TK16: typographic quotes are not normalised'),
     ('harness/kit/urlcheck.py', "            return (False, 'line-mismatch', h) if q in norm(body) else (False, 'quote-not-found', h)",
      "            return (False, 'quote-not-found', h)", 'r28 TK16: a quote elsewhere in the file reads not found'),
-    ('harness/kit/roundlists.py', "    nonplanned = [r for r in L['registry'] if r not in L['planned']]",
+    ('harness/kit/roundlists.py', "    nonplanned = [r for r in L['registry'] if r not in L['planned'] or r == cur]",
      "    nonplanned = list(L['registry'])", 'r28 TK17: (r29 B166) a planned round must already be in every list'),
     ('harness/kit/roundlists.py', "rid != cur and k >= lo and k not in L['ledger']:", "rid != cur and k not in L['ledger']:",
      'r28 TK17: (r29 B166) a round older than the ledger pages is required there'),

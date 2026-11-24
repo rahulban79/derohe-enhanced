@@ -60,8 +60,8 @@ func r32aSimRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install: %s", err)
 	}
-	if _, _, err = s.RunSC(map[crypto.Hash]uint64{}, rpc.Arguments{{rpc.SCACTION, rpc.DataUint64, uint64(rpc.SC_CALL)},
-		{rpc.SCID, rpc.DataHash, scid}, rpc.Argument{"entrypoint", rpc.DataString, "Ping"}}, addr, 0); err != nil {
+	if _, _, err = s.RunSC(map[crypto.Hash]uint64{}, rpc.Arguments{{Name: rpc.SCACTION, DataType: rpc.DataUint64, Value: uint64(rpc.SC_CALL)},
+		{Name: rpc.SCID, DataType: rpc.DataHash, Value: scid}, rpc.Argument{Name: "entrypoint", DataType: rpc.DataString, Value: "Ping"}}, addr, 0); err != nil {
 		t.Fatalf("run: %s", err)
 	}
 }

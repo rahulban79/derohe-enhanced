@@ -33,12 +33,14 @@ def summarise(rows):
     if not isinstance(last_cred, dict):
         last_cred = {}
     rate, hours = sizing.measured_rate(ticks)
+    src = sizing.rate_source(ticks)            # r34 CRIT-06: the counter the rate used, or 'no fee-inclusive ticks'
     agree = {w: (last_bal.get(w) is not None and abs(int(last_bal[w]) - int(last_cred.get(w, 0))) <= SHARE_TOL)
              for w in last_bal}
     return {'registered_sent': reg_sent, 'registered_confirmed': reg_ok,
             'wallet_balance_dero': {w: (f'{int(v) / 1e5:.5f}' if v is not None else None) for w, v in last_bal.items()},
             'chain_credited_dero': {w: f'{int(v) / 1e5:.5f}' for w, v in last_cred.items()},
             'balance_matches_chain': agree, 'measured_dero_per_day': rate, 'measured_hours': round(hours, 2),
+            'rate_counter': src,
             'ticks': len(ticks), 'balance_reads': len(bals),
             'first_ts': live[0]['ts'] if live else None, 'last_ts': live[-1]['ts'] if live else None}
 

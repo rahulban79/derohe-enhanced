@@ -134,6 +134,8 @@ func TestR29ScInvokeFeesReachThePoolOnASimulatorChain(t *testing.T) {
 		p.Ringsize = 2
 		p.SC_RPC = rpc.Arguments{{Name: "entrypoint", DataType: rpc.DataString, Value: "Bump"}}
 		p.Fees = fees
+		no := false
+		p.Preflight = &no // r34 DVM-I11: the SC is deliberately not installed, which the preflight would refuse
 		res, err := ScInvoke(ctx, p)
 		if err != nil {
 			t.Fatalf("scinvoke fees %d: %s", fees, err)

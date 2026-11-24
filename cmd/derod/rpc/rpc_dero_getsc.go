@@ -32,7 +32,27 @@ import "github.com/deroproject/derohe/dvm"
 
 import "github.com/deroproject/graviton"
 
-func GetSC(ctx context.Context, p rpc.GetSC_Params) (result rpc.GetSC_Result, err error) {
+// GetSC_Installed_Result (r34 INF-G2) is GetSC's answer plus "installed": whether the SC tree at the served
+// topoheight holds a code key (dvm.SC_Code_Key), i.e. whether an SC with this id was installed by then. Before, an
+// unknown or mistyped SCID answered status "OK", balance 0 and code "" (live 2026-11-18, r34 infra-go getsc_unknown.json),
+// exactly what an installed but empty contract answers, so an audit could read a typo as "drained". The rpc package
+// (consensus-guarded) is unchanged; clients that decode into rpc.GetSC_Result ignore the extra field.
+type GetSC_Installed_Result struct {
+	rpc.GetSC_Result
+	Installed  bool   `json:"installed"`
+	NextCursor string `json:"nextcursor,omitempty"` // r34 DVM-I9: set when a "limit" page is full; pass it as "cursor"
+}
+
+// GetSC answers the upstream parameters (in-process callers and tests); the method table serves GetSC_Paged.
+func GetSC(ctx context.Context, p rpc.GetSC_Params) (iresult GetSC_Installed_Result, err error) {
+	return GetSC_Paged(ctx, GetSC_Paged_Params{GetSC_Params: p})
+}
+
+// GetSC_Paged is DERO.GetSC with the r34 opt-in variable filter and paging (DVM-I9, r34_getsc_paging.go). With
+// keysprefix, limit and cursor all absent it answers exactly what GetSC answered before r34.
+func GetSC_Paged(ctx context.Context, pp GetSC_Paged_Params) (iresult GetSC_Installed_Result, err error) {
+	p := pp.GetSC_Params
+	result := &iresult.GetSC_Result
 
 	defer func() { // safety so if anything wrong happens, we return error
 		if r := recover(); r != nil {
@@ -40,6 +60,10 @@ func GetSC(ctx context.Context, p rpc.GetSC_Params) (result rpc.GetSC_Result, er
 		}
 	}()
 
+	page, err := pp.page() // r34 DVM-I9: refuses a malformed cursor or limit, or paging without variables:true
+	if err != nil {
+		return
+	}
 	release, err := check_sc_keys(ctx, p) // r23c: remote/cross-site callers (param_bounds.go); r24: items paid
 	if err != nil {
 		return
@@ -50,12 +74,25 @@ func GetSC(ctx context.Context, p rpc.GetSC_Params) (result rpc.GetSC_Result, er
 	result.VariableUint64Keys = map[uint64]interface{}{}
 	result.Balances = map[string]uint64{}
 
+	// r34 DVM-I2: crypto.HashHexToHash answers the zero hash for anything that is not 64 hex digits, so a typo SCID
+	// answered status OK with an empty contract (measured on mainnet 2026-11-18, scid "zz"). Refused now; an
+	// ordinary unknown 64-hex SCID still answers OK as before (graviton gives an empty tree).
+	if err = check_scid_hex("GetSC", p.SCID); err != nil {
+		return
+	}
 	scid := crypto.HashHexToHash(p.SCID)
 
 	topoheight := chain.Load_TOPO_HEIGHT()
 
 	if p.TopoHeight >= 1 {
 		topoheight = p.TopoHeight
+	}
+	if page.cursor_topo != 0 { // r34 DVM-I9: every page of one listing reads the same state
+		if p.TopoHeight >= 1 && p.TopoHeight != page.cursor_topo {
+			err = refuse_input("GetSC", "cursor", fmt.Sprintf("cursor is for topoheight %d, request names %d", page.cursor_topo, p.TopoHeight))
+			return
+		}
+		topoheight = page.cursor_topo
 	}
 
 	// r25 B85: a pruned topoheight read the bootstrap snapshot and answered it under the requested topoheight
@@ -64,7 +101,10 @@ func GetSC(ctx context.Context, p rpc.GetSC_Params) (result rpc.GetSC_Result, er
 	}
 
 	toporecord, err := chain.Store.Topo_store.Read(topoheight)
-	if err == nil && crypto.Hash(toporecord.BLOCK_ID).IsZero() { // r25 B85: a record that names no block
+	if err != nil { // r34 INF-G6: this answered status OK with an empty contract
+		return iresult, state_read_error("GetSC", "topo record", topoheight, err)
+	}
+	if crypto.Hash(toporecord.BLOCK_ID).IsZero() { // r25 B85: a record that names no block
 		err = check_state_record("GetSC", topoheight, crypto.Hash(toporecord.BLOCK_ID))
 		return
 	}
@@ -72,6 +112,9 @@ func GetSC(ctx context.Context, p rpc.GetSC_Params) (result rpc.GetSC_Result, er
 	if err == nil {
 		var ss *graviton.Snapshot
 		ss, err = chain.Store.Balance_store.LoadSnapshot(toporecord.State_Version)
+		if err != nil { // r34 INF-G6
+			return iresult, state_read_error("GetSC", "snapshot", topoheight, err)
+		}
 		if err == nil {
 			/*
 				var sc_meta_tree *graviton.Tree
@@ -90,7 +133,13 @@ func GetSC(ctx context.Context, p rpc.GetSC_Params) (result rpc.GetSC_Result, er
 
 			var sc_data_tree *graviton.Tree
 			sc_data_tree, err = ss.GetTree(string(scid[:]))
+			if err != nil { // r34 INF-G6
+				return iresult, state_read_error("GetSC", "sc tree", topoheight, err)
+			}
 			if err == nil {
+				if _, cerr := sc_data_tree.Get(dvm.SC_Code_Key(scid)); cerr == nil {
+					iresult.Installed = true
+				}
 				var zerohash crypto.Hash
 				if balance_bytes, err := sc_data_tree.Get(zerohash[:]); err == nil {
 					if len(balance_bytes) == 8 {
@@ -108,41 +157,9 @@ func GetSC(ctx context.Context, p rpc.GetSC_Params) (result rpc.GetSC_Result, er
 						}
 					}
 				}
-				if p.Variables { // user requested all variables
-					cursor := sc_data_tree.Cursor()
-					var k, v []byte
-					for k, v, err = cursor.First(); err == nil; k, v, err = cursor.Next() {
-						var vark, varv dvm.Variable
-
-						_ = vark
-						_ = varv
-						_ = k
-						_ = v
-
-						//fmt.Printf("key '%x'  value '%x'\n", k, v)
-						if len(k) == 32 && len(v) == 8 { // it's SC balance
-							result.Balances[fmt.Sprintf("%x", k)] = binary.BigEndian.Uint64(v)
-						} else if k[len(k)-1] >= 0x3 && k[len(k)-1] < 0x80 && nil == vark.UnmarshalBinary(k) && nil == varv.UnmarshalBinary(v) {
-							switch vark.Type {
-							case dvm.Uint64:
-								if varv.Type == dvm.Uint64 {
-									result.VariableUint64Keys[vark.ValueUint64] = varv.ValueUint64
-								} else {
-									result.VariableUint64Keys[vark.ValueUint64] = fmt.Sprintf("%x", []byte(varv.ValueString))
-								}
-
-							case dvm.String:
-								if varv.Type == dvm.Uint64 {
-									result.VariableStringKeys[vark.ValueString] = varv.ValueUint64
-								} else {
-									result.VariableStringKeys[vark.ValueString] = fmt.Sprintf("%x", []byte(varv.ValueString))
-								}
-							default:
-								err = fmt.Errorf("UNKNOWN Data type")
-								return
-							}
-
-						}
+				if p.Variables { // user requested all variables (r34: the listing is getsc_list_variables, r34_getsc_paging.go)
+					if iresult.NextCursor, err = getsc_list_variables(sc_data_tree, &page, result, topoheight); err != nil {
+						return
 					}
 				}
 

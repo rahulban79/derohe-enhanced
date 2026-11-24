@@ -122,12 +122,36 @@ def pick_next(names, bals, target, i, targets=None):
     return pool[i % len(pool)]
 
 
+LADDER_STATE = ('runs', 'r32a-mainnet-ladder-driver', 'state.json')
+
+
+def targets_live(doc, done):
+    """r34 GT-B12: the targets of a ladder step still to play, or {} for a step the ladder already finished (the R32a
+    ladder ended with step 5 done and left earn_targets.json behind; the rotation kept ordering by step 5's needs).
+    Pure."""
+    if not isinstance(doc, dict):
+        return {}
+    step = doc.get('step')
+    if step is not None and int(step) in {int(x) for x in done or []}:
+        return {}
+    return {k: int(v) for k, v in (doc.get('targets_atomic') or {}).items()}
+
+
 def read_targets():
-    """{wallet: atomic} from <GT_HOME>/mainnet/earn_targets.json (written by gt_ladder), or {}."""
+    """{wallet: atomic} from <GT_HOME>/mainnet/earn_targets.json (written by gt_ladder), or {} (also when the step it
+    names is in the ladder's done list)."""
     p = gtlib.GT_HOME / 'mainnet' / 'earn_targets.json'
     try:
-        return {k: int(v) for k, v in json.loads(p.read_text()).get('targets_atomic', {}).items()}
+        doc = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {}
+    try:
+        done = json.loads(gtlib.GT_HOME.joinpath(*LADDER_STATE).read_text()).get('ladder', {}).get('done', [])
     except (OSError, ValueError, AttributeError):
+        done = []
+    try:
+        return targets_live(doc, done)
+    except (TypeError, ValueError, AttributeError):
         return {}
 
 
@@ -135,53 +159,87 @@ def chain_credits(rpc_fn, lo, hi, addrs):
     """{wallet: atomic} the chain credits to each wallet over the settled heights [lo, hi], by the consensus split the
     chain audit uses (cycle_audit.chain_mined: each normal miniblock gets (base reward + the block's tx fees) //
     len(miniblocks); the final share of a 10-miniblock block is the integrator's). r33 GT-B17: the counter used
-    reward // 10 and missed the fee share (lesson 32). Display only: it feeds earn_tick, never the miner. Pure apart
-    from rpc_fn (read-only DERO.GetBlock / DERO.GetBlockHeadersRange)."""
+    reward // 10 and missed the fee share (lesson 32). r34 CRIT-06: NOT display only. The earn_tick sums feed
+    sizing.measured_rate (gt_earn_mainnet.json measured_dero_per_day), so every tick names this counter
+    (gtlib.EARN_COUNTER) and its launch, and a consumer counts only those ticks. Pure apart from rpc_fn (read-only
+    DERO.GetBlock / DERO.GetBlockHeadersRange)."""
     if hi < lo or not addrs:
         return {w: 0 for w in addrs}
     import cycle_audit
     return cycle_audit.chain_mined(rpc_fn, lo, hi, addrs)
 
 
+def lifetime_end(t0, max_hours):
+    """r34 GT-B12: the earn job's end time; max_hours <= 0 means no lifetime (continuous mode: the job runs until it is
+    stopped, the miner is stopped by the SIGTERM handler). Pure."""
+    return float('inf') if max_hours is None or max_hours <= 0 else t0 + max_hours * 3600
+
+
+def tick_fields(launch, from_height):
+    """r34 CRIT-06: the fields every earn_tick carries so a consumer can tell the fee-inclusive counter and each launch
+    apart (counter, launch id, the first height this launch counts). Pure."""
+    return {'counter': gtlib.EARN_COUNTER, 'launch': launch, 'from_height': int(from_height)}
+
+
+def slice_change(prev, nxt):
+    """r34 INF-P16: True when the next slice mines another wallet (the miner is restarted only then). Pure."""
+    return prev != nxt
+
+
 def rotate(a, run, names, addrs, wdir, gw):
     """D-GT-5: one pipeline-owned miner rotates among the miner wallets (slice_min each) so every one earns; every
-    minute the chain-credited miniblocks per wallet are recorded; it ends when each wallet holds target_dero."""
+    minute the chain-credited miniblocks per wallet are recorded; it ends when each wallet holds target_dero.
+    r34 INF-P16: the next wallet is picked first and the miner is restarted only when it changes (the balance reads
+    between slices run while the same miner keeps mining)."""
     daemon = gtlib.NETWORKS['mainnet']['daemon']
     credited = {n: 0 for n in names}
     seen = int(rpc_call(daemon, 'DERO.GetInfo')['height'])
-    t_end = time.time() + a.max_hours * 3600
+    launch = gtlib.earn_launch_id()
+    tf = tick_fields(launch, seen + 1)
+    run.event('earn_launch', wallets=list(names), **tf)
+    t_end = lifetime_end(time.time(), a.max_hours)
     i = 0
     bals = {}
+    cur = None
     while time.time() < t_end:
         n = pick_next(names, bals, int(a.target_dero * 100000), i, read_targets())
         i += 1
+        if not slice_change(cur, n):
+            run.event('miner_kept', wallet=n, note='the same wallet again: no restart')
         stop_miners(run, keep=f'mainnet-miner-{n}')    # one pipeline-owned miner at a time
+        cur = n
         gtlib.start_proc(run, f'mainnet-miner-{n}', [str(gtlib.BIN / 'gt-dero-miner'), f'--wallet-address={addrs[n]}',
                                                      f"--daemon-rpc-address={gtlib.NETWORKS['mainnet']['getwork']}",
                                                      f'--mining-threads={a.threads}', f'--cpu-max={a.cpu_max}', '--node-rpc-address=off',
                                                      f'--game-tag={gtlib.pool_tag(addrs[n])}'])   # r33 GT-B29: gt_pool credit
-        run.event('mainnet_miner_started', wallet=n, tag=gtlib.pool_tag(addrs[n]), height=seen, threads=a.threads, cpu_max=a.cpu_max)
+        run.event('mainnet_miner_started', wallet=n, tag=gtlib.pool_tag(addrs[n]), height=seen, threads=a.threads, cpu_max=a.cpu_max,
+                  launch=launch)
         t_slice = time.time() + a.slice_min * 60
         while time.time() < min(t_slice, t_end):
             time.sleep(60)
             h = int(rpc_call(daemon, 'DERO.GetInfo')['height'])
             if h - 2 > seen:                          # settled heights only (seen+1 .. h-2)
-                got = chain_credits(lambda m, p: rpc_call(daemon, m, p), seen + 1, h - 2,
-                                    {nn: ad for nn, ad in addrs.items() if nn in credited})
-                for nn, v in got.items():
-                    credited[nn] += v
-                seen = h - 2
-            run.event('earn_tick', mining=n, height=h, chain_credited={k: v for k, v in credited.items()})
-        gtlib.stop_proc(run, f'mainnet-miner-{n}')
+                try:
+                    got = chain_credits(lambda m, p: rpc_call(daemon, m, p), seen + 1, h - 2,
+                                        {nn: ad for nn, ad in addrs.items() if nn in credited})
+                except ValueError as e:               # r34 INF-P19: a block fee unknown: count these heights next tick
+                    run.event('earn_fee_unknown', lo=seen + 1, hi=h - 2, error=str(e)[:160])
+                    got = None
+                if got is not None:
+                    for nn, v in got.items():
+                        credited[nn] += v
+                    seen = h - 2
+            run.event('earn_tick', mining=n, height=h, chain_credited={k: v for k, v in credited.items()}, **tf)
         bals = {}
         for nn in names:
             envn = dict(os.environ, GT_WALLET_PASSWORD=(wdir / f'{nn}.pass').read_text().strip())
             r = subprocess.run(['nice', '-n', '15'] + gw + ['balance', '--daemon', daemon, '--file', str(wdir / f'{nn}.db'), '--mainnet-confirm'],
                                capture_output=True, text=True, env=envn, timeout=600)
             bals[nn] = json.loads(r.stdout.strip().splitlines()[-1])['mature'] if r.returncode == 0 else None
-        run.event('earn_balances', wallet_balance=bals, chain_credited=credited)
-        if all((b or 0) >= int(a.target_dero * 100000) for b in bals.values()):
-            break
+        run.event('earn_balances', wallet_balance=bals, chain_credited=credited, **tf)
+        if a.max_hours > 0 and all((b or 0) >= int(a.target_dero * 100000) for b in bals.values()):
+            break                                       # continuous mode (--max-hours 0) keeps mining past the target
+    stop_miners(run)
     return 0
 
 
@@ -196,7 +254,7 @@ def main(argv):
     ap.add_argument('--target-dero', type=float, default=1.0)
     ap.add_argument('--plan', action='store_true')
     ap.add_argument('--mainnet-confirm', action='store_true', help='USER ONLY: register, mine and spend on mainnet')
-    ap.add_argument('--max-hours', type=float, default=6.0)
+    ap.add_argument('--max-hours', type=float, default=6.0, help='lifetime; 0 = none (r34 GT-B12 continuous mode)')
     ap.add_argument('--rebuild', action='store_true', help='rebuild a gt-* binary older than its Go sources (else refuse)')
     a = ap.parse_args(argv)
     est = subprocess.run([sys.executable, '-I', str(ROOT / 'harness/gametheory/time_to_coins.py'), '--threads', str(a.threads),
@@ -286,16 +344,21 @@ def main(argv):
                                                             f'--game-tag={gtlib.pool_tag(addr)}'])   # r33 GT-B29
         run.event('mainnet_miner_started', wallet=a.wallet, tag=gtlib.pool_tag(addr), height=h0, threads=a.threads, cpu_max=a.cpu_max)
         credited, seen, t0 = 0, h0, time.time()
+        tf = tick_fields(gtlib.earn_launch_id(), h0 + 1)       # r34 CRIT-06
+        run.event('earn_launch', wallets=[a.wallet], **tf)
         target = int(a.target_dero * 100000)
-        while time.time() - t0 < a.max_hours * 3600:
+        while time.time() < lifetime_end(t0, a.max_hours):
             time.sleep(60)
             h = int(rpc_call(daemon, 'DERO.GetInfo')['height'])
             if h - 2 > seen:                          # settled heights only (seen+1 .. h-2)
-                credited += chain_credits(lambda m, p: rpc_call(daemon, m, p), seen + 1, h - 2, {a.wallet: addr})[a.wallet]
-                seen = h - 2
+                try:
+                    credited += chain_credits(lambda m, p: rpc_call(daemon, m, p), seen + 1, h - 2, {a.wallet: addr})[a.wallet]
+                    seen = h - 2
+                except ValueError as e:               # r34 INF-P19: a block fee unknown: count these heights next tick
+                    run.event('earn_fee_unknown', lo=seen + 1, hi=h - 2, error=str(e)[:160])
             bal = gtw('balance', '--daemon', daemon)
             run.event('earn_tick', wallet=a.wallet, height=h, wallet_balance=bal['mature'], chain_credited=credited,
-                      minutes=round((time.time() - t0) / 60, 1))
+                      minutes=round((time.time() - t0) / 60, 1), **tf)
             if bal['mature'] >= target:
                 break
         gtlib.stop_proc(run, f'mainnet-miner-{a.wallet}')
@@ -306,7 +369,9 @@ def main(argv):
         return 6
     except Exception as e:  # noqa: BLE001
         run.event('error', error=f'{type(e).__name__}: {e}'[:300])
-        gtlib.stop_proc(run, f'mainnet-miner-{a.wallet}')
+        # r34 INF-P6: in rotation a.wallet is the comma list, so stop_proc(mainnet-miner-m1,m2,...) found nothing and the
+        # slice's miner kept mining after the job died; stop every recorded miner of this run
+        stop_miners(run)
         return 1
 
 

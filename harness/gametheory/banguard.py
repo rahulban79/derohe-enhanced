@@ -14,7 +14,7 @@ import hashlib, json, os, re, sys
 from pathlib import Path
 
 DEFAULT_FILE = Path.home() / 'derohe-persist' / 'gt-private' / 'banned_addresses.json'
-ADDR_RE = re.compile(r'\b(?:dero|deto)(?:1|i)[0-9a-z]{50,}\b')
+ADDR_RE = re.compile(r'\b(?:dero|deto)(?:1|i)[0-9a-z]{50,}\b', re.I)   # r34 INF-P13: any letter case
 
 
 def banned_file():
@@ -35,9 +35,77 @@ def digest(addr):
     return hashlib.sha256(addr.strip().encode()).hexdigest()
 
 
+# r34 INF-P13: the ban is KEY-level. A banned key must be refused in every address form that carries it: dero1 / deto1
+# (mainnet / testnet hrp), an integrated deroi / detoi address (same key plus arguments) and any letter case. The private
+# file holds sha256 of address strings (and may hold sha256 of a key's hex), so a candidate is compared by the digests
+# of: the string as given, its lower case, the PLAIN mainnet dero1 address of its key, and the key hex.
+_B32 = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'
+
+
+def _polymod(values):
+    g = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
+    chk = 1
+    for v in values:
+        b = chk >> 25
+        chk = (chk & 0x1ffffff) << 5 ^ v
+        for i in range(5):
+            chk ^= g[i] if (b >> i) & 1 else 0
+    return chk
+
+
+def _hrp(h):
+    return [ord(x) >> 5 for x in h] + [0] + [ord(x) & 31 for x in h]
+
+
+def address_key(addr):
+    """the 33-byte public key of a DERO address (bech32 data = [1] + key [+ arguments]; the same rule as
+    playbooks/gtlib.address_key, restated because gtlib imports this module). Raises ValueError. Pure."""
+    a = addr.strip().lower()
+    hrp, _, rest = a.rpartition('1')
+    if not hrp or not rest or any(c not in _B32 for c in rest):
+        raise ValueError('not bech32')
+    data = [_B32.index(c) for c in rest]
+    if _polymod(_hrp(hrp) + data) != 1:
+        raise ValueError('bad bech32 checksum')
+    acc, bits, out = 0, 0, []
+    for v in data[:-6]:
+        acc, bits = (acc << 5) | v, bits + 5
+        while bits >= 8:
+            bits -= 8
+            out.append((acc >> bits) & 0xff)
+    if len(out) < 34 or out[0] != 1:
+        raise ValueError('not a DERO address payload')
+    return bytes(out[1:34])
+
+
+def plain_mainnet(key):
+    """the plain dero1 address of a 33-byte key (data [1] + key, 8 -> 5 bits with padding, hrp 'dero'). Pure."""
+    acc, bits, data = 0, 0, []
+    for b in bytes([1]) + bytes(key):
+        acc, bits = (acc << 8) | b, bits + 8
+        while bits >= 5:
+            bits -= 5
+            data.append((acc >> bits) & 31)
+    if bits:
+        data.append((acc << (5 - bits)) & 31)
+    pm = _polymod(_hrp('dero') + data + [0] * 6) ^ 1
+    return 'dero1' + ''.join(_B32[c] for c in data + [(pm >> 5 * (5 - i)) & 31 for i in range(6)])
+
+
+def digests(addr):
+    """every digest a candidate address is compared by (see INF-P13 above); never the address itself. Pure."""
+    a = addr.strip()
+    out = {hashlib.sha256(a.encode()).hexdigest(), hashlib.sha256(a.lower().encode()).hexdigest()}
+    try:
+        k = address_key(a)
+    except (ValueError, IndexError):
+        return out
+    return out | {hashlib.sha256(plain_mainnet(k).encode()).hexdigest(), hashlib.sha256(k.hex().encode()).hexdigest()}
+
+
 def is_banned(addr, hashes=None):
     hs = hashes if hashes is not None else load_hashes()
-    return digest(addr) in hs
+    return bool(digests(addr) & hs)
 
 
 class BannedAddress(Exception):
@@ -56,7 +124,7 @@ def scan_text(text, hashes=None):
     out = []
     for i, line in enumerate(text.splitlines(), 1):
         for m in ADDR_RE.finditer(line):
-            if digest(m.group(0)) in hs:
+            if digests(m.group(0)) & hs:
                 out.append(i)
     return out
 
@@ -75,7 +143,7 @@ def main(argv):
         print(f'banguard: {len(hs)} banned hash(es) in the private file')
         return 0
     if cmd == 'check':
-        bad = sum(1 for a in rest if digest(a) in hs)
+        bad = sum(1 for a in rest if digests(a) & hs)
         print(f'banguard: {len(rest)} checked, {bad} banned')
         return 6 if bad else 0
     if cmd == 'scan':

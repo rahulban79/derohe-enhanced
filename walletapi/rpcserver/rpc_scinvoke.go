@@ -19,7 +19,6 @@ package rpcserver
 import (
 	"context"
 	"fmt"
-	"runtime/debug"
 
 	"github.com/deroproject/derohe/config"
 	"github.com/deroproject/derohe/cryptography/crypto"
@@ -44,12 +43,13 @@ func scinvoke_scdata_budget(args rpc.Arguments) error {
 type SC_Invoke_Fees_Params struct {
 	rpc.SC_Invoke_Params
 	Fees uint64 `json:"fees"`
+	R34_Options
 }
 
 func ScInvoke(ctx context.Context, p SC_Invoke_Fees_Params) (result rpc.Transfer_Result, err error) {
 	defer func() { // safety so if anything wrong happens, we return error
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic occured. stack trace %s", debug.Stack())
+			err = handler_panic("ScInvoke", r) // r34 INF-G7: no goroutine stack in the answer
 		}
 	}()
 
@@ -77,7 +77,10 @@ func ScInvoke(ctx context.Context, p SC_Invoke_Fees_Params) (result rpc.Transfer
 
 	//fmt.Printf("transfers %+v\n", tp)
 
-	return Transfer(ctx, tp)
+	return transfer(ctx, tp, p.options("scinvoke", struct {
+		P    rpc.SC_Invoke_Params
+		Fees uint64
+	}{p.SC_Invoke_Params, p.Fees})) // r34: the request as given is the idempotency digest (the ring pick is random)
 
 }
 

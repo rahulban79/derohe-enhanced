@@ -5,7 +5,8 @@
   GT2 banguard on the REAL private file (D-GT-2): the user's address, read from the private launch config or the private
       memory (never printed, never written), is banned; SKIPPED-and-labelled where the private file is absent
   GT3 econsim: every check holds, the contract Initialize defaults equal the models, the critical bond is the sign change
-  GT4 econsim stop-inflow (Ponzi) test: M1/M2/M3 pass, the planted pyramid M-NOGO-1 is flagged
+  GT4 econsim stop-inflow (Ponzi) test: M1/M2/M3 pass, the planted pyramid M-NOGO-1 is flagged; r34: M5 passes and the
+      planted N5 emission yield (issuance without an outside buyer, ALT-N5-c) is flagged
   GT5 gt_pipeline contract lint: the three contracts are clean; UPDATE_SC_CODE, a setter without the frozen guard and a
       missing entrypoint are each caught
   GT6 gt_pipeline discovery: the DVM builtin census finds >= 30 builtins and none exposing a miner/integrator/reward; a
@@ -20,8 +21,8 @@
       evidence, True only then; time_to_coins.py estimate(): the fraction f = h/(H+h) and 9f miniblocks per block;
       cycle_from_earn.py summarise(): a balance that matches the chain scan within one share is 'measured', a mismatch
       is not, and no address reaches the record
-  GT10 the earn-run lessons (2026-11-15): gtlib.stale_bins flags a gt-* binary that is missing or older than a
-      non-test .go source of its command (a relaunch once passed a new flag to an old gt-wallet); the earn recipes (the
+  GT10 the earn-run lessons (2026-11-15): gtlib.stale_bins flags a gt-* binary that is missing, has no recorded
+      <bin>.srchash (r34 GT-B18: never file times) or whose non-test sources changed since its build (a relaunch once passed a new flag to an old gt-wallet); the earn recipes (the
       gt_earn docstring and the page runbook) touch DONE only on success (&&) and watch the PoW counters pow_<wallet>.json
   GT11 earn-run bug 2: gt_earn.register_outcome reads 'already registered' (-32098) as success and anything else
       non-zero as an error; register_wallet mirrors the PoW counter into events.jsonl (pow_tick); a SIGTERM to gt_earn
@@ -154,8 +155,11 @@ def kat_gt3(over):
 def kat_gt4(over):
     e = load(over, 'econ')
     r = {k: e.stop_inflow_check(f()) for k, f in (('M1', e.ledger_m1), ('M2', e.ledger_m2), ('M3', e.ledger_m3),
-                                                   ('N1', e.ledger_nogo_pyramid))}
-    ok = not r['M1']['ponzi_shaped'] and not r['M2']['ponzi_shaped'] and not r['M3']['ponzi_shaped'] and r['N1']['ponzi_shaped']
+                                                   ('N1', e.ledger_nogo_pyramid), ('M5', e.ledger_m5),
+                                                   ('N5', e.ledger_nogo_emission_yield))}
+    # r34 (ALT-N5-c): an issuance-funded yield without an outside buyer is flagged; gt_pool (M5) has a ledger and passes
+    ok = (not r['M1']['ponzi_shaped'] and not r['M2']['ponzi_shaped'] and not r['M3']['ponzi_shaped'] and r['N1']['ponzi_shaped']
+          and not r['M5']['ponzi_shaped'] and r['N5']['ponzi_shaped'])
     return ok, {k: v['ponzi_shaped'] for k, v in r.items()}
 
 
@@ -229,14 +233,21 @@ def kat_gt8(over):
     d3 = s.decide(par, gas, 2.0, None, 'x')
     t0 = '2026-11-15T01:00:00-08:00'
     short = [{'kind': 'earn_tick', 'ts': t0, 'chain_credited': 0}, {'kind': 'earn_tick', 'ts': '2026-11-15T01:10:00-08:00', 'chain_credited': 9225}]
-    long_ = [{'kind': 'earn_tick', 'ts': t0, 'chain_credited': {'m1': 0}}, {'kind': 'earn_tick', 'ts': '2026-11-15T02:00:00-08:00', 'chain_credited': {'m1': 100000}}]
+    # r34 CRIT-06: only ticks of the fee-inclusive chain counter (gtlib.EARN_COUNTER, with a launch id) feed the rate; the
+    # same ticks without the counter (the old reward // 10 job) give None, never a rate
+    cn = s._earn_counter()
+    old_ = [{'kind': 'earn_tick', 'ts': t0, 'chain_credited': {'m1': 0}}, {'kind': 'earn_tick', 'ts': '2026-11-15T02:00:00-08:00', 'chain_credited': {'m1': 100000}}]
+    long_ = [dict(r, counter=cn, launch='L1') for r in old_]
+    short = [dict(r, counter=cn, launch='L1', chain_credited={'m1': r['chain_credited']}) for r in short]
     r_short, _ = s.measured_rate(short)
     r_long, h = s.measured_rate(long_)
+    r_old, _ = s.measured_rate(old_)
     ok = (d0['n_wallets'] == 2 and d0['targets_atomic'] == {'m1': 400000, 'm2': 400000}
           and d1['targets_atomic']['m1'] > 400000
           and d1['targets_atomic']['m1'] == -(-d1['first_cycle_cost_atomic']['m1'] * 2 // 10000) * 10000 and d2['n_wallets'] == 3 and 'j1' in d2['targets_atomic']
-          and d3['n_wallets'] == 2 and r_short is None and abs(r_long - 24.0) < 1e-6)
-    return ok, d0['n_wallets'], d1['targets_atomic'], d2['n_wallets'], d3['n_wallets'], r_short, r_long
+          and d3['n_wallets'] == 2 and r_short is None and r_long is not None and abs(r_long - 24.0) < 1e-6 and r_old is None
+          and s.rate_source(old_) == 'no fee-inclusive ticks')
+    return ok, d0['n_wallets'], d1['targets_atomic'], d2['n_wallets'], d3['n_wallets'], r_short, r_long, r_old
 
 
 def kat_gt9(over):
@@ -289,12 +300,14 @@ def kat_gt10(over):
         _os.utime(src, (now - 100, now - 100))
         _os.utime(r / 'cmd/gt-wallet/main_test.go', (now + 100, now + 100))     # a newer TEST file does not count
         _os.utime(b / 'gt-wallet', (now, now))
+        notag = g.stale_bins(b, r, ['gt-wallet'])            # r34 GT-B18: no recorded hash = stale, whatever the times
+        (b / 'gt-wallet.srchash').write_text(g.source_hash(r, 'cmd/gt-wallet') + '\n')
         fresh = g.stale_bins(b, r, ['gt-wallet'])
-        _os.utime(src, (now + 50, now + 50))
+        src.write_text('package main // edited after the build')
         stale = g.stale_bins(b, r, ['gt-wallet'])
     recipes = [(root / PATHS['earn']).read_text(), (root / PATHS['page']).read_text()]
     rec_ok = all('&& touch earn.DONE' in x and 'pow_m1.json' in x and '; touch earn.DONE' not in x for x in recipes)
-    ok = missing == [('gt-wallet', 'cmd/gt-wallet/main.go')] and fresh == [] and [s[0] for s in stale] == ['gt-wallet'] and rec_ok
+    ok = missing == [('gt-wallet', 'cmd/gt-wallet/main.go')] and [s[0] for s in notag] == ['gt-wallet'] and fresh == [] and [s[0] for s in stale] == ['gt-wallet'] and rec_ok
     return ok, missing, fresh, stale, rec_ok
 
 
@@ -327,7 +340,7 @@ def kat_gt11(over):
             fake.write_text(FAKE_REG)
             run = g.Run('kat11', 'mainnet')
             prog = Path(d) / 'pow.json'
-            out = e.register_wallet(run, 'm9', [sys.executable, '-I', str(fake), '--progress', str(prog)], dict(os.environ), prog, tick_s=1)
+            out = e.register_wallet(run, 'm9', [sys.executable, '-I', str(fake), '--progress', str(prog)], dict(os.environ, FAKE_SLEEP='1.3'), prog, tick_s=1)   # r34 INF-H3: one tick, not two
             evs = [json.loads(l) for l in (run.dir / 'events.jsonl').read_text().splitlines()]
             ticks = [x for x in evs if x['kind'] == 'pow_tick' and x.get('tries') == 1234]
             already = [x for x in evs if x['kind'] == 'already_registered']
@@ -350,14 +363,16 @@ def kat_gt11(over):
             cpid = int(pidf.read_text()) if pidf.exists() else None
             pr.send_signal(_sig.SIGTERM)
             pr.wait(timeout=20)
-            _time.sleep(1.0)
             alive = False
-            if cpid:
-                try:
-                    os.kill(cpid, 0)
-                    alive = True
-                except OSError:
-                    alive = False
+            if cpid:                       # r34 (INF-H3): poll for the child's exit (<= 5 s) instead of a fixed 1 s sleep
+                t1 = _time.time()
+                alive = True
+                while alive and _time.time() - t1 < 5.0:
+                    try:
+                        os.kill(cpid, 0)
+                        _time.sleep(0.05)
+                    except OSError:
+                        alive = False
         finally:
             for k2, v in env_keep.items():
                 if v is None:
@@ -632,8 +647,13 @@ def kat_gt19(over):
     bounty pays an honest auditor more than its fees, the deploying step pays the whole setup, and a refusal names the
     balance each wallet needs (D-GT-7)."""
     S = load(over, 'size')
-    base = {'principal': 20000, 'rbond': 1000, 'sponsor': 1000, 'rounds': 5, 'boost': 100, 'bond': 615, 'k': 10,
-            'bounty': 6000, 'abond': 600, 'audits': 2}
+    # r34r3 port: bounty 7000 (was 6000). gt_audit v3.2 burns efee_r = ceil(bounty / 8) per Enter, so at 6000 the two
+    # auditors net -550 each (b fails); 7000 is the planner's cheapest viable bounty for this step (pl below)
+    # R34 GT-B13: viability_n now charges the burned gt_prize entry fee (1,000 a round) and the v3.2 paid-prize cap, so the
+    # old base (principal 20,000, S = rbond = 1,000) is no longer viable (participants net -4,801); principal 30,000 with
+    # S = rbond = 5,000 (paid 4,999 a round) nets each participant +198.8 with every check passing
+    base = {'principal': 30000, 'rbond': 5000, 'sponsor': 5000, 'rounds': 5, 'boost': 100, 'bond': 615, 'k': 10,
+            'bounty': 7000, 'abond': 600, 'audits': 2}
     big = {f'm{i}': 10 ** 7 for i in range(1, 6)}
     v_ok = S.viability_n(base, 3, 300, 11000, big)
     v_f = S.viability_n(dict(base, sponsor=5000, rbond=1000), 3, 300, 11000, big)['checks']['f_withhold_deterred']
@@ -641,7 +661,7 @@ def kat_gt19(over):
     s_dep = S.viability_n(base, 3, 300, 11000, big)['spend_atomic']['m1']
     s_red = S.viability_n(base, 3, 300, 11000, big, deployed=True)['spend_atomic']['m1']
     ref = S.plan_n_wallet(5, 300, 11000, {f'm{i}': 30000 for i in range(1, 6)})
-    pl = S.plan_n_wallet(3, 300, 11000, {'m1': 140000, 'm2': 150000, 'm3': 100000})
+    pl = S.plan_n_wallet(3, 300, 11000, {'m1': 200000, 'm2': 150000, 'm3': 150000})   # R34: m1 needs 176,067 with the entry fee
     ok = (v_ok['ok'] and not v_f and not v_g and s_dep > s_red and not ref['viable']
           and set(ref.get('needs_atomic') or {}) == {f'm{i}' for i in range(1, 6)}
           and pl['viable'] and pl['plan']['rbond'] * 2 >= pl['plan']['sponsor'])
@@ -775,7 +795,7 @@ def kat_gt26(over):
                     os.environ.pop(k2, None)
                 else:
                     os.environ[k2] = v
-    ok = got == {'m1': 9 * 3075 + 11650, 'm2': 11650} and au['mined_source'] == 'chain' and au['window_heights'][:2] == (100, 102)   # 101: (30750+4200)//3
+    ok = got == {'m1': 9 * 3075 + 11650, 'm2': 11650} and au['mined_source'] == 'chain' and au['window_heights'][:2] == (101, 102)   # 101: (30750+4200)//3; r34: the window is (start, end], the start block's rewards are in the start balance (cycle_audit.chain_windows)
     return ok, got, au['mined_source'], au['window_heights']
 
 
@@ -828,7 +848,7 @@ OWNERS = {'r32 ban': ['GT1', 'GT2', 'GT7'], 'r32 econ': ['GT3'], 'r32 ponzi': ['
           'r32 discovery': ['GT6'], 'r32 playbook': ['GT7'], 'r32 sizing': ['GT8'], 'r32 cycle': ['GT9'], 'r32 earnrun': ['GT10'], 'r32 earnbug2': ['GT11'], 'r32 viability': ['GT12'], 'r32 liverec': ['GT13'], 'r32 slicepick': ['GT14', 'GT28'], 'r32 txfinal': ['GT15'], 'r32 claimpost': ['GT15'], 'r32 uint': ['GT15'], 'r32 setupskip': ['GT15'], 'r32 giveup': ['GT15'], 'r32 entryidx': ['GT16'], 'r32 settled2': ['GT16'], 'r32 audit': ['GT17'], 'r32 g36audit': ['GT17'], 'r32a miners': ['GT18'], 'r32a recipe': ['GT18'], 'r32a withhold': ['GT19'],
           'r32a auditpay': ['GT19'], 'r32a setup': ['GT19'], 'r32a needs': ['GT19'], 'r32a digest': ['GT20'], 'r32a emission': ['GT20'],
           'r32a settle': ['GT20'], 'r32a commit': ['GT21'], 'r32a aindex': ['GT21'],
-          'r32a hexstr': ['GT16', 'GT21', 'GT22'], 'r32a windows': ['GT22'], 'r32a storagegas': ['GT23'], 'r32a ladderfees': ['GT24'], 'r32a relaunch': ['GT25'], 'r32a chainmined': ['GT26'], 'r32a gascache': ['GT27'], 'r32a needfirst': ['GT28']}
+          'r32a hexstr': ['GT16', 'GT21', 'GT22'], 'r32a windows': ['GT22'], 'r32a storagegas': ['GT23'], 'r32a ladderfees': ['GT24'], 'r32a relaunch': ['GT25'], 'r32a chainmined': ['GT26'], 'r32a gascache': ['GT27'], 'r32a needfirst': ['GT28'], 'r34 CRIT-06': ['GT8']}
 MUTATIONS = [
     ('audit', "        share = (int(bh.get('reward', 0)) + fees.get(int(bh.get('topoheight', -1)), 0)) // len(ms)", "        share = int(bh.get('reward', 0)) // 10", 'r32a chainmined: the block fees are left out of the share'),
     ('earn', '    for tier in ((targets or {}), {}):', '    for tier in ({}, {}):', 'r32a needfirst: the step needs are ignored by the rotation'),
@@ -841,8 +861,11 @@ MUTATIONS = [
     ('cycle', '    w = max(base, _m.ceil(calls * max(1.0, bpc)))', '    w = base', 'r32a windows: the commit window ignores the measured call latency'),
     ('earn', "        if name.startswith('mainnet-miner-') and name != keep and gtlib.stop_proc(run, name):", "        if name.startswith('mainnet-miner-x') and gtlib.stop_proc(run, name):", 'r32a miners: a SIGTERM leaves the recorded miners mining'),
     ('rlint', "            if not before.endswith('&&'):", '            if False:', 'r32a recipe: a `; touch DONE` recipe passes the lint'),
-    ('size', "        'f_withhold_deterred': rb * max(n - 1, 1) >= S,", "        'f_withhold_deterred': True,", 'r32a withhold: a prize above the reveal-bond bound passes'),
-    ('size', "        'g_audit_pays': n < 2 or B / (n - 1) >= AUDIT_CALLS_AUDITOR * fee_call,", "        'g_audit_pays': True,", 'r32a auditpay: an audit bounty below the auditor fees passes'),
+    ('size', "        'f_withhold_deterred': rb >= S,", "        'f_withhold_deterred': True,", 'r32a withhold: a prize above the reveal-bond bound passes'),
+    ('size', "    if rate_source(rows, want) != want:\n        return None, 0.0\n    cr = _cycle_audit().chain_rate(rows, counter=want)",
+     "    cr = _cycle_audit().chain_rate([dict(r, counter=want, launch=r.get('launch') or 'old') for r in rows], counter=want)",
+     'r34 CRIT-06: the old reward // 10 ticks feed the sizing rate'),
+    ('size', "        'g_audit_pays': n < 2 or B // (n - 1) - er >= AUDIT_CALLS_AUDITOR * fee_call,      # v3.2: net of efee_r", "        'g_audit_pays': True,", 'r32a auditpay: an audit bounty below the auditor fees passes'),
     ('size', '    extra = 0 if deployed else ladder_setup(fee_call, fee_install) - setup', '    extra = 0', 'r32a setup: the deploying step budgets only an amortised setup'),
     ('size', "            out['needs_atomic'] = {w: int(-(-v // (1 - SAFETY))) for w, v in big['viability']['spend_atomic'].items()}", '            pass', 'r32a needs: a refused step names no balance to earn'),
     ('atask', '    lines = [f"{b[\'height\']}:{b[\'hash\']}:{b[\'topoheight\']}:{hashlib.sha256(\'|\'.join(b.get(\'miners\') or []).encode()).hexdigest()}"', '    lines = [f"{b[\'height\']}:{b[\'hash\']}:{b[\'topoheight\']}"', 'r32a digest: the header answer ignores the miner keys'),
@@ -872,8 +895,8 @@ MUTATIONS = [
      "    if False:\n        return 'already', None", 'r32 earnbug2: already registered is an error'),
     ('earn', "            os.killpg(p.pid, signal.SIGTERM)", "            pass", 'r32 earnbug2: the register child survives a relaunch'),
     ('earn', "            run.event('pow_tick', wallet=name, tries=tries)", "            pass", 'r32 earnbug2: the grind shows no work'),
-    ('lib', "        if not bp.exists() or (newest and newest.stat().st_mtime > bp.stat().st_mtime):",
-     "        if not bp.exists():", 'r32 earnrun: an old binary is never found stale'),
+    ('lib', "        if bp.exists() and hp.is_file() and hp.read_text().strip() == source_hash(root, BIN_SOURCES[b]):",
+     "        if bp.exists():", 'r32 earnrun: an old binary is never found stale'),     # r34 GT-B18: the anchor follows the hash rule
     ('lib', "        gos = [f for f in src.glob('*.go') if not f.name.endswith('_test.go')]", "        gos = list(src.glob('*.go'))",
      'r32 earnrun: a test file makes the binary stale'),
     ('earn', "earn.log 2>&1 && touch earn.DONE", "earn.log 2>&1; touch earn.DONE", 'r32 earnrun: a crashed run ends the watch'),
@@ -888,9 +911,10 @@ MUTATIONS = [
      'r32 sizing: the safety margin is dropped'),
     ('size', "    if hours < 0.5:\n        return None, hours", "    if hours < 0:\n        return None, hours", 'r32 sizing: a 10-minute log counts as a measurement'),
     ('size', "        if hours <= MAX_HOURS:", "        if True:", 'r32 sizing: a slow measured rate still adds a wallet'),
-    ('ban', "    return hashlib.sha256(addr.strip().encode()).hexdigest()", "    return hashlib.sha256(addr.strip().encode()).hexdigest()[::-1]",
+    # r34 INF-P13: is_banned / scan_text compare by digests() (string, lower case, plain mainnet form, key hex)
+    ('ban', "    return bool(digests(addr) & hs)", "    return bool({d[::-1] for d in digests(addr)} & hs)",
      'r32 ban: the digest no longer matches the private file'),
-    ('ban', "            if digest(m.group(0)) in hs:\n                out.append(i)", "            if False:\n                out.append(i)",
+    ('ban', "            if digests(m.group(0)) & hs:\n                out.append(i)", "            if False:\n                out.append(i)",
      'r32 ban: scan_text never finds a banned address'),
     ('ban', "        raise BannedAddress(f'{what}: the address is on the private ban list (D-GT-2); refused')",
      "        raise BannedAddress(f'{what}: {addr} is on the private ban list (D-GT-2); refused')",
@@ -905,6 +929,7 @@ MUTATIONS = [
      "    bad = [x for x in ledger if x['source'] == 'none']", 'r32 ponzi: later-deposit funding is not flagged'),
     ('econ', "SOURCES_OK = {'own_principal', 'own_bond',", "SOURCES_OK = {'later_deposit', 'own_principal', 'own_bond',",
      'r32 ponzi: later deposits are an allowed source'),
+    ('econ', "    bad = bad + unbought\n", "    bad = bad\n", 'r32 ponzi: r34 N5-c, issuance without a buyer passes'),
     ('pipe', "    if re.search(r'UPDATE_SC_CODE', text, re.I):", "    if False:", 'r32 lint: an upgradable contract passes'),
     ('pipe', "            if 'LOAD(\"frozen\") != 0 THEN GOTO 900' not in body or", "            if False and",
      'r32 lint: a setter that ignores Freeze passes'),
@@ -964,6 +989,9 @@ def main(argv):
             for rel in COPY_DIRS:
                 shutil.copytree(ROOT / rel, Path(d) / rel, ignore=shutil.ignore_patterns('__pycache__', 'params_r32.json'))
             shutil.copytree(ROOT / 'dvm', Path(d) / 'dvm', ignore=shutil.ignore_patterns('*_test.go', 'testdata'))
+            (Path(d) / 'blockchain').mkdir(exist_ok=True)       # r34: econsim's ALT-N2-c / N7-d checks read these two sources
+            for f in ('transaction_execute.go', 'blockchain.go'):
+                shutil.copy(ROOT / 'blockchain' / f, Path(d) / 'blockchain' / f)
             (Path(d) / 'artifacts/src').mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / PATHS['page'], Path(d) / PATHS['page'])
             (Path(d) / PATHS[key]).write_text(text.replace(find, repl, 1), encoding='utf-8')

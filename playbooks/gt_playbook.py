@@ -61,8 +61,18 @@ class Playbook:
     def wport(self, name):
         return self.net['wallet_base'] + ROLES.index(name)
 
-    def wallet(self, name, m, p=None):
-        return rpc_call(f"127.0.0.1:{self.wport(name)}", m, p, timeout=120)
+    def wallet(self, name, m, p=None, key=None):
+        """r34 INF-G5: a write (transfer / scinvoke) is one HTTP attempt and carries the action's idempotency_key, so the
+        caller's retry loop resends the SAME key and a resend after a timeout answers the first txid."""
+        if key and m in gtlib.WALLET_WRITE_METHODS:
+            p = dict(p or {}, idempotency_key=key)
+        return rpc_call(f"127.0.0.1:{self.wport(name)}", m, p, timeout=120, retries=gtlib.wallet_retries(m))
+
+    def action_key(self, *parts):
+        """the idempotency key of one write action of this process (run id, process start, action sequence, parts)."""
+        self._seq = getattr(self, '_seq', 0) + 1
+        t0 = self.__dict__.setdefault('_t0', time.time())
+        return gtlib.idempotency_key(self.run.id, t0, self._seq, *parts)
 
     def addr(self, name):
         return self.run.state['wallets'][name]['address']
@@ -111,9 +121,10 @@ class Playbook:
             p['transfers'].append({'scid': '0' * 64, 'burn': int(dero), 'destination': self.addr('u2' if who != 'u2' else 'u1')})
         if asset:
             p['transfers'].append({'scid': asset[0], 'burn': int(asset[1])})
+        ik = self.action_key(who, scid, entry)      # r34 pre-flight: was `key`, which overwrote the contract key in the event
         for attempt in range(8):
             try:
-                txid = self.wallet(who, 'transfer', p)['txid']
+                txid = self.wallet(who, 'transfer', p, key=ik)['txid']
                 break
             except RuntimeError as e:
                 if attempt == 7:
@@ -130,10 +141,16 @@ class Playbook:
         if self.a.network == 'mainnet':
             self.run.event('chain_skip', note='mainnet: the user runs derod; read-only use of 127.0.0.1:10102')
             return
+        if self.a.network == 'testnet' and not self.a.dry_run:
+            # r34 INF-P8: this path used to fall through and start gt-simulator under the testnet label (with
+            # --http-address=None, NETWORKS['testnet']['explorer']); GT-B2 is CLOSED (D-GT-26), there is no gt-derod
+            raise SystemExit('--network testnet: the playbook does not start the isolated testnet itself; start it with '
+                             '`gt-testnet up` (testnet/gt-testnet, INF-P10), use --network sim, or --dry-run for the plan')
         if self.a.network == 'testnet':
-            cmd = [str(gtlib.BIN / 'gt-derod'), '--testnet', f'--data-dir={gtlib.GT_HOME}/testnet', f"--rpc-bind={self.net['daemon']}",
-                   f"--getwork-bind={self.net['getwork']}", '--p2p-bind=127.0.0.1:0', '--add-exclusive-node=127.0.0.1:1']
-            self.run.event('testnet_plan', cmd=' '.join(cmd), note='isolated testnet node (no peers); requires bin gt-derod')
+            # r34 INF-P10: the isolated testnet is testnet/gt-testnet (node0 RPC = NETWORKS['testnet']['daemon'])
+            cmd = [str(gtlib.BIN / 'gt-testnet'), 'up', f'--dir={gtlib.GT_HOME}/gt-testnet', f'--derod={gtlib.BIN / "derod"}',
+                   '--nodes=2', f"--port={int(self.net['getwork'].rsplit(':', 1)[1])}"]
+            self.run.event('testnet_plan', cmd=' '.join(cmd), note='isolated testnet (exclusive peering, loopback); stop: gt-testnet down --dir ...')
             if self.a.dry_run:
                 return
         if self.run.done('chain') and self.chain_alive():
@@ -199,7 +216,7 @@ class Playbook:
         todo = [n for n in ROLES if not self.registered(self.addr(n))]
         if not todo:
             return
-        gtlib.start_proc(self.run, 'boot-miner', [str(gtlib.BIN / 'gt-dero-miner'), f"--wallet-address={self.run.state['genesis']}",
+        gtlib.start_proc(self.run, 'boot-miner', [str(gtlib.miner_exe(self.a.network)), f"--wallet-address={self.run.state['genesis']}",
                                                   f"--daemon-rpc-address={self.net['getwork']}", '--mining-threads=1', '--testnet',
                                                   '--node-rpc-address=off', '--cpu-max=30'])
         for n in todo:
@@ -233,7 +250,7 @@ class Playbook:
 
     def miners(self, action):
         for n in MINERS:
-            argv = [str(gtlib.BIN / 'gt-dero-miner'), f'--wallet-address={self.addr(n) if n in self.run.state["wallets"] else "<" + n + ">"}',
+            argv = [str(gtlib.miner_exe(self.a.network)), f'--wallet-address={self.addr(n) if n in self.run.state["wallets"] else "<" + n + ">"}',
                     f"--daemon-rpc-address={self.net['getwork'] or '<user node getwork>'}", '--mining-threads=1',
                     f'--cpu-max={CPU_MAX[n]}', '--node-rpc-address=off'] + (['--testnet'] if self.net['testnet'] else [])
             if n in self.run.state['wallets']:
@@ -270,9 +287,11 @@ class Playbook:
             if not amt:
                 continue
             txid = None
+            key = self.action_key('m1', 'fund', n)
             for attempt in range(8):
                 try:
-                    txid = self.wallet('m1', 'transfer', {'transfers': [{'destination': self.addr(n), 'amount': amt * gtlib.base_unit()}], 'ringsize': 2})['txid']
+                    txid = self.wallet('m1', 'transfer', {'transfers': [{'destination': self.addr(n), 'amount': amt * gtlib.base_unit()}], 'ringsize': 2},
+                                       key=key)['txid']
                     break
                 except RuntimeError:
                     time.sleep(1.5)
@@ -285,6 +304,8 @@ class Playbook:
         P = gtlib.PARAMS[self.a.network]
         code_dir = gtlib.ROOT / 'gametheory' / 'contracts'
         for key, f in CONTRACTS.items():
+            if key == 'attest':                              # R34c: --attest-version 4 installs gt_attest v4 (a NEW SCID)
+                f = gtlib.attest_src(self.attest_version())
             code = (code_dir / f).read_text()
             if banguard.scan_text(code):
                 raise banguard.BannedAddress(f'{f}: a banned address in the contract')
@@ -298,7 +319,8 @@ class Playbook:
                 continue
             if key in self.run.state['scids']:
                 continue
-            txid = self.wallet('m1', 'transfer', {'sc': base64.b64encode(code.encode()).decode(), 'ringsize': 2, 'transfers': []})['txid']
+            txid = self.wallet('m1', 'transfer', {'sc': base64.b64encode(code.encode()).decode(), 'ringsize': 2, 'transfers': []},
+                               key=self.action_key('m1', 'install', f))['txid']
             self.wait_tx(txid)
             self.run.state['scids'][key] = txid
             self.run.save()
@@ -310,6 +332,10 @@ class Playbook:
         self.wait_height(self.height() + 2)
         a = P['attest']
         self.invoke('m1', 'attest', 'SetParams', [arg_u(k, a[k]) for k in ('bond', 'reward', 'window', 'commitw', 'revealw', 'maxmb', 'slash', 'minstake')])
+        mf = getattr(self.a, 'attest_minfrom', None)
+        if self.attest_version() >= 4:                     # AUD-ATT4-R1-01: v4 lowest claimable height, frozen with the rules
+            mf = gtlib.minfrom_ok(1 if mf is None else mf, self.height())   # AUD-ATT4-R2-02: Freeze refuses 0; <= height
+            self.invoke('m1', 'attest', 'SetMinFrom', [arg_u('h', int(mf))])
         s = P['service']
         self.invoke('m1', 'service', 'SetParams', [arg_u(k, s[k]) for k in ('fee', 'rho', 'boost', 'epoch', 'minmat')])
         z = P['prize']
@@ -322,14 +348,25 @@ class Playbook:
         v, _ = self.sc_vars('attest')
         if int(v.get('frozen', 0)) != 1 or int(v.get('window', 0)) != a['window']:
             raise RuntimeError('attest parameters not applied')
+        if self.attest_version() >= 4 and mf and int(v.get('minfrom', -1)) != int(mf):
+            raise RuntimeError('attest v4 minfrom not applied')
         self.run.mark('deploy')
 
-    # the off-chain verifier every honest challenger and juror runs: count the miniblocks an address mined in a range
+    def attest_version(self):
+        return int(getattr(self.a, 'attest_version', 3) or 3)
+
+    def vote_commit(self, i, vote, salt, j):
+        """the juror commit of the installed gt_attest version: v3 unchanged; v4 binds HEX(SCID()) (R34c GT-B44)."""
+        scid = self.run.state['scids']['attest'] if self.attest_version() >= 4 else None
+        return gtlib.commit_vote(i, vote, salt, self.addr(j), scid=scid)
+
+    # the off-chain verifier every honest challenger and juror runs: count the miniblocks an address mined in a range.
+    # R34c GT-B60 (settled): normal miniblocks only; the final slot 9 is the integrator, not a miner (gtlib.m1_slots).
     def count_miniblocks(self, address, lo, hi):
         n = 0
         for h in range(lo, hi + 1):
             bh = self.daemon('DERO.GetBlock', {'height': h})['block_header']
-            n += sum(1 for m in bh.get('miners', []) if m == address)
+            n += sum(1 for m in gtlib.m1_slots(bh.get('miners', [])) if m == address)
         return n
 
     def game_attest(self):
@@ -339,11 +376,13 @@ class Playbook:
         h = self.height()
         lo, hi = max(2, h - 60), h - 3
         claims = {}
+        sv0, _ = self.sc_vars('attest')
         for n in MINERS:
             true_k = self.count_miniblocks(self.addr(n), lo, hi)
             k = min(true_k, (hi - lo + 1) * P['maxmb'])
             if n == 'm3':                                     # the scripted dishonest strategy: inflate by 50 %
                 k = min(max(true_k + 1, int(true_k * 1.5) + 1), (hi - lo + 1) * P['maxmb'])
+            k = gtlib.claim_k_cap(k, sv0, P['bond'])          # AUD-ATT4-R5-01: v4 refuses cb above maxcb
             if k == 0:
                 k = 1 if n == 'm3' else 0
             if k == 0:
@@ -382,7 +421,7 @@ class Playbook:
                 vote = truth if j != 'j3' else rng.randint(0, 1)          # j3: a lazy juror votes at random
                 salt = gtlib.new_password()
                 votes[(i, j)] = (vote, salt)
-                self.invoke(j, 'attest', 'CommitVote', [arg_u('i', i), arg_s('h', gtlib.commit_vote(i, vote, salt, self.addr(j)))], wait=False)  # R33 GT-A08: address-bound
+                self.invoke(j, 'attest', 'CommitVote', [arg_u('i', i), arg_s('h', self.vote_commit(i, vote, salt, j))], wait=False)  # R33 GT-A08: address-bound (v4: + SCID)
                 time.sleep(1)
         if challenged:
             # R33 GT-A07: votes are committed until claim height + window + commitw, revealed in the next revealw
@@ -402,6 +441,9 @@ class Playbook:
         for i in challenged:
             for j in ('j1', 'j2', 'j3'):
                 self.invoke(j, 'attest', 'ClaimJuror', [arg_u('i', i)], wait=False)
+                time.sleep(1)
+            if self.attest_version() >= 4:                   # R34c GT-B43: v4 pays challengers by pull
+                self.invoke('chal', 'attest', 'ClaimChallenger', [arg_u('i', i)], wait=False)
                 time.sleep(1)
         self.wait_height(self.height() + 4)
         # jurors withdraw their stakes (an incoherent or unrevealed vote was slashed ceil(slash %) per dispute)
@@ -430,13 +472,20 @@ class Playbook:
                 time.sleep(1)
         self.wait_height(self.height() + 4)
         e = self.height() // P['epoch']
-        docs = 0
+        docs, notes = 0, []
+        # r34 gt_service v3 (SV-01 / GT-B6): Commit(h) with the fee, then Notarize(doc, salt) without a deposit, at
+        # least 1 block after the commit and within rw (200) blocks of it
         for n in ('m1', 'm2', 'u1', 'u2', 'u1', 'm1'):
-            doc = gtlib.commit_num(docs, f'{self.run.id}-{n}')[:32]
-            self.invoke(n, 'service', 'Notarize', [arg_s('doc', doc)], dero=P['fee'], wait=False)
+            doc, salt = gtlib.commit_num(docs, f'{self.run.id}-{n}')[:32], gtlib.new_password()
+            self.invoke(n, 'service', 'Commit', [arg_s('h', gtlib.service_commit_v3(doc, self.addr(n), salt))], dero=P['fee'], wait=False)
+            notes.append((n, doc, salt))
             docs += 1
             time.sleep(1)
-        self.invoke('sponsor', 'service', 'Sponsor', dero=5 * P['fee'])
+        self.invoke('sponsor', 'service', 'Sponsor', dero=5 * P['fee'])     # waited: final + 2 blocks, after every Commit
+        for n, doc, salt in notes:
+            self.invoke(n, 'service', 'Notarize', [arg_s('doc', doc), arg_s('salt', salt)], wait=False)
+            time.sleep(1)
+        self.wait_height(self.height() + 4)
         e_now = self.height() // P['epoch']
         self.wait_height((max(e, e_now) + 1) * P['epoch'] + 1, timeout=900)
         claimed = []
@@ -471,7 +520,8 @@ class Playbook:
         for n, amt in entrants.items():
             num, salt = random.Random(n + self.run.id).randrange(1 << 60), gtlib.new_password()
             secrets_[n] = (num, salt)
-            self.invoke(n, 'prize', 'Enter', [arg_s('commit', gtlib.commit_num(num, salt))], dero=amt + P['rbond'] + P.get('fee', 1000), wait=False)  # R33 GT-A06: the entry fee
+            self.invoke(n, 'prize', 'Enter', [arg_s('commit', gtlib.commit_num_v3(num, salt, self.addr(n)))],   # r34 v3 P3: bound to the entrant
+                        dero=amt + P['rbond'] + P.get('fee', 1000), wait=False)  # R33 GT-A06: the entry fee
             time.sleep(1)
         self.wait_height(self.height() + 4)
         v, _ = self.sc_vars('prize')
@@ -541,8 +591,12 @@ class Playbook:
                 rep['checks'].append({'check': 'M1 the inflating m3 lost its bond (game net <= -0.9 x bond; mined omits fee shares)',
                                       'ok': rep['wallets']['m3']['game_net'] <= -0.9 * b3})
                 av = rep['sc'].get('attest', {})
-                rep['checks'].append({'check': 'M1 conservation: the attest SC keeps only rounding dust (<= 10 atomic) after every payout',
-                                      'ok': int(av.get('balance', 99)) <= 10})
+                # r34d AUD-ATT4-R3-01: v4 BURNS the loser part of the bond (it stays in the SC as 'burned', never sent),
+                # so on v4 the dust is what the SC holds above burned
+                burned = int(av.get('vars', {}).get('burned', 0) or 0) if self.attest_version() >= 4 else 0
+                rep['checks'].append({'check': 'M1 conservation: the attest SC keeps only rounding dust (<= 10 atomic) after every payout'
+                                      + (' (v4: above burned)' if self.attest_version() >= 4 else ''),
+                                      'ok': int(av.get('balance', 99)) - burned <= 10})
                 rep['checks'].append({'check': 'M1 the verifier-challenger profited (game net >= bond/2 - fees)',
                                       'ok': rep['wallets']['chal']['game_net'] >= b3 // 2 - 100000})
             pv = rep['sc'].get('prize', {}).get('vars', {})
@@ -596,6 +650,9 @@ def main(argv):
     ap.add_argument('--mainnet-confirm', action='store_true', help='USER ONLY: allow mainnet spends / miner start-stop')
     ap.add_argument('--keep', action='store_true', help='all: leave the chain, wallets and miners running')
     ap.add_argument('--mine-seconds', type=int, default=60)
+    ap.add_argument('--attest-minfrom', type=int, default=None, help='AUD-ATT4-R1-01: v4 only, SetMinFrom(h) before Freeze')
+    ap.add_argument('--attest-version', type=int, choices=sorted(gtlib.ATTEST_SRC), default=3,
+                    help='R34c: 4 installs gametheory/contracts/r34/gt_attest_v4.bas (v4 commit format, ClaimChallenger)')
     a = ap.parse_args(argv)
     if a.network == 'mainnet' and not a.dry_run and not a.mainnet_confirm:
         print('mainnet without --dry-run needs --mainnet-confirm (a user action, D-GT-1); running as --dry-run')
@@ -632,6 +689,8 @@ def main(argv):
             time.sleep(3)
         if a.cmd in ('all', 'report'):
             rep = pb.report()
+        if a.cmd == 'all' and a.keep and not a.dry_run and a.network != 'mainnet':
+            pb.miners('start')             # R34f: --keep leaves the miners running (its help); the report needed them stopped
         if (a.cmd == 'all' and not a.keep) or a.cmd == 'stop' or (a.cmd == 'chain' and a.sub == 'stop'):
             if not a.dry_run:
                 pb.stop_all()

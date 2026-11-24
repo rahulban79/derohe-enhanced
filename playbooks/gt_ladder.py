@@ -46,12 +46,12 @@ def names_for(n):
     return [f'm{i}' for i in range(1, n + 1)]
 
 
-def earn_cmd(names, mdir):
+def earn_cmd(names, mdir, max_hours=48):
     """the earn command line for these wallets (DONE only on success, recipe_lint). --rebuild: gtlib.stale_bins compares
     file times, and a source file the pipeline only touched (cmd/dero-miner/hsreport_r30.go at 16:17, content as committed)
     made the relaunched earn refuse every minute (r32a 2026-11-15 23:10). Pure."""
     return (f"cd {ROOT} && nice -n 15 python3 -I playbooks/gt_earn.py --wallet {','.join(names)} --mainnet-confirm "
-            f"--threads 8 --cpu-max 80 --target-dero {EARN_TARGET_DERO} --max-hours 48 --rebuild >> {mdir}/earn.log 2>&1 "
+            f"--threads 8 --cpu-max 80 --target-dero {EARN_TARGET_DERO} --max-hours {max_hours:g} --rebuild >> {mdir}/earn.log 2>&1 "
             f"&& touch {mdir}/earn.DONE")
 
 
@@ -143,8 +143,10 @@ def main(argv):
     run = gtlib.Run(f'{RUN_ID}-driver', 'mainnet', mainnet_confirm=True)
     st = run.state.setdefault('ladder', {'done': [], 'fails': {}})
     mdir = gtlib.GT_HOME / 'mainnet'
-    for n in range(a.lo, a.hi + 1):
+    n = a.lo
+    while n <= a.hi:                     # r34 INF-P7: a failed (or rc 7) step is retried, never skipped for step n + 1
         if n in st['done']:
+            n += 1
             continue
         names = names_for(n)
         while True:
@@ -168,7 +170,7 @@ def main(argv):
         pf = run.dir / f'plan_n{n}.json'
         pf.write_text(json.dumps(plan, indent=1, sort_keys=True) + '\n')
         run.event('ladder_step_start', n=n, plan=plan['plan'])
-        before = set((ROOT / 'harness/runtime').glob('gt_cycle_mainnet_*.json'))
+        before = set(gtlib.runtime_records('gt_cycle_mainnet_*.json'))      # r34 INF-H4: the tree and the record outbox
         r = subprocess.run(['nice', '-n', '15', sys.executable, '-I', str(ROOT / 'playbooks/gt_cycle.py'), '--network', 'mainnet',
                             '--wallets', ','.join(names), '--mainnet-confirm', '--rebuild', '--plan', str(pf), '--run-id', RUN_ID],
                            cwd=ROOT, capture_output=True, text=True)
@@ -183,7 +185,7 @@ def main(argv):
                 run.event('ladder_gave_up', n=n)
                 return 4
             continue
-        new = sorted(set((ROOT / 'harness/runtime').glob('gt_cycle_mainnet_*.json')) - before)
+        new = sorted(set(gtlib.runtime_records('gt_cycle_mainnet_*.json')) - before, key=lambda q: q.name)
         if new:   # r32a step 3: the audit needs an earn tick AFTER the record (it bounds the mining window); wait <= 10 min
             meas = json.loads(new[-1].read_text()).get('measured_at', '')
             ef = gtlib.GT_HOME / 'runs' / EARN_RUN / 'events.jsonl'
@@ -193,14 +195,24 @@ def main(argv):
                     break
                 time.sleep(10)
             au = subprocess.run([sys.executable, '-I', str(ROOT / 'harness/gametheory/cycle_audit.py'), '--record',
-                                 str(new[-1].relative_to(ROOT)), '--run', RUN_ID], cwd=ROOT, capture_output=True, text=True)
+                                 str(new[-1]), '--run', RUN_ID], cwd=ROOT, capture_output=True, text=True)
             (run.dir / f'audit_n{n}.json').write_text(au.stdout)
             run.event('ladder_step_audited', n=n, record=new[-1].name, rc=au.returncode)
         st['done'].append(n)
         run.save()
         run.event('ladder_step_done', n=n)
+    clear_targets(mdir)                  # r34 GT-B12: a finished ladder leaves no earn_targets.json behind
     run.event('ladder_done', steps=st['done'])
     return 0
+
+
+def clear_targets(mdir):
+    """remove <mdir>/earn_targets.json (gt_earn then falls back to its global target); True if one was removed."""
+    p = Path(mdir) / 'earn_targets.json'
+    if p.exists():
+        p.unlink()
+        return True
+    return False
 
 
 if __name__ == '__main__':

@@ -11,8 +11,18 @@ what is left. The residue must be empty, or consist only of entries in ALLOWED, 
 reviewed, named construct with the reason it cannot change state. New non-test files in those
 packages may only define identifiers that are used inside an ALLOWED construct.
 
-  python3 harness/consensus_guard.py [--base bf274e5] [--json out.json]
+  python3 harness/consensus_guard.py [--base bf274e5] [--json out.json] [--prove]
   exit 0 = logging-only (or allowed), 5 = a consensus-visible change was found
+
+Proof hooks an ALLOWED entry may carry (each is checked whenever the entry is used):
+  reach                 no consensus code outside the chain can call the named function
+  assigned              every non-test assignment of a name is under a path prefix
+  no_consensus_callers  no non-test call of these functions sits in a consensus package (r34)
+  writers               every non-test write matching a regex is inside the listed file:function (r34)
+  grep_absent           a regex matches no non-test line under the listed prefixes (r34)
+  pinned                a file's normalised text has the reviewed sha256 (r34)
+  identity              differential/KAT tests that prove the construct identical (pkg:TestName); the guard checks
+                        they exist, and --prove runs them (nice -n 15 go test) (r34)
 """
 import argparse, json, re, subprocess, sys
 from pathlib import Path
@@ -21,9 +31,14 @@ ROOT = Path(__file__).resolve().parent.parent
 DEP_FILES = ('go.mod', 'go.sum', 'go.work', 'go.work.sum')
 BUILD_INPUTS = ('*.go', '*.s', '*.S', '*.h', '*.c', '*.cc', '*.cpp', '*.m', '*.syso', 'vendor', *DEP_FILES)
 CONSENSUS = ('blockchain/', 'dvm/', 'transaction/', 'cryptography/', 'block/', 'astrobwt/', 'pow/', 'premine/',
-             'config/', 'proof/', 'rpc/')
+             'config/', 'proof/', 'rpc/', 'globals/')  # globals/: INF-H11 (r34), blockchain reads globals.Time()
 # config/version.go's build metadata (after '+') identifies a binary; semver ignores it and the
 # handshake compares only Major/Minor/Patch/Pre (p2p/rpc_handshake.go Verify_Handshake)
+# r34: every non-test write into a parsed SmartContract / Function / side table (the values the dvm-r34 caches share)
+R34_WRITERS = {r'\.(Functions|Lines|LinesNumberIndex)\[[^]]*\]\s*=[^=]|\.(LineNumbers|Params)\s*=[^=]|\b(f|r34)\.(lines|slots)\s*=[^=]':
+               ['dvm/dvm.go:parse_function_line',   # the parser: the only writer of a contract it is building
+                'dvm/r34_perf.go:seal',              # the side table, at End Function, inside the parser
+                'dvm/r34_perf.go:r34StripSC']}       # a test hook: writes a fresh copy, never the parsed value
 ALLOWED = {
     'find-blocks-empty-guard': {
         'lines': ['if len(topos_start) == 0 || len(topos_end) == 0 {', 'return nil', '}'],
@@ -101,6 +116,245 @@ ALLOWED = {
                'rpc.FormatMoney* or rpc.Entry (grep, r29 decisions rec/b144_callers.txt), and a string result '
                'feeds no hash, serialisation or validity check',
     },
+    # ---- r34 dvm-perf (D-GT-36; D-21 NON-CONSENSUS). Each construct makes the DVM do the same work faster: same lines in
+    # the same order, same ConsumeGas calls, same panics and error texts, same data-tree writes and transfers. Proof hooks:
+    #   identity  the differential tests: TestR34DiffCorpus runs every .bas in the tree (current + r33/), the R31 fuzz
+    #             seeds and Go fuzz-cache corpora, and the mainnet contracts read with DERO.GetSC on the legacy paths and
+    #             on the R34 paths (cold and warm caches) and compares gas, storage gas, success, error text, every
+    #             data-tree write and every transfer; the same test built from the pre-R34 tree gives a byte-identical
+    #             outcome file (run recipe in dvm/r34_diff_test.go). `--prove` runs them.
+    #   assigned  r34Legacy (the test-only switch to the old code) is never assigned outside tests: production always
+    #             takes the R34 path, and the legacy branch is the old code kept verbatim for the differential.
+    #   writers   the cached values are never written after parsing: SmartContract/Function maps and slices are written
+    #             only by the parser, and no dvm code assigns to a go/ast node.
+    #   pinned    the new helper file is the reviewed text (sha256 of its normalised lines).
+    'dvm-r34-p1-lazy-parse-pos': {
+        'files': ['dvm/dvm.go'],
+        'lines': ['var pos string', 'if r34Legacy {', 'pos = s.Position.String()', '}',
+                  'if !r34Legacy {', 'pos = s.Position.String()', '}'],
+        'minus': ['pos := s.Position.String()'],
+        'why': 'ParseSmartContract built the position text for every token but returns it only on the in-loop error '
+               'return; it is now built at that return from the same s.Position (no Scan in between). The other '
+               'returns returned the zero named result before (the loop variable shadowed it) and still do',
+        'assigned': {'r34Legacy': 'dvm/r34_perf.go'},
+        'identity': ['dvm:TestR34DiffParse', 'dvm:TestR34DiffCorpus'],
+    },
+    'dvm-r34-p2-readsc-cache': {
+        'files': ['dvm/sc.go'],
+        'lines': ['sc, pos, err := parseSCCached(v.ValueString)'],
+        'minus': ['sc, pos, err := ParseSmartContract(v.ValueString)'],
+        'why': 'ReadSC re-parsed the stored source on every SC_CALL; ParseSmartContract is a pure function of the '
+               'source, a successful parse is cached by the exact source (errors are not cached; bounded, mutex-guarded, '
+               'dropped wholesale when full). UPDATE_SC_CODE changes the source, so the key',
+        'writers': R34_WRITERS,
+        'identity': ['dvm:TestR34DiffParse', 'dvm:TestR34CacheConcurrent', 'dvm:TestR34DiffCorpus'],
+    },
+    'dvm-r34-p3-expr-cache': {
+        'files': ['dvm/dvm.go'],
+        'lines': ['expr, err1 := parseExprCached(replacer.Replace(strings.Join(line, " ")))'],
+        'minus': ['expr, err1 := parser.ParseExpr(replacer.Replace(strings.Join(line, " ")))', 'import "go/parser"'],
+        'why': 'go/parser.ParseExpr is a pure function of its input (a fresh FileSet per call); a successful parse is '
+               'cached by the exact string (bounded, mutex-guarded). Gas and the line/eval counters are charged by the '
+               'interpreter, not the parser, so the same ConsumeGas calls happen in the same order',
+        'grep_absent': {r'\b(exp|expr)\.(Args|X|Y|Fun|Op|Value|Kind|Name|Lparen|Rparen|Ellipsis)\s*(\[[^]]*\])?\s*=[^=]': ['dvm/']},
+        'identity': ['dvm:TestR34DiffRandomExpressions', 'dvm:TestR34DiffCorpus'],
+    },
+    'dvm-r34-p4-type-switch': {
+        'files': ['dvm/dvm.go'],
+        'lines': ['const (', 'r34TNil = iota', 'r34TUint64', 'r34TString', 'r34TOther', ')',
+                  'func r34TypeClass(x interface{}) int {', 'switch x.(type) {', 'case nil:', 'return r34TNil',
+                  'case uint64:', 'return r34TUint64', 'case string:', 'return r34TString', '}', 'return r34TOther', '}',
+                  'leftString := false', 'if r34Legacy {', '}', 'leftString = fmt.Sprintf("%T", left) == "string"',
+                  '} else {', 'lc, rc := r34TypeClass(left), r34TypeClass(right)',
+                  'if lc == r34TString && rc == r34TUint64 {', 'return left.(string) + strconv.FormatUint(right.(uint64), 10)',
+                  '}', 'same := lc == rc', 'if lc == r34TOther || rc == r34TOther {',
+                  'same = fmt.Sprintf("%T", left) == fmt.Sprintf("%T", right)', '}', 'if !same {',
+                  'panic(fmt.Sprintf("Expressions cannot be different type(String/Uint64) left (val %+v %+v) right (%+v %+v)", left, exp.X, right, exp.Y))',
+                  '}', 'leftString = lc == r34TString', 'if leftString {'],
+        'minus': ['if fmt.Sprintf("%T", left) == "string" {'],
+        'why': 'eval returns only uint64, string or nil; for those a type switch gives the same equalities as the %T '
+               'strings "uint64"/"string"/"<nil>", any other type falls back to the %T comparison, and '
+               'strconv.FormatUint(x, 10) is the text of fmt.Sprintf("%d", x); the panic text is unchanged',
+        'assigned': {'r34Legacy': 'dvm/r34_perf.go'},
+        'identity': ['dvm:TestR34DiffRandomExpressions', 'dvm:TestR34DiffCorpus'],
+    },
+    'dvm-r34-p5-one-locals-lookup': {
+        'files': ['dvm/dvm.go'],
+        'lines': ['if !r34Legacy {', 'v, ok := dvm.Locals[exp.Name]', 'if !ok {',
+                  'panic(fmt.Sprintf("function name \\"%s\\", variable name \\"%s\\" is used without definition", dvm.f.Name, exp.Name))',
+                  '}', 'switch v.Type {', 'case Uint64:', 'return v.ValueUint64', 'case String:', 'return v.ValueString',
+                  'default:', 'panic("unexpected data type")', '}', '}'],
+        'minus': [],
+        'why': 'one Locals map read instead of three for an identifier: the same value, the same two panics',
+        'assigned': {'r34Legacy': 'dvm/r34_perf.go'},
+        'identity': ['dvm:TestR34DiffRandomExpressions', 'dvm:TestR34DiffCorpus'],
+    },
+    'dvm-r34-p6-line-expr-memo': {
+        'files': ['dvm/dvm.go'],
+        'lines': ['expr := dvm.r34Expr()', 'if expr == nil {', 'if expr, err = parseExprCached(strings.Join(line[2:], " ")); err != nil {',
+                  'return', '}', 'dvm.r34Remember(expr)'] +
+                 ['expr := dvm.r34Expr()', 'if expr == nil {',
+                  'if expr, err = parseExprCached(replacer.Replace(strings.Join(line, " "))); err != nil {', 'return', '}',
+                  'dvm.r34Remember(expr)'] * 2,
+        'minus': ['expr, err := parser.ParseExpr(strings.Join(line[2:], " "))',
+                  'expr, err := parser.ParseExpr(replacer.Replace(strings.Join(line, " ")))',
+                  'expr, err := parser.ParseExpr(replacer.Replace(strings.Join(line, " ")))'] + ['if err != nil {', 'return'] * 3,
+        'why': 'LET/IF/RETURN: the string each line hands to the parser is a pure function of that line (a fixed '
+               'sub-slice, with or without `replacer` exactly as before), each line has one class and so one parse '
+               'site; the parsed tree is kept in the line slot of its Function (r34_perf.go), so a warm line skips '
+               'Join + Replace + the cache lookup. The checks before the parse run in the same order; the LET site '
+               'still does not apply `replacer` (DVM-C2 is preserved, not fixed)',
+        'writers': R34_WRITERS,
+        'identity': ['dvm:TestR34DiffEdges', 'dvm:TestR34DiffCorpus'],
+    },
+    'dvm-r34-p8-line-index-dispatch': {
+        'files': ['dvm/dvm.go'],
+        'lines': ['r34 *r34Func', 'r34f *r34Func', 'r34idx uint64',
+                  'if !r34Legacy {', 'f.r34 = &r34Func{}', '}',
+                  'if (*function).r34 != nil {', '(*function).r34.seal()', '}',
+                  'if (*function).r34 != nil {', '(*function).r34.lines = append((*function).r34.lines, line_copy)', '}',
+                  'if !r34Legacy {', 'dvm.r34f = function_call.r34', '}',
+                  'if i.r34f != nil {', 'return i.r34IncrementIP(newip)', '}', '}',
+                  'if i.r34f != nil {', 'switch i.r34Kind(line) {',
+                  'case r34KDim:', 'newIP, err = i.interpret_DIM(line[1:])', 'case r34KLet:', 'newIP, err = i.interpret_LET(line[1:])',
+                  'case r34KGoto:', 'newIP, err = i.interpret_GOTO(line[1:])', 'case r34KIf:', 'newIP, err = i.interpret_IF(line[1:])',
+                  'case r34KReturn:', 'newIP, err = i.interpret_RETURN(line[1:])', 'case r34KPrint:',
+                  'newIP, err = i.interpret_PRINT(line[1:])', 'default:', 'expr := i.r34Expr()', 'if expr == nil {',
+                  'var err1 error', 'if expr, err1 = parseExprCached(replacer.Replace(strings.Join(line, " "))); err1 != nil {',
+                  'err = err1', 'return', '}', 'i.r34Remember(expr)', '}', 'if _, ok := expr.(*ast.CallExpr); !ok {',
+                  'return fmt.Errorf("not a function call line %+v\\n", line)', '}', 'i.eval(expr)', '}',
+                  'goto r34_dispatched', 'r34_dispatched:'],
+        'minus': [],
+        'why': 'the interpreter keeps the index of the current line: a fall-through reads lines[index+1] (== '
+               'Lines[LineNumbers[index+1]], appended side by side by parse_function_line) instead of two map lookups, a '
+               'GOTO does one LinesNumberIndex lookup (the same key set as Lines); the line class is the EqualFold chain '
+               'in its order, computed once per line, and dispatches to the same handlers with the same arguments; the '
+               'call-line default is the old code plus the P6 memo. Same lines in the same order, same error texts, same '
+               'Monitor_lines_interpreted increments, the same `goto try_again` on an empty line (DVM-S1 preserved). A '
+               'Function not built by ParseSmartContract (r34 == nil) runs the old stepping',
+        'assigned': {'r34Legacy': 'dvm/r34_perf.go'},
+        'writers': R34_WRITERS,
+        'identity': ['dvm:TestR34DiffEdges', 'dvm:TestR34DiffParse', 'dvm:TestR34DiffCorpus'],
+    },
+    'dvm-r34-p9-uint-args': {
+        'files': ['dvm/dvm.go'],
+        'lines': ['if u, isU := value.(uint64); isU && !r34Legacy {', 'variable.ValueUint64 = u',
+                  '} else if variable.ValueUint64, err = strconv.ParseUint(value.(string), 0, 64); err != nil {',
+                  'if u, isU := value.(uint64); isU && !r34Legacy {', 'variable.ValueString = strconv.FormatUint(u, 10)',
+                  '} else {', '}', 'if r34Legacy {', '} else {', 'arguments[p.Name] = dvm.eval(exp.Args[i]).(uint64)', '}'],
+        'minus': ['if variable.ValueUint64, err = strconv.ParseUint(value.(string), 0, 64); err != nil {'],
+        'why': 'a uint64 argument of an internal call is passed as the value, not as fmt.Sprintf("%d") text re-read with '
+               'ParseUint(s, 0, 64) (identity for every uint64); a duplicate parameter name can hand that value to a '
+               'String parameter, which gets FormatUint(u, 10), the old text',
+        'assigned': {'r34Legacy': 'dvm/r34_perf.go'},
+        'identity': ['dvm:TestR34DiffEdges', 'dvm:TestR34DiffCorpus'],
+    },
+    'dvm-r34-p9-uint-args-sc': {
+        'files': ['dvm/sc.go'],
+        'lines': ['params[p.Name] = r34UintArg(state.Assets[zerohash])',
+                  'params[p.Name] = r34UintArg(SCDATA.Value(p.Name, rpc.DataUint64).(uint64))'],
+        'minus': ['params[p.Name] = fmt.Sprintf("%d", state.Assets[zerohash])',
+                  'params[p.Name] = fmt.Sprintf("%d", SCDATA.Value(p.Name, rpc.DataUint64).(uint64))'],
+        'why': 'Execute_sc_function hands uint64 entrypoint arguments (SCDATA uint64 and "value") to the interpreter as '
+               'values; runSmartContract_internal turns them into the same Variable (dvm-r34-p9-uint-args)',
+        'identity': ['dvm:TestR34DiffEdges', 'dvm:TestR34DiffCorpus'],
+    },
+    'dvm-r34-p7-lower-memo': {
+        'files': ['dvm/dvm_functions.go'],
+        'lines': ['if func_data_array, ok := func_table[r34ToLower(func_name)]; ok {'],
+        'minus': ['if func_data_array, ok := func_table[strings.ToLower(func_name)]; ok {', 'import "strings"'],
+        'why': 'strings.ToLower of a builtin name is memoised by name (sync.Map, bounded): the same key, so the same '
+               'func_table entry, Range check and ComputeCost charge',
+        'identity': ['dvm:TestR34DiffEdges', 'dvm:TestR34DiffCorpus'],
+    },
+    'dvm-r34-perf-helpers': {
+        'files': ['dvm/r34_perf.go'],
+        'lines': [],
+        'why': 'the helper file of the dvm-r34-* constructs (caches, side table, line stepping, test hooks); its '
+               'identifiers are used only inside those constructs, and its text is pinned',
+        'pinned': {'dvm/r34_perf.go': 'dd6bc663a3038fd478a12f6637487be43068774bca56f300bd6bfe2a6a028e0a'},
+        'assigned': {'r34Legacy': 'dvm/r34_perf.go'},
+    },
+    # ---- INF-H11 (r34): globals/ joins the guarded scope (blockchain reads globals.Time() in the future-block check and
+    # in miner_block.go). Its changes since bf274e5 (r20, r27, r28) are each a reviewed construct.
+    'globals-r20-ntp-offset-atomic': {
+        'files': ['globals/globals.go'],
+        'lines': ['import "sync/atomic"', 'var ntp_in_sync uint32',
+                  'func SetClockOffsetNTP(d time.Duration) {', 'atomic.StoreInt64((*int64)(&ClockOffsetNTP), int64(d))',
+                  'atomic.StoreUint32(&ntp_in_sync, 1)', '}', 'func SetClockOffsetP2P(d time.Duration) {',
+                  'atomic.StoreInt64((*int64)(&ClockOffsetP2P), int64(d))', '}', 'func ntp_offset() (time.Duration, bool) {',
+                  'if TimeIsInSyncNTP || atomic.LoadUint32(&ntp_in_sync) == 1 {',
+                  'return time.Duration(atomic.LoadInt64((*int64)(&ClockOffsetNTP))), true', '}', 'return 0, false', '}',
+                  'if off, ok := ntp_offset(); ok {', 'return time.Now().Add(off)',
+                  'if off, ok := ntp_offset(); ok {', 'return time.Now().Add(off)',
+                  'return time.Duration(atomic.LoadInt64((*int64)(&ClockOffsetNTP)))',
+                  'return time.Duration(atomic.LoadInt64((*int64)(&ClockOffsetP2P)))'],
+        'minus': ['if TimeIsInSyncNTP {', 'return time.Now().Add(ClockOffsetNTP)'] * 2 + ['return ClockOffsetNTP', 'return ClockOffsetP2P'],
+        'why': 'r20: the NTP goroutine stored ClockOffsetNTP and then TimeIsInSyncNTP = true (bf274e5 p2p/timecheck.go:80-84) '
+               'while Time() read both unsynchronised; SetClockOffsetNTP now stores the offset and then ntp_in_sync = 1 '
+               'atomically at that same point (p2p/timecheck.go), and nothing else assigns TimeIsInSyncNTP or the offsets '
+               '(ASSIGNED), so `TimeIsInSyncNTP || ntp_in_sync == 1` is the old flag and Time()/TimeSkipP2P() return the '
+               'same time. (The VALUE of the NTP offset, the r19 median in p2p/timecheck.go, is outside this scope.)',
+        'assigned': {'TimeIsInSyncNTP': 'globals/', 'ClockOffsetNTP': 'globals/', 'ClockOffsetP2P': 'globals/', 'ntp_in_sync': 'globals/'},
+        'identity': ['globals:TestR27TimeOffsetRules', 'globals:TestR27ClockOffsetRace'],
+    },
+    'globals-r27-getoffset-display': {
+        'files': ['globals/globals.go'],
+        'lines': ['if TimeIsInSync {', 'return 0', '}', 'off, _ := ntp_offset()', 'return off'],
+        'minus': ['return time.Now().Sub(Time())'],
+        'why': 'r27: GetOffset printed the negated correction plus clock jitter; it now returns the correction Time() '
+               'applies. Its only callers are the derod status line (no consensus caller: NO_CONSENSUS_CALLERS)',
+        'no_consensus_callers': ['GetOffset'],
+        'identity': ['globals:TestR27GetOffsetIsTheAppliedCorrection', 'globals:TestR28GetOffsetSignPinned'],
+    },
+    'globals-recover-panic-counter': {
+        'files': ['globals/globals.go'],
+        'lines': ['import "github.com/deroproject/derohe/metrics"',
+                  'metrics.Set.GetOrCreateCounter(fmt.Sprintf(`recovered_panics_total{level="%d"}`, level)).Inc()'],
+        'minus': [],
+        'why': 'Recover increments a Prometheus counter; its err and return are unchanged, and no consensus package reads '
+               'the counter (GREP_ABSENT)',
+        'grep_absent': {r'recovered_panics_total': ['blockchain/', 'dvm/', 'transaction/', 'cryptography/', 'block/',
+                                                    'astrobwt/', 'pow/', 'premine/', 'config/', 'proof/', 'rpc/']},
+        'identity': ['globals:TestR27RecoverCounts'],
+    },
+    'globals-r27-r28-money-text': {
+        'files': ['globals/globals.go'],
+        'lines': ['const money_prec = 128', 'hard_coded_decimals := new(big.Float).SetPrec(money_prec).SetInt64(100000)',
+                  'float_amount := new(big.Float).SetPrec(money_prec).SetUint64(amount)',
+                  'result := new(big.Float).SetPrec(money_prec)',
+                  'var max_amount_dero, _, _ = big.ParseFloat("184467440737095.51615", 10, money_prec, big.ToZero)',
+                  'const max_amount_text = 128',
+                  'if t := strings.TrimSpace(str); len(t) > max_amount_text {',
+                  'err = fmt.Errorf("Amount is too long (%d characters, at most %d)", len(t), max_amount_text)', 'return',
+                  '} else if strings.ContainsAny(t, "pP") {', 'err = fmt.Errorf("Amount should be in base 10 (0123456789)")',
+                  'return', '} else if e := strings.IndexAny(t, "eE"); e >= 0 {',
+                  'if x, xerr := strconv.Atoi(t[e+1:]); xerr != nil || x > 64 || x < -64 {',
+                  'err = fmt.Errorf("Amount exponent is out of range")', 'return', '}', '}',
+                  'if float_amount.Cmp(max_amount_dero) > 0 {',
+                  'err = fmt.Errorf("Amount is invalid (above %s)", max_amount_dero.Text(\'f\', 5))', 'return', '}',
+                  'text := strings.TrimSpace(str)', 'if strings.HasPrefix(text, "-") {',
+                  'err = fmt.Errorf("Amount cannot be negative")', 'return', '}',
+                  'exact, ok := new(big.Rat).SetString(text)', 'if !ok {', 'err = fmt.Errorf("Amount could not be parsed")',
+                  'return', '}', 'exact.Mul(exact, new(big.Rat).SetInt64(100000))', 'if !exact.IsInt() {',
+                  'err = fmt.Errorf("Amount has more than 5 decimal places (the smallest unit is 0.00001)")', 'return', '}',
+                  'if !exact.Num().IsUint64() {',
+                  'err = fmt.Errorf("Amount is invalid (above %s)", max_amount_dero.Text(\'f\', 5))', 'return', '}',
+                  'amount = exact.Num().Uint64()'],
+        'minus': ['hard_coded_decimals := new(big.Float).SetInt64(100000)',
+                  'float_amount, _, _ := big.ParseFloat(fmt.Sprintf("%d", amount), 10, 0, big.ToZero)', 'result := new(big.Float)',
+                  'hard_coded_decimals := new(big.Float).SetInt64(100000)', 'float_amount.Mul(float_amount, hard_coded_decimals)',
+                  'amount, err = strconv.ParseUint(float_amount.Text(\'f\', 0), 10, 64)', 'if err != nil {',
+                  'err = fmt.Errorf("Amount is invalid %s ", float_amount.Text(\'f\', 0))', 'return', '}'],
+        'why': 'r27/r28: FormatMoneyPrecision divides at 128 bits (display text) and ParseAmount converts user amount text '
+               'exactly and refuses over-long / binary-exponent / sub-atomic input. Both are wallet/CLI/RPC-display '
+               'helpers: no consensus package calls them (NO_CONSENSUS_CALLERS); the wallet-side behaviour change is '
+               'the r27/r28 user-visible fix, not a chain rule',
+        'no_consensus_callers': ['ParseAmount', 'FormatMoney', 'FormatMoney0', 'FormatMoney5', 'FormatMoney8',
+                                 'FormatMoney12', 'FormatMoneyPrecision'],
+        'identity': ['globals:TestR27ParseAmountExact', 'globals:TestR27FormatMoneyExact',
+                     'globals:TestR28ParseAmountAgreementAndRoundTrip', 'globals:TestR28FormatMoneyDefectRegion'],
+    },
 }
 
 
@@ -142,6 +396,122 @@ def callers(name):
         enc = next((m.group(1) for l in reversed(src[:int(ln)]) for m in [re.match(r'^func (?:\([^)]*\) )?(\w+)\(', l)] if m), '?')
         out.append((f, int(ln), enc))
     return out
+
+
+def enclosing(f, ln):
+    # the hooks grep the real tree, so the enclosing function is read from the same real file (not READ, which a KAT
+    # may stub with only the files it changes)
+    src = (ROOT / f).read_text().splitlines() if (ROOT / f).exists() else []
+    return next((m.group(1) for l in reversed(src[:int(ln)]) for m in [re.match(r'^func (?:\([^)]*\) )?(\w+)\(', l)] if m), '?')
+
+
+def _grep_src(rx):
+    """non-test, non-vendor, non-harness, non-comment .go lines matching the extended regex rx: (file, line, text)"""
+    r = subprocess.run(['grep', '-rnE', '--include=*.go', rx, '.'], cwd=ROOT, capture_output=True, text=True)
+    out = []
+    for hit in r.stdout.splitlines():
+        f, ln, txt = hit.split(':', 2)
+        f = f[2:] if f.startswith('./') else f
+        if f.startswith(('vendor/', 'harness/')) or f.endswith('_test.go') or txt.strip().startswith('//'):
+            continue
+        out.append((f, int(ln), txt))
+    return out
+
+
+def no_consensus_callers_ok(names):
+    seen, bad = [], []
+    for n in names:
+        for f, ln, enc in callers(n):
+            seen.append(f'{f}:{ln} in {enc}')
+            if f.startswith(CONSENSUS):
+                bad.append(f'{f}:{ln} in {enc}')
+    return not bad, seen, bad
+
+
+def writers_ok(spec):
+    seen, bad = [], []
+    for rx, allowed in spec.items():
+        for f, ln, _ in _grep_src(rx):
+            enc = enclosing(f, ln)
+            seen.append(f'{f}:{ln} in {enc}')
+            if f'{f}:{enc}' not in allowed and f not in allowed:
+                bad.append(f'{f}:{ln} in {enc}')
+    return not bad, seen, bad
+
+
+def grep_absent_ok(spec):
+    bad = []
+    for rx, prefixes in spec.items():
+        bad += [f'{f}:{ln}' for f, ln, _ in _grep_src(rx) if f.startswith(tuple(prefixes))]
+    return not bad, bad
+
+
+def norm_sha(text):
+    import hashlib
+    return hashlib.sha256('\n'.join(strip(text)).encode()).hexdigest()
+
+
+def identity_missing(tests):
+    """the pkg:TestName proofs that no _test.go file of pkg defines"""
+    miss = []
+    for t in tests:
+        pkg, name = t.split(':', 1)
+        found = any(re.search(rf'^func {re.escape(name)}\(', p.read_text(), flags=re.M)
+                    for p in (ROOT / pkg).glob('*_test.go')) if (ROOT / pkg).is_dir() else False
+        if not found:
+            miss.append(t)
+    return miss
+
+
+def prove(tests):
+    """run the identity tests (nice -n 15, one go test per package); returns {pkg: (ok, tail)}"""
+    by = {}
+    for t in tests:
+        pkg, name = t.split(':', 1)
+        by.setdefault(pkg, set()).add(name)
+    out = {}
+    for pkg, names in sorted(by.items()):
+        r = subprocess.run(['nice', '-n', '15', 'go', 'test', f'./{pkg}', '-run', '^(' + '|'.join(sorted(names)) + ')$',
+                            '-count=1', '-timeout', '900s'], cwd=ROOT, capture_output=True, text=True)
+        out[pkg] = (r.returncode == 0, (r.stdout + r.stderr).strip().splitlines()[-1:] or [''])
+    return out
+
+
+def check_hooks(name, spec, f, entry, report):
+    """the r34 proof hooks of one used ALLOWED entry; violations go to report"""
+    if spec.get('no_consensus_callers'):
+        ok, seen, bad = no_consensus_callers_ok(spec['no_consensus_callers'])
+        entry.setdefault('no_consensus_callers', {})[name] = seen
+        if not ok:
+            report['violations'].append({'file': f, 'what': f'{name}: called from a consensus package', 'where': bad})
+    if spec.get('writers'):
+        ok, seen, bad = writers_ok(spec['writers'])
+        entry.setdefault('writers', {})[name] = seen
+        if not ok:
+            report['violations'].append({'file': f, 'what': f'{name}: written outside the allowed functions', 'where': bad})
+    if spec.get('grep_absent'):
+        ok, bad = grep_absent_ok(spec['grep_absent'])
+        if not ok:
+            report['violations'].append({'file': f, 'what': f'{name}: a forbidden pattern is present', 'where': bad})
+    if spec.get('identity'):
+        miss = identity_missing(spec['identity'])
+        entry.setdefault('identity', {})[name] = spec['identity']
+        report.setdefault('identity_tests', set()).update(spec['identity'])
+        if miss:
+            report['violations'].append({'file': f, 'what': f'{name}: identity proof test missing', 'where': miss})
+
+
+def allowed_use(path, text):
+    """a helper identifier used on this line: is the line part of an ALLOWED construct scoped to path?"""
+    t = strip(text)
+    if not t:
+        return True
+    for name, spec in ALLOWED.items():
+        if spec.get('files') and path not in spec['files']:
+            continue
+        if t[0] in [re.sub(r'\s+', ' ', x) for x in spec['lines']]:
+            return True
+    return False
 
 
 def reach_ok(name, seen=None):
@@ -237,7 +607,24 @@ def evaluate(base='bf274e5'):
                     if p in (f,) or p.endswith('_test.go') or p.startswith('vendor/'):
                         continue
                     uses.append(g)
-            bad = [u for u in dict.fromkeys(uses) if 'if is_zero_signer_revert(r) {' not in u]
+            bad = []
+            for u in dict.fromkeys(uses):
+                p, _, rest = u.split(':', 2) if u.count(':') >= 2 else (u, '', '')
+                p = p[2:] if p.startswith('./') else p
+                if not allowed_use(p, rest):
+                    bad.append(u)
+            for name, spec in ALLOWED.items():          # a pinned helper file must be the reviewed text
+                if f in (spec.get('pinned') or {}):
+                    want, got = spec['pinned'][f], norm_sha(new)
+                    entry['pinned'] = {'entry': name, 'sha256': got}
+                    if want != got:
+                        report['violations'].append({'file': f, 'what': f'{name}: pinned text changed (review, then pin {got})'})
+                    for nm, prefix in (spec.get('assigned') or {}).items():
+                        ok, seen, badw = assigned_ok(nm, prefix)
+                        entry.setdefault('assigned', {})[nm] = seen
+                        if not ok:
+                            report['violations'].append({'file': f, 'what': f"{name}: {nm} assigned outside {prefix}", 'where': badw})
+                    report['allowed_used'].append(name)
             entry['verdict'] = 'helper used only inside an allowed construct' if not bad else 'HELPER USED ELSEWHERE'
             entry['uses'] = sorted(set(uses))
             if bad:
@@ -265,6 +652,7 @@ def evaluate(base='bf274e5'):
                     if not ok:
                         report['violations'].append({'file': f, 'what': f"{name}: {spec['reach']} is reachable from consensus code", 'chain': chain})
                         continue
+                check_hooks(name, spec, f, entry, report)
                 for x in lines:
                     if x in plus:
                         plus.remove(x)
@@ -281,6 +669,7 @@ def evaluate(base='bf274e5'):
             report['violations'].append({'file': f, 'what': 'non-logging change', 'plus': plus, 'minus': minus})
         report['allowed_used'] += used
         report['files'].append(entry)
+    report['identity_tests'] = sorted(report.get('identity_tests', set()))
     report['ok'] = not report['violations']
     report['allowed'] = {k: v['why'] for k, v in ALLOWED.items() if k in report['allowed_used']}
     return report
@@ -290,8 +679,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--base', default='bf274e5')
     ap.add_argument('--json')
+    ap.add_argument('--prove', action='store_true', help='also run the identity tests of the constructs used')
     a = ap.parse_args()
     report = evaluate(a.base)
+    if a.prove and report['identity_tests']:
+        report['proved'] = {k: list(v) for k, v in prove(report['identity_tests']).items()}
+        for pkg, (ok, tail) in report['proved'].items():
+            print(f"  identity {'ok  ' if ok else 'FAIL'} {pkg}: {tail[0] if tail else ''}")
+            if not ok:
+                report['violations'].append({'file': pkg, 'what': 'identity proof failed'})
+        report['ok'] = not report['violations']
     out = json.dumps(report, indent=1)
     if a.json:
         Path(a.json).write_text(out)

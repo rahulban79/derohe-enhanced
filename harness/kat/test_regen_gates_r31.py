@@ -56,7 +56,10 @@ def kat_rg1(over):
         r, ps = forge(d)
         g = m.gate_plan(r, ps, Path(d) / 'out')
         names = [x[0] for x in g]
-        if names != ['G30 forensics frontend', 'FE8 forensics frontend KAT', 'pdfscan', 'pubscrub dry run', 'doc currency', 'readme build', 'coherence']:
+        # R34 close (2026-11-22): + the three unconditional gates (kat registry, rft backlog sync, gofmt S2 rule;
+        # test_regen_katreg_r34f, test_gofmt_owned_r34f); the forged root has no pdfsync / mirror / regen-close tool
+        if names != ['G30 forensics frontend', 'FE8 forensics frontend KAT', 'pdfscan', 'pubscrub dry run', 'doc currency', 'readme build',
+                     'kat registry', 'rft backlog sync', 'tree-pinned KATs', 'gofmt (S2 rule)', 'coherence']:
             bad.append(f'gates {names}')
         G = {x[0]: x for x in g}
         a = lambda n: ' '.join(str(v) for v in (G.get(n, (0, None))[1] or []))

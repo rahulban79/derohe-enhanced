@@ -13,12 +13,18 @@ r33 GT-B11: that is the QUIET-box rate; the pipeline miner measured 22.4 kH/s on
 (rft §13 04:27). Two overrides replace it:
   --hs H                 our hashrate in H/s, as given (e.g. from the miner's TOTAL lines)
   --from-earn-log FILE   the pipeline miner's ACTUAL earning rate: the earn log's chain-credited counter (earn_tick rows,
-                         summed between consecutive ticks; a drop is a relaunch and counts from 0 — sizing.measured_rate),
+                         of the fee-inclusive counter only, summed per launch — sizing.measured_rate, r34 CRIT-06),
                          >= 30 min of ticks; it is turned into the effective H/s that earns it at this difficulty
                          (miniblocks/day / blocks/day = 9 f, h = f H / (1 - f)) and that h drives the estimate
 
+r34 GT-B11: the RECORD (--write, harness/runtime/gt_time_to_coins.json) is written only from a measured basis: the earn
+log (gt_pipeline runs --from-earn-log on the live earn events) or --hs. The R30 quiet-box rate stays a printed estimate
+(basis 'r30-quiet-box') and --write refuses it (exit 4) unless --allow-quiet-box; a record from a measurement carries
+no h_per_cpu_s field, so nothing downstream can read the quiet-box rate as the basis.
+
   python3 -I harness/gametheory/time_to_coins.py [--threads 8] [--cpu-max 80] [--target-dero 1.0] [--difficulty D]
-                                                 [--hs H | --from-earn-log events.jsonl] [--write]
+                                                 [--hs H | --from-earn-log events.jsonl] [--write [--allow-quiet-box]]
+Exit 0 · 2 the earn log holds no measurement · 4 --write refused (quiet-box basis).
 """
 import argparse, json, math, sys, urllib.request
 from pathlib import Path
@@ -82,9 +88,24 @@ def estimate(D, height, threads, cpu_max, target_dero, block_ms, final_ms, hs=No
             'miniblocks_per_block': round(per_block, 4), 'miniblocks_per_day': round(mb_day, 1),
             'dero_per_day': round(dero_day, 3), 'target_dero': target_dero, 'miniblocks_needed': need_mb,
             'expected_first_miniblock_s': round(first_s, 1), 'expected_hours_to_target': round(need_mb / mb_day * 24, 2),
-            'p_zero_in_1h': round(math.exp(-mb_day / 24), 6), 'threads': threads, 'cpu_max': cpu_max,
-            'h_per_cpu_s': H_PER_CPU_S, 'h_per_cpu_s_source': 'dero-rft §0.12 D-22 (live R30 baseline)',
+            'p_zero_in_1h': round(math.exp(-mb_day / 24), 6),
+            **({'basis': 'measured'} if hs is not None else
+               {'basis': BASIS_QUIET, 'threads': threads, 'cpu_max': cpu_max, 'h_per_cpu_s': H_PER_CPU_S,
+                'h_per_cpu_s_source': 'dero-rft §0.12 D-22 (live R30 baseline)'}),
             'hs_source': 'given (--hs or the earn log)' if hs is not None else 'H_PER_CPU_S x threads x cpu_max (R30 quiet box)'}
+
+
+BASIS_QUIET = 'r30-quiet-box'
+
+
+def record_ok(e):
+    """r34 GT-B11: a time-to-coins record may be written only from a measured basis (the earn log or --hs): None, or the
+    refusal text. Pure."""
+    if e.get('basis') != 'measured' or 'h_per_cpu_s' in e:
+        return 'the estimate rests on the R30 quiet-box rate (no earn-log measurement): not written as the record'
+    if e.get('hs_source', '').startswith('the earn log') and not (e.get('measured') or {}).get('hours'):
+        return 'an earn-log basis without its measured hours'
+    return None
 
 
 def main(argv):
@@ -98,6 +119,7 @@ def main(argv):
     g.add_argument('--hs', type=float, default=None, help='our hashrate in H/s (replaces the R30 quiet-box rate)')
     g.add_argument('--from-earn-log', default=None, help='an earn events.jsonl: the measured earning rate sets our H/s')
     ap.add_argument('--write', action='store_true')
+    ap.add_argument('--allow-quiet-box', action='store_true', help='write the record even on the R30 quiet-box basis')
     a = ap.parse_args(argv)
     if a.hs is not None and a.hs <= 0:
         ap.error('--hs must be > 0')
@@ -133,6 +155,10 @@ def main(argv):
     e['phase_source'] = 'harness/runtime/gt_reward_live.json aggregate (block_interval_ms.mean, final_phase_ms_mean)'
     print(json.dumps(e, indent=1))
     if a.write:
+        why = record_ok(e)
+        if why and not a.allow_quiet_box:
+            print(f'time_to_coins: --write refused: {why}')
+            return 4
         OUT.write_text(json.dumps(e, indent=1, sort_keys=True) + '\n')
     return 0
 
