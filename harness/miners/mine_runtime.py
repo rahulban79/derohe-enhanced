@@ -96,11 +96,11 @@ def capture():
                        'age_seconds': round(datetime.datetime.now().timestamp() - ts) if ts else None}
     except Exception as e:                                        # noqa: BLE001
         snap['tip_error'] = str(e)
-    ps = subprocess.run(['ps', '-Ao', 'pid,etime,rss,command'], capture_output=True, text=True).stdout
+    ps = subprocess.run(['ps', '-Ao', 'pid,etime,rss,command'], capture_output=True, text=True, timeout=60).stdout
     # r26 B119: the argv is pseudonymised before it is written (kit/privkit.scrub_argv): the snapshot is tracked, and
     # the raw line carried the priority peer's address, the node tag, the integrator address and the home path
     snap['process'] = scrub_process([l.strip() for l in ps.splitlines() if '/bin/derod' in l and 'grep' not in l])
-    lsof = subprocess.run(['lsof', '-nP', '-iUDP', '-iTCP', '-a', '-c', 'derod'], capture_output=True, text=True).stdout
+    lsof = subprocess.run(['lsof', '-nP', '-iUDP', '-iTCP', '-a', '-c', 'derod'], capture_output=True, text=True, timeout=60).stdout
     snap['sockets'] = {'udp': len([l for l in lsof.splitlines() if ' UDP ' in l]),
                        'tcp_listen': len([l for l in lsof.splitlines() if 'LISTEN' in l])}
     ts = datetime.datetime.now().strftime('%Y%m%dT%H%M%S')

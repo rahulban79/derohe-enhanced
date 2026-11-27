@@ -61,7 +61,7 @@ CHAINS = [
   ('p2p', 'p2p/controller.go', 'l, err := kcp.ListenWithOptions(', 'The listener is KCP — a reliability layer on top of UDP.'),
   ('ext', 'vendor/github.com/xtaci/kcp-go/v5/sess.go', 'func ListenWithOptions(', 'kcp-go binds a UDP socket; nothing here opens a TCP port.'),
   ('p2p', 'p2p/controller.go', 'func maintain_connection_to_peers() {', 'Outgoing dialling keeps the pool at --min-peers.'),
-  ('p2p', 'p2p/controller.go', 'case <-persist.C:', 'Local change: the peer list is snapshotted every 5 minutes, not only at clean shutdown.'),
+  ('p2p', 'p2p/controller.go', 'go persist_loop(PERSIST_EVERY, Exit_Event, persist_state)', 'Local change: the peer list is snapshotted every 5 minutes in every dial mode, not only at clean shutdown.'),
  ]),
  ('wallet', 'Wallet — building and sending a transfer',
   'The wallet is a full participant in the HE scheme: it decodes its own encrypted balance, assembles the ring '

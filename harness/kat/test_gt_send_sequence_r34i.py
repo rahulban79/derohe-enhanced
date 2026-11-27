@@ -52,7 +52,7 @@ def load(key, src):
 def probe():
     """a failover read: 'refused' (ReadRefused) inside a send sequence, else 'read'"""
     try:
-        gtlib.rpc_read('DERO.GetInfo', None, rpc=lambda hp, m, p: {'height': 1}, log=[])
+        gtlib.rpc_read('DERO.GetInfo', None, rpc=lambda hp, m, p: {'height': 1, 'testnet': False}, log=[])   # R35 GT-B132: mainnet identity
         return 'read'
     except gtlib.ReadRefused:
         return 'refused'
@@ -62,7 +62,7 @@ def node1_down(hp, m, p=None, **kw):
     if hp == N1:
         raise RuntimeError(f'{m} at {hp}: connection refused')
     if m == 'DERO.GetInfo':
-        return {'height': 7930500, 'topoheight': 7930500, 'prunedheight': 7930057}
+        return {'height': 7930500, 'topoheight': 7930500, 'prunedheight': 7930057, 'testnet': False, 'network': ''}
     if m == 'DERO.GetSC':
         return {'stringkeys': {'ver': '3'}, 'balance': 1}
     return {}

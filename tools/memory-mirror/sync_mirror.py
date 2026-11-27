@@ -33,10 +33,18 @@ and objective-coherence entries); every sync prints 'required entries k/n' and n
 with --require it also exits 1 like a refused file (the others are still mirrored). The gate is harness/kit/mirrorsync.py
 --check, which reads the same list for this repository.
 
+R35 B375 (cr-tools-mirror FX-07, FX-11): redact() also writes a LAN subnet with its host part elided ('a.b.c.x') as
+'<lan-subnet>', every UUID (the front matter's originSessionId) as '<uuid>', a non-reserved IPv6 as '<ip>', the private
+names of the out-of-repo terms file (privkit.private_terms: the host and user names, read at run time so no literal
+enters the repository) as their placeholder, and this machine's login name as '<login>'; each shape is also a private
+hit, so a file redact() missed is refused. A terms file that is present but unreadable stops the sync (exit 2). The
+final residual fails closed: when the scrubber ran over at least one file and printed no report line, every file is
+refused (exit 1) unless --allow-unmeasured (or DERO_MIRROR_ALLOW_UNMEASURED=1, for a stand-in scrubber in a KAT) is given.
+
 Exit 0 mirrored · 1 a file was refused for a private identifier or an unexplained residual (the others are still
 mirrored) · 2 bad invocation.
 """
-import argparse, ast, hashlib, importlib.util, json, os, re, subprocess, sys, tempfile
+import argparse, ast, getpass, hashlib, importlib.util, json, os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 
@@ -67,6 +75,9 @@ SIG_RULES = [
     (re.compile(r'\bmacOS \d{1,2}(?:\.\d+){1,2}(?: \([0-9A-Z]{4,8}\))?'), 'macOS <version>'),
 ]
 TOOL_WORD = '<export tool>'
+# R35 B375 (FX-07): the shapes tooling_intel's PRIVATE_RX now names 'ipv4-partial' and 'uuid'
+PARTIAL_RX = re.compile(r'(?<![\w.])(?:\d{1,3}\.){3}[xX*](?![\w.])|(?<![\w.])(?:\d{1,3}\.){2}[xX*]\.[xX*](?![\w.])')
+UUID_RX = re.compile(r'(?i)(?<![0-9a-f-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f-])')
 PROC_WORD = '<system process>'      # r28 (N28-06)
 # the pubscrub residual checks a mirror file may keep, with the reason (memory-mirror/ is never published, rft §0.9 rule 5)
 RESIDUAL_ALLOW = {
@@ -163,7 +174,54 @@ def generalise_procs(t, T):
     return rx.sub(PROC_WORD, t) if rx is not None else t
 
 
-def redact(b, T, terms=()):
+def login_rules(names=None):
+    """[(regex, '<login>')] for this machine's login name(s) (the home directory's name and getpass), as a whole word
+    in any context (a short login also matches unrelated words: over-redaction of a never-published mirror is the safe
+    side); names may be given for a KAT. No literal. Pure when names is given."""
+    if names is None:
+        names = {Path.home().name}
+        try:
+            names.add(getpass.getuser())
+        except (KeyError, OSError):
+            pass
+    out = []
+    for n in sorted({str(x).strip() for x in names if str(x).strip()}, key=lambda x: (-len(x), x)):
+        if len(n) >= 2:
+            out.append((re.compile(r'(?<![^\W_])' + re.escape(n) + r'(?![^\W_])'), '<login>'))
+    return out
+
+
+def private_rules(PK, login=None):
+    """the private-name rules of the sync: privkit.private_terms() (placeholders such as 'my-node' / 'user'; raises
+    PrivateTermsError on a present but unreadable terms file) + login_rules(login)."""
+    return list(PK.private_terms()) + login_rules(login)
+
+
+def priv_hits(text, priv):
+    """[(kind, count)] of private-name rules still matching text (a name redact() missed); the '<placeholder>' tokens
+    redact() wrote are not read (a login such as 'user' would match '<user>'). Pure."""
+    text = re.sub(r'<[a-z][a-z -]*>', ' ', text)
+    n = sum(len(rx.findall(text)) for rx, _ in priv)
+    return [('private-name', n)] if n else []
+
+
+def mirror_hits(T, priv):
+    """the refusal test of a scrubbed file: tooling_intel's private shapes + the private names (priv_hits)."""
+    return lambda x: T.private_hits(x) + priv_hits(x, priv)
+
+
+def redact_extra(t, T, priv=(), PK=None):
+    """R35 B375 (FX-07): the partial subnet, UUIDs, non-reserved IPv6 (PK = privkit) and the private names. Pure."""
+    t = PARTIAL_RX.sub(lambda m: m.group(0) if T.IP_OK.match(m.group(0)) else '<lan-subnet>', t)
+    t = UUID_RX.sub('<uuid>', t)
+    if PK is not None:
+        t = PK.IPV6.sub(lambda m: m.group(0) if not PK.ipv6_ok(m.group(1)) or PK.reserved(m.group(1)) else '<ip>', t)
+    for rx, ph in priv:
+        t = rx.sub(f'<{ph.strip("<>")}>', t)
+    return t
+
+
+def redact(b, T, terms=(), priv=(), PK=None):
     """the rules run after pubscrub: an e-mail shape -> '<e-mail>'; a non-reserved IPv4 (tooling_intel's shape, which
     also reads an address that ends a sentence) -> '<ip>'; r26: machine-model names generalised (MODEL_RULES); r28: the
     box's process names (generalise_procs); r27: the tool names, the tool-signature trailer/link and the OS version
@@ -175,7 +233,16 @@ def redact(b, T, terms=()):
     t = generalise_models(t)
     t = generalise_procs(t, T)
     t = scrub_tools(t, terms)
+    t = redact_extra(t, T, priv, PK)
     return t.encode('utf-8')
+
+
+def load_privkit(repo):
+    """the repository's harness/kit/privkit.py (the shared recogniser and the private terms)."""
+    spec = importlib.util.spec_from_file_location('privkit_for_mirror', Path(repo) / 'harness/kit/privkit.py')
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
 def load_tooling(repo):
@@ -216,6 +283,8 @@ def main(argv):
     ap.add_argument('--repo', required=True)
     ap.add_argument('--require', action='store_true', help='r34 WS1: exit 1 when a REQUIRED_ENTRIES file is not mirrored')
     ap.add_argument('--pubscrub', default=None, help='default: harness/loop/TOOL_PATHS.json "pubscrub" of --repo')
+    ap.add_argument('--allow-unmeasured', action='store_true',
+                    help='R35: a scrubber that prints no report line (a stand-in) does not refuse every file')
     a = ap.parse_args(argv)
     stamp, repo = Path(a.stamp), Path(a.repo)
     if a.pubscrub is None and (repo / 'harness').is_dir():
@@ -226,14 +295,21 @@ def main(argv):
         return 2
     T = load_tooling(repo)
     terms = tool_terms(tool_config(repo))
+    try:
+        PK = load_privkit(repo)
+        priv = private_rules(PK)
+    except (OSError, ValueError, ImportError) as e:      # PrivateTermsError is a ValueError
+        print(f'sync_mirror: refusing to sync: {e}')
+        return 2
+    allow_unmeasured = a.allow_unmeasured or os.environ.get('DERO_MIRROR_ALLOW_UNMEASURED') == '1'
     src = {p.name: p.read_bytes() for p in sorted(stamp.glob('*.md'))}
     scrubbed = {}
     with tempfile.TemporaryDirectory(prefix='r25mirror-') as d:
-        r = subprocess.run([sys.executable, '-I', a.pubscrub, d, *[str(stamp / n) for n in src]], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, '-I', a.pubscrub, d, *[str(stamp / n) for n in src]], capture_output=True, text=True, timeout=1800)
         for n in src:
             p = Path(d) / n
             if p.exists():
-                scrubbed[n] = redact(p.read_bytes(), T, terms)
+                scrubbed[n] = redact(p.read_bytes(), T, terms, priv, PK)
     # r27: the residual of the FINAL bytes (a second pubscrub pass over the redacted files)
     with tempfile.TemporaryDirectory(prefix='r27mirror-') as d2:
         fin, chk = Path(d2) / 'final', Path(d2) / 'check'
@@ -242,9 +318,12 @@ def main(argv):
         for n, b in scrubbed.items():
             (fin / n).write_bytes(b)
         r2 = subprocess.run([sys.executable, '-I', a.pubscrub, str(chk), *[str(fin / n) for n in sorted(scrubbed)]],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, timeout=1800)
         residual = final_residual(r2.stdout)
-    keep, refused = plan(src, scrubbed, T.private_hits, residual)
+    unmeasured = residual is None and bool(scrubbed) and not allow_unmeasured
+    if unmeasured:      # R35 B375 (FX-11): an unmeasured final residual refuses every file (fail closed)
+        residual = {}
+    keep, refused = plan(src, scrubbed, mirror_hits(T, priv), residual)
     out = repo / T.MIRROR
     if out.exists():
         for p in out.iterdir():
@@ -258,7 +337,8 @@ def main(argv):
     left = {n: f for n, f in sorted((residual or {}).items()) if f}
     print(f'sync_mirror: {sum(1 for b in keep.values() if b is not None)} mirrored, {len(refused)} refused for a private '
           f'identifier or an unexplained residual {refused}, pubscrub rc raw {r.returncode} · final {r2.returncode}, '
-          f"final residual {(left or 0) if residual is not None else 'pending (no report line)'}"
+          f"final residual {(left or 0) if residual is not None and not unmeasured else 'pending (no report line)'}"
+          + (' · REFUSED ALL: the scrubber printed no report line (--allow-unmeasured for a stand-in)' if unmeasured else '')
           + (f" (allowed: {sorted({k for f in left.values() for k in f if k in RESIDUAL_ALLOW})})" if left else ''))
     miss = required_missing([n for n, b in keep.items() if b is not None])
     print(f'sync_mirror: required entries {len(REQUIRED_ENTRIES) - len(miss)}/{len(REQUIRED_ENTRIES)}'

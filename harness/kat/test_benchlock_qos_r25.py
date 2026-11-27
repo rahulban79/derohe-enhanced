@@ -96,7 +96,7 @@ def bq3(path):
                                   env=env, capture_output=True, text=True, timeout=60)
         # the niceness nice -n 15 gives a child of this process (the cap differs by OS)
         want_nice = subprocess.run(['nice', '-n', '15', sys.executable, '-c', 'import os; print(os.getpriority(os.PRIO_PROCESS, 0))'],
-                                   capture_output=True, text=True).stdout.strip()
+                                   capture_output=True, text=True, timeout=1800).stdout.strip()
         r1 = run(['--qos=utility'], 'm1', 0)
         tp1 = (d / 'tp.log').read_text() if (d / 'tp.log').exists() else ''
         n1 = (d / 'm1').read_text().strip() if (d / 'm1').exists() else ''
@@ -128,7 +128,7 @@ MUTATIONS = [
      'missing taskpolicy silently drops the clamp'),
     ('BQ2', "'utility': ['taskpolicy', '-c', 'utility']", "'utility': ['taskpolicy', '-b']", 'utility mapped to background'),
     ('BQ2', "    return QOS[qos] + ['nice', '-n', '15'] + list(cmd)\n", "    return QOS[qos] + list(cmd)\n", 'nice 15 dropped'),
-    ('BQ3', "        rc = subprocess.call(child)\n", "        rc = subprocess.call(['nice', '-n', '15'] + argv)\n",
+    ('BQ3', "        rc = run_child(child)\n", "        rc = run_child(['nice', '-n', '15'] + argv)\n",          # R35: run_child (own group)
      'main ignores the clamp'),
     ('BQ3', "    child = child_argv(argv, qos)\n    if child is None:\n",
      "    child = child_argv(argv, qos) or ['nice', '-n', '15'] + argv\n    if child is None:\n", 'refusal bypassed in main'),

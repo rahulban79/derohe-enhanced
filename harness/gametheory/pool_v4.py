@@ -55,6 +55,10 @@ exit 0 PASS · 3 a check failed · 2 no record to check · 1 error.
 """
 import argparse, glob, json, math, re, sys
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 RT = ROOT / 'harness' / 'runtime'
@@ -918,8 +922,8 @@ def summarize(epochs):
 
 
 # ───────────────────────────── record checks ─────────────────────────────
-_PRIV = (re.compile(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])'), re.compile(r'(?<![0-9a-f])[0-9a-f]{66}(?![0-9a-f])'),
-         re.compile(r'\bde[rt]o1[0-9a-z]{50,}'))
+_PRIV = (re.compile(r'(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])'), re.compile(r'(?<![0-9a-fA-F])[0-9a-fA-F]{66}(?![0-9a-fA-F])'),
+         privkit.ADDR_RX)
 
 
 def privacy_problems(rec):

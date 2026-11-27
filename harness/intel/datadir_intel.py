@@ -23,7 +23,7 @@ must agree with. Checks (each PASS/FAIL/INFO with the numbers that decided it):
   v2-offences      v2_offences.json: fields = the v2_record json tags in p2p/penalty.go; entries V2_FORGET keeps
   archives         what else sits in the data directory (informational)
 
-  python3 harness/intel/datadir_intel.py [--datadir <datadir>] [--quick]
+  python3 harness/intel/datadir_intel.py [--datadir ~/dero-data] [--quick]
 """
 import argparse, collections, datetime, ipaddress, json, os, re, struct, sys, time, urllib.request
 from pathlib import Path
@@ -171,7 +171,7 @@ def write_atomic(path, text):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--datadir', default=os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '')
+    ap.add_argument('--datadir', default=str(Path.home() / 'dero-data'))
     ap.add_argument('--quick', action='store_true', help='skip the full bltx_store walk')
     a = ap.parse_args()
     D = Path(a.datadir) / 'mainnet'

@@ -235,9 +235,10 @@ def main():
     F('find-fix-persist', 'findings', 'Local fix: the peer list survives a hard kill', 'fix',
       'Upstream writes peers.json and ban_list.json only from P2P_Shutdown, so any exit that is not a clean '
       'SIGINT throws away everything the node learned and it cold-starts from the seed list. A five-minute '
-      'ticker in maintain_connection_to_peers snapshots both lists, bounding the loss to one interval.',
-      [(CTL, 'persist := time.NewTicker(5 * time.Minute)'),
-       (CTL, 'case <-persist.C:')],
+      'ticker snapshots both lists, bounding the loss to one interval; since R35 (B368) it is its own goroutine '
+      'started from P2P_Init, so it also runs with --add-exclusive-node (node 2) and --sync-node.',
+      [(CTL, 'var PERSIST_EVERY = 5 * time.Minute'),
+       (CTL, 'go persist_loop(PERSIST_EVERY, Exit_Event, persist_state)')],
       impact='A SIGKILL or power loss costs at most five minutes of peer knowledge instead of all of it.',
       action='Shipped in commit 9612278.')
 

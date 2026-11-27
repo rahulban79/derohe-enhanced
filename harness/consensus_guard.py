@@ -318,6 +318,24 @@ ALLOWED = {
                                                     'astrobwt/', 'pow/', 'premine/', 'config/', 'proof/', 'rpc/']},
         'identity': ['globals:TestR27RecoverCounts'],
     },
+    'globals-r35-cron-recover': {
+        'files': ['globals/globals.go'],
+        'lines': ['CronRecover,', 'const CRON_PANIC_SERIES = `recovered_panics_total{level="cron"}`',
+                  'func init() { metrics.Set.GetOrCreateCounter(CRON_PANIC_SERIES) }',
+                  'func CronRecover(j cron.Job) cron.Job {', 'return cron.FuncJob(func() {', 'defer func() {',
+                  'if r := recover(); r != nil {', 'metrics.Set.GetOrCreateCounter(CRON_PANIC_SERIES).Inc()',
+                  'Logger.Error(fmt.Errorf("%v", r), "cron job panicked (recovered)", "stack", string(debug.Stack()))',
+                  '}', '}()', 'j.Run()', '})', '}'],
+        'minus': ['cron.Recover(Logger),'],
+        'why': 'r35 (B364, GL35-02): globals.Cron\'s job wrapper. The vendored cron.Recover(Logger) (robfig/cron chain.go) '
+               'recovers a job panic and logs it through a Logger captured at package init (logr.Discard); CronRecover '
+               'recovers it the same way (no re-panic, the job is not re-run, the schedule is unchanged), counts it and '
+               'logs through the Logger of the moment. Every job runs j.Run() exactly as before; no consensus package '
+               'reads the counter or calls CronRecover (GREP_ABSENT)',
+        'grep_absent': {r'CRON_PANIC_SERIES|CronRecover|recovered_panics_total': ['blockchain/', 'dvm/', 'transaction/',
+                        'cryptography/', 'block/', 'astrobwt/', 'pow/', 'premine/', 'config/', 'proof/', 'rpc/']},
+        'identity': ['globals:TestR35CronRecoverCountsAndLogs'],
+    },
     'globals-r27-r28-money-text': {
         'files': ['globals/globals.go'],
         'lines': ['const money_prec = 128', 'hard_coded_decimals := new(big.Float).SetPrec(money_prec).SetInt64(100000)',
@@ -364,7 +382,7 @@ def READ(f):
 
 
 def git(*a):
-    return subprocess.run(['git', *a], cwd=ROOT, capture_output=True, text=True).stdout
+    return subprocess.run(['git', *a], cwd=ROOT, capture_output=True, text=True, timeout=300).stdout
 
 
 def strip(src):
@@ -385,7 +403,7 @@ def strip(src):
 def callers(name):
     """(file, line, enclosing function) of every non-comment call of .name( outside vendor/ and the harness."""
     out = []
-    r = subprocess.run(['grep', '-rn', '--include=*.go', rf'\.{name}(', '.'], cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run(['grep', '-rn', '--include=*.go', rf'\.{name}(', '.'], cwd=ROOT, capture_output=True, text=True, timeout=300)
     for hit in r.stdout.splitlines():
         f, ln, text = hit.split(':', 2)
         f = f.lstrip('./')
@@ -407,7 +425,7 @@ def enclosing(f, ln):
 
 def _grep_src(rx):
     """non-test, non-vendor, non-harness, non-comment .go lines matching the extended regex rx: (file, line, text)"""
-    r = subprocess.run(['grep', '-rnE', '--include=*.go', rx, '.'], cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run(['grep', '-rnE', '--include=*.go', rx, '.'], cwd=ROOT, capture_output=True, text=True, timeout=300)
     out = []
     for hit in r.stdout.splitlines():
         f, ln, txt = hit.split(':', 2)
@@ -472,7 +490,7 @@ def prove(tests):
     out = {}
     for pkg, names in sorted(by.items()):
         r = subprocess.run(['nice', '-n', '15', 'go', 'test', f'./{pkg}', '-run', '^(' + '|'.join(sorted(names)) + ')$',
-                            '-count=1', '-timeout', '900s'], cwd=ROOT, capture_output=True, text=True)
+                            '-count=1', '-timeout', '900s'], cwd=ROOT, capture_output=True, text=True, timeout=1800)
         out[pkg] = (r.returncode == 0, (r.stdout + r.stderr).strip().splitlines()[-1:] or [''])
     return out
 
@@ -538,7 +556,7 @@ def reach_ok(name, seen=None):
 
 def assigned_ok(name, prefix):
     """Every non-test assignment `X.name =` / `name =` (outside its declaration) is under prefix."""
-    r = subprocess.run(['grep', '-rnE', '--include=*.go', rf'(\.|\b){name}\s*=[^=]', '.'], cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run(['grep', '-rnE', '--include=*.go', rf'(\.|\b){name}\s*=[^=]', '.'], cwd=ROOT, capture_output=True, text=True, timeout=300)
     bad, seen = [], []
     for hit in r.stdout.splitlines():
         f, ln, txt = hit.split(':', 2)
@@ -602,7 +620,7 @@ def evaluate(base='bf274e5'):
             for d in decls:
                 for g in git('grep', '-n', rf'\b{d}\b', '--', '*.go').splitlines() + \
                          subprocess.run(['grep', '-rn', rf'\b{d}\b', '--include=*.go', '.'], cwd=ROOT,
-                                        capture_output=True, text=True).stdout.splitlines():
+                                        capture_output=True, text=True, timeout=300).stdout.splitlines():
                     p = g.split(':', 1)[0].lstrip('./')
                     if p in (f,) or p.endswith('_test.go') or p.startswith('vendor/'):
                         continue

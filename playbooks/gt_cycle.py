@@ -27,12 +27,13 @@ gt_mainnet_cycle.json on mainnet, harness/runtime/gt_cycle_sim_<ts>.json + gt_cy
   6 measure: each tx's fee from the wallet balance before/after (minus its deposit), payoffs per wallet (DERO, MAT),
     gas per entrypoint from the DVM census, timings; write the cycle record
 """
-import argparse, base64, datetime, hashlib, json, os, subprocess, sys, time
+import argparse, base64, datetime, hashlib, json, os, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gtlib  # noqa: E402
+import gtjournal  # noqa: E402
 from gtlib import arg_s, arg_u, banguard, rpc_call  # noqa: E402
 
 ROOT = gtlib.ROOT
@@ -115,6 +116,15 @@ def prize_windows(plan, stringkeys):
     return dict(plan, commitw=cw, revealw=rw)
 LOST_S = 60           # a tx neither in a valid block nor in the pool for this long is lost and is resent
 STILL_S = 120         # R34f: a sim/testnet chain whose topoheight has not moved for this long has no miner: fail fast
+# R35 GT-B134: the isolated testnet mines at real difficulty (floor 10,000 per miniblock); its low-intensity producer
+# makes a block every ~20-50 s (measured 46 s between heights 1 and 2 at 2.5 kH/s, 2026-11-25), so the sim's 120 s
+# would fail a healthy testnet
+STILL_S_TESTNET = 600
+
+
+def still_s(network):
+    """the no-growth limit of wait_tx on network (seconds). Pure."""
+    return STILL_S_TESTNET if network == 'testnet' else STILL_S
 SEND_TRIES = 3
 
 
@@ -126,6 +136,30 @@ def game_settled(rounds, players):
 
 class TxLost(RuntimeError):
     pass
+
+
+_ACTION = threading.local()
+
+
+class action_scope:
+    """R35 GT-B138: the once-only scope (and txid hook) of the sends this thread makes inside the block; nested blocks
+    restore the outer one. Thread-local, so par() workers each carry their own."""
+    def __init__(self, scope, hook=None):
+        self.scope, self.hook = (tuple(scope) if scope is not None else None), hook
+
+    def __enter__(self):
+        self.prev = (getattr(_ACTION, 'scope', None), getattr(_ACTION, 'hook', None))
+        _ACTION.scope, _ACTION.hook = self.scope, self.hook
+        return self
+
+    def __exit__(self, *exc):
+        _ACTION.scope, _ACTION.hook = self.prev
+        return False
+
+
+def current_action():
+    """(scope, hook) of the innermost action_scope of this thread, (None, None) outside any."""
+    return getattr(_ACTION, 'scope', None), getattr(_ACTION, 'hook', None)
 
 
 class NodesRefused(RuntimeError):
@@ -790,6 +824,11 @@ class Cycle:
         self.login = {}          # r34 INF-P14: a random per-serve RPC login per wallet (passed by env, never written)
         self.gas_cache = {}      # r32a D-41: one DERO.GetGasEstimate per (contract, entrypoint) per cycle
         self.bh_of = {}          # r34 INF-P2: txid -> inclusion height (par() runs send() in threads: no shared last_bh)
+        # R35 GT-B137 / GT-B138 (R35-GT12 / GT13): the private secret journal (commit secrets, written before each
+        # commit is sent) and the write-ahead txid journal (every send), both in the run dir outside the repository
+        self.secrets = gtjournal.SecretJournal(self.run.dir)
+        self.journal = gtjournal.TxJournal(self.run.dir, a.run_id)
+        self.resumed_tx = set()  # txids a relaunch took from the journal instead of sending again
         P = gtlib.PARAMS[a.network]
         self.P = {k: dict(v) for k, v in P.items()}
         self.plan = json.loads(Path(a.plan).read_text()).get('plan', {}) if a.plan else {}
@@ -879,10 +918,10 @@ class Cycle:
                 tx, st, topo = None, 'pending', last_topo
             if topo != last_topo:
                 last_topo, moved_at = topo, time.time()
-            elif self.a.network != 'mainnet' and time.time() - moved_at > STILL_S:
+            elif self.a.network != 'mainnet' and time.time() - moved_at > still_s(self.a.network):
                 # R34f (sim drill r34f-drill34): `gt_playbook all --keep` had stopped the miners, the --noautomine sim
                 # made no block, and this loop waited the full 1,800 s for a tx that could never be final
-                raise RuntimeError(f'tx {txid[:12]} not final: the {self.a.network} chain has not grown for {STILL_S} s '
+                raise RuntimeError(f'tx {txid[:12]} not final: the {self.a.network} chain has not grown for {still_s(self.a.network)} s '
                                    f'(no miner? start them: gt_playbook.py miners start)')
             if st == 'final':
                 return tx
@@ -898,16 +937,30 @@ class Cycle:
     @sending                                      # R34 GT-B93: no failover read inside a send
     def send(self, n, p, what):
         """send one wallet transfer and wait until it is final; a lost tx is resent (SEND_TRIES).
-        r34 INF-G5: every attempt of one action carries the same idempotency_key (run, process start, action sequence,
-        wallet, step, resend), so a retry after a client timeout answers the first txid instead of a second tx; a lost
-        tx is resent under a new key (it must become a new tx)."""
+        r34 INF-G5: every attempt of one action carries the same idempotency_key, so a retry after a client timeout
+        answers the first txid instead of a second tx; a lost tx is resent under a new key (it must become a new tx).
+        R35 GT-B138 (R35-GT13): the action is journaled AHEAD in the run's txjournal (gtjournal.TxJournal): 'intent'
+        before the wallet call, 'sent' with the txid as soon as the wallet answers (before any wait), 'final' / 'lost' /
+        'refused' after. The key comes from the journal entry (run, wallet, action, scope or args, ordinal, resend),
+        never from the process start, so it is the same after a restart. A scoped action (scope = e.g. ('prize', r,
+        'Draw')) is once-only: a relaunch gets the journaled txid (final: returned at once; in flight: waited for;
+        intent only: the same key again) instead of a second tx. A deterministic wallet refusal (-32098 preflight,
+        insufficient balance, offline: gtlib.wallet_refusal) is raised at once as WalletRefused after one call (TN-11:
+        it was retried 8 times); transport errors and timeouts are retried with the same key."""
         self._seq = getattr(self, '_seq', 0) + 1
         sent = []                       # R34f B12: every txid of this action, re-checked before a resend or a give-up
+        scope, on_txid = current_action()   # R35: action_scope / scall set them for this thread (fakes of call() stay valid)
+        jr = getattr(self, 'journal', None)
+        how, ent = ('new', None) if jr is None else jr.begin(n, what, scope, gtjournal.params_digest(p))
 
-        def done(txid):
+        def done(txid, resumed=False):
             tx = self.wait_tx(txid)
             self.last_bh = int((tx or {}).get('block_height', 0) or 0)   # kept for serial callers (gt_pool_cycle)
             self.bh_of[txid] = self.last_bh      # r34 INF-P2: per tx, so parallel calls record their own height
+            if ent is not None:
+                jr.note(ent, 'final', txid=txid, h=self.last_bh)
+            if resumed:
+                getattr(self, 'resumed_tx', set()).add(txid)
             return txid
 
         def late(stage):
@@ -915,21 +968,63 @@ class Cycle:
             if t is not None:
                 self.ev('tx_landed_late', who=n, what=what, txid=t, attempt=sent.index(t) + 1, seen_at=stage)
             return t
-        for k in range(SEND_TRIES):
-            q = dict(p, idempotency_key=gtlib.idempotency_key(getattr(self.a, 'run_id', None), getattr(self, 't0', None), self._seq, n, what, k))
+        k0 = 0
+        if how == 'final':              # R35: a relaunch asks again for an action the journal holds final
+            t = ent.get('final_txid') or ent['txids'][-1]
+            self.last_bh = int(ent.get('h') or 0)
+            self.bh_of[t] = self.last_bh
+            getattr(self, 'resumed_tx', set()).add(t)
+            self.ev('tx_resumed', who=n, what=what, how='final', txid=t)
+            return t
+        if how == 'resume':             # R35: an action a crashed process left open: its txids first, no blind resend
+            sent = list(ent.get('txids') or [])
+            self.ev('tx_resumed', who=n, what=what, how='open', txids=len(sent))
+            t = late('resume') if sent else None
+            if t is not None:
+                return done(t, resumed=True)
+            if sent:
+                try:
+                    return done(sent[-1], resumed=True)
+                except TxLost as e:
+                    jr.note(ent, 'lost', txid=sent[-1], why=e)
+                    t = late('resume after tx_lost')
+                    if t is not None:
+                        return done(t, resumed=True)
+            k0 = len(sent)              # resend k used key k: an intent-only entry (no txid yet) reuses its key
+        for k in range(k0, k0 + SEND_TRIES):
+            key = jr.idem_key(ent, k) if ent is not None else \
+                gtlib.idempotency_key(getattr(self.a, 'run_id', None), 'nojournal', self._seq, n, what, k)
+            q = dict(p, idempotency_key=key)
             for i in range(8):
                 try:
                     txid = self.wallet(n, 'transfer', q)['txid']
                     break
-                except RuntimeError:
-                    if i == 7:
+                except RuntimeError as e:
+                    # R35 verify: the key is this journal entry's own (run, entry, resend k), so a wallet that holds it
+                    # for another request digest (a relaunch re-estimated the gas, so 'fees' differ) names the tx this
+                    # action already is: that txid is the answer (before, a refusal: a resumed action never closed)
+                    t_idem = gtlib.idempotent_txid(e) if ent is not None else None
+                    if t_idem:
+                        txid = t_idem
+                        self.ev('tx_idempotent_answer', who=n, what=what, txid=txid)
+                        break
+                    refused = gtlib.wallet_refusal(e)
+                    if refused or i == 7:
                         # R34f B12 (2026-11-22 01:00, epoch 19,844): a "lost" earlier attempt was mined after all, so
                         # this resend is refused (the effect is already on chain); the action succeeded
                         t = late('resend refused')
                         if t is not None:
                             return done(t)
-                        raise
+                        if refused:
+                            if ent is not None:
+                                jr.note(ent, 'refused', why=e)
+                            raise gtlib.WalletRefused(str(e)) from e
+                        raise               # ambiguous (transport): the entry stays open, a resume reuses the key
                     time.sleep(3)
+            if ent is not None:
+                jr.note(ent, 'sent', txid=txid, key=key)     # write-ahead: before any wait can raise
+            if on_txid is not None:     # R35 GT-B138: the action_scope hook (e.g. makewhole_sent), same moment
+                on_txid(txid)
             hook = getattr(self, '_on_txid', None)
             if hook is not None:        # R34h-A1-F2: the caller persists the txid before any wait can raise
                 hook(txid)
@@ -938,11 +1033,21 @@ class Cycle:
                 return done(txid)
             except TxLost as e:
                 self.ev('tx_lost', who=n, what=what, txid=txid, attempt=k + 1, error=str(e))
+                if ent is not None:
+                    jr.note(ent, 'lost', txid=txid, why=e)
                 t = late('after tx_lost')
                 if t is not None:
                     return done(t)
-                if k == SEND_TRIES - 1:
+                if k == k0 + SEND_TRIES - 1:
+                    if ent is not None:
+                        jr.note(ent, 'failed', why=e)
                     raise
+
+    def scall(self, scope, *a, hook=None, **k):
+        """R35 GT-B138: call(*a, **k) as the once-only action `scope` (a tuple naming it: e.g. ('prize', r, 'Draw'));
+        hook(txid) runs as soon as the wallet answers (the caller persists the txid before any wait)."""
+        with action_scope(scope, hook):
+            return self.call(*a, **k)
 
     def landed(self, txids):
         """R34f B12: the first of `txids` that is now in a valid block, or None. A tx can leave the pool, be reported
@@ -962,7 +1067,10 @@ class Cycle:
 
     @sending                                      # R34 GT-B93: no failover read inside a send
     def call(self, n, key, entry, args=(), dero=0, asset=None):
-        """one SC call, waited for; its fee measured from the wallet balance (before - after - deposit + refund)."""
+        """one SC call, waited for; its fee measured from the wallet balance (before - after - deposit + refund).
+        R35 GT-B138: under scall(scope, ...) the call is once-only across relaunches (send); a call the journal already
+        held is not waited for again and its record says resumed (no balance delta: the crashed process held the
+        'before')."""
         why = audit_value_refused(key, entry, dero)      # r34d AUD3-04: before anything is built or sent
         if why:
             raise RuntimeError(why)
@@ -977,9 +1085,12 @@ class Cycle:
             p['fees'] = storage_fee(est['gasstorage'])
         b0 = self.balance(n)
         txid = self.send(n, p, f'{key}.{entry}')
-        self.confirm_wait(n, txid)
-        b1 = self.balance(n)
-        rec = {'who': n, 'sc': key, 'entry': entry, 'deposit': dero, 'balance_delta': b1 - b0, 'txid_prefix': txid[:12],
+        resumed = txid in getattr(self, 'resumed_tx', ())
+        if not resumed:
+            self.confirm_wait(n, txid)
+        b1 = None if resumed else self.balance(n)
+        rec = {'who': n, 'sc': key, 'entry': entry, 'deposit': dero, 'balance_delta': None if resumed else b1 - b0,
+               'txid_prefix': txid[:12], **({'resumed': True} if resumed else {}),
                'bh': self.bh_of.get(txid), 'gas_est': est, 'fees_set': p.get('fees'),
                'fee': self.fee_of(n, txid)}   # the fee from the wallet's own transfer entry: valid while mining continues
         if rec['fee'] is None:
@@ -1035,10 +1146,63 @@ class Cycle:
             self.flush_withdraws()
         return todo
 
+    def resume_audit(self):
+        """R35 GT-B137 (R35-GT12): every gt_audit round a crashed cycle journaled secrets for. A round whose Post never
+        landed only has its secrets deleted; otherwise, inside each window: the sponsor's RevealSponsor (t < h <= t +
+        revealw), each auditor's Reveal (t + revealw < h <= t + 2 revealw), Settle (h > t + 2 revealw), the Withdraws
+        Settle credited and the Reclaim of path 0, all scoped like audit_round's own calls (a call the crashed cycle
+        already sent is taken from the journal, never sent twice). -> [round]."""
+        sj = getattr(self, 'secrets', None)
+        ascid = self.run.state['scids'].get('audit')
+        if sj is None or not ascid or 'audit' not in CONTRACTS:
+            return []
+        rounds = sorted({int(x['round']) for _k, x in sj.open_items('audit', ascid)})
+        sp = self.names[0]
+        for ar in rounds:
+            held = sj.of_round('audit', ascid, ar)
+            v, _ = self.vars('audit')
+            if f'a{ar}_start' not in v:
+                self.ev('audit_resume', round=ar, outcome='never_posted')
+            else:
+                u = audit_params_stored(self.P['audit'], v, self.ev)
+                t = int(v[f'a{ar}_start']) + int(u['commitw'])
+                rw = int(u['revealw'])
+                sec = held.get((sp, 0))
+                if sec and sec.get('role') == 'sponsor' and f'a{ar}_sa' not in v and self.height() <= t + rw - 1:
+                    self.wait_height(t + 1)
+                    self.scall(('audit', ar, 'RevealSponsor'), sp, 'audit', 'RevealSponsor', [arg_u('a', ar), arg_s('answer', sec['answer']), arg_s('salt', sec['salt'])])
+                idx = {}
+                for (w, _i), x in held.items():
+                    if x.get('role') != 'auditor' or w not in self.names:
+                        continue
+                    idx[w] = entry_index_audit(v, ar, x['commit'])
+                    if idx[w] is None or int(v.get(f'a{ar}_{idx[w]}_v', 0) or 0) or self.height() > t + 2 * rw - 1:
+                        continue
+                    self.wait_height(t + rw + 1)
+                    self.scall(('audit', ar, 'Reveal', idx[w]), w, 'audit', 'Reveal', [arg_u('a', ar), arg_u('j', idx[w]), arg_s('answer', x['answer']), arg_s('salt', x['salt'])])
+                v, _ = self.vars('audit')
+                if int(v.get(f'a{ar}_st', 0) or 0) == 0:
+                    self.wait_height(t + 2 * rw + 1)
+                    self.scall(('audit', ar, 'Settle'), sp, 'audit', 'Settle', [arg_u('a', ar)])
+                    v, _ = self.vars('audit')
+                for w in audit_withdrawable(v, ar, {k: j for k, j in idx.items() if j is not None}):
+                    self.scall(('audit', ar, 'Withdraw', idx[w]), w, 'audit', 'Withdraw', [arg_u('a', ar), arg_u('j', idx[w])])
+                v, _ = self.vars('audit')
+                if int(v.get(f'a{ar}_sb', 0) or 0) > 0 and int(v.get(f'a{ar}_sbx', 0) or 0) == 0:
+                    self.scall(('audit', ar, 'Reclaim'), sp, 'audit', 'Reclaim', [arg_u('a', ar)])
+                self.ev('audit_resume', round=ar, outcome='settled', revealed=sorted(w for w, j in idx.items() if j is not None))
+            for (w, i) in held:
+                sj.drop('audit', ascid, ar, w, i)
+        return rounds
+
     def sweep_audit(self):
         """R34 1b: settle and reclaim every gt_audit round of ours that nobody entered (an Enter refused after the Post:
         the bounty would otherwise stay in the contract). Settle path 0 stores sb = fund; Reclaim returns it to the
-        poster. Rounds with entrants are left to their own flow. One GetSC when there is nothing to do."""
+        poster. Rounds with entrants are left to their own flow. One GetSC when there is nothing to do.
+        R35 GT-B137: first every round (audit) and Commit (service) a crashed cycle journaled secrets for is resumed."""
+        self.resume_audit()
+        if 'service' in CONTRACTS:
+            self.resume_service()
         if 'audit' not in self.run.state['scids'] or 'audit' not in CONTRACTS:
             return []
         v, _ = self.vars('audit')
@@ -1051,10 +1215,10 @@ class Cycle:
             v, _ = self.vars('audit')
             if int(v.get(f'a{a}_st', 0)) == 0:
                 self.wait_height(settle_h)
-                self.call(sp, 'audit', 'Settle', [arg_u('a', a)])
+                self.scall(('audit', a, 'Settle'), sp, 'audit', 'Settle', [arg_u('a', a)])
                 v, _ = self.vars('audit')
             if int(v.get(f'a{a}_sb', 0)) > 0 and int(v.get(f'a{a}_sbx', 0)) == 0:
-                self.call(sp, 'audit', 'Reclaim', [arg_u('a', a)])
+                self.scall(('audit', a, 'Reclaim'), sp, 'audit', 'Reclaim', [arg_u('a', a)])
                 v, _ = self.vars('audit')
             self.ev('audit_swept', round=a, settled=int(v.get(f'a{a}_st', 0)), reclaimed=int(v.get(f'a{a}_sbx', 0)),
                     sb=int(v.get(f'a{a}_sb', 0)))
@@ -1210,7 +1374,10 @@ class Cycle:
             b0 = self.balance(m)
             h_send = self.height()
             manifest_require(code, f)           # R34 GT-B21: only an audited, listed source is installed (else nothing sent)
-            txid = self.send(m, {'sc': base64.b64encode(code.encode()).decode(), 'ringsize': 2, 'transfers': []}, f'{key}.install')
+            # R35 GT-B138: scoped by (install, contract key, source file): a relaunch after a crash between the send and
+            # the SCID write below takes the journaled txid (the SCID) instead of installing a second copy
+            with action_scope(('install', key, f)):
+                txid = self.send(m, {'sc': base64.b64encode(code.encode()).decode(), 'ringsize': 2, 'transfers': []}, f'{key}.install')
             self.run.state.setdefault('bpc_samples', []).append(self.height() - h_send)   # blocks per confirmed call
             self.wait_height(self.height() + 2)
             self.run.state['scids'][key] = txid
@@ -1438,7 +1605,8 @@ class Cycle:
         kind = drill_kind(drill, wrong)
         plants = kind not in (None, 'D-NODE')          # R34 GT-B101: D-NODE plants no digest, a NODE lies
         if kind == 'D-NODE':
-            pre_ok = self.a.network == 'sim' or (self.a.network == 'mainnet' and getattr(self.a, 'dnode_preflight_ok', False))
+            # R35 GT-B134: the isolated testnet has real distinct nodes, so D-NODE runs there like on the sim
+            pre_ok = self.a.network in ('sim', 'testnet') or (self.a.network == 'mainnet' and getattr(self.a, 'dnode_preflight_ok', False))
             if not pre_ok or int(task) not in getattr(AT, 'PERTURB', {}):
                 raise RuntimeError(f'D-NODE is a sim / in-process drill over tasks {sorted(getattr(AT, "PERTURB", {}))}; nothing sent')
             lie = AT.perturbed_rpc(rpc, task, at=lo if int(task) in (1, 2) else None)   # ONE value, every node-1 read
@@ -1490,8 +1658,13 @@ class Cycle:
         ans_s = dict(ans_s, answer=bind(ans_s['answer']))
         if planted is not None:
             planted = ans_s['answer']
-        self.call(sp, 'audit', 'Post', [arg_u('task', task), arg_u('from', lo), arg_u('upto', hi),
-                                        arg_s('commit', gtlib.audit_sponsor_commit_v3(ans_s['answer'], ar, salt_s))], dero=bounty)
+        scom = gtlib.audit_sponsor_commit_v3(ans_s['answer'], ar, salt_s)
+        ascid = self.run.state['scids'].get('audit')
+        if getattr(self, 'secrets', None) is not None:     # R35 GT-B137: the sponsor's secret, before the Post
+            self.secrets.put('audit', ascid, ar, sp, role='sponsor', answer=ans_s['answer'], salt=salt_s, commit=scom)
+        with action_scope(('audit', 'Post', scom)):        # R35 GT-B138: once-only across relaunches
+            self.call(sp, 'audit', 'Post', [arg_u('task', task), arg_u('from', lo), arg_u('upto', hi),
+                                            arg_s('commit', gtlib.audit_sponsor_commit_v3(ans_s['answer'], ar, salt_s))], dero=bounty)
         v, _ = self.vars('audit')
         if int(v.get('na', 0)) != na0 + 1:
             raise RuntimeError(f'postcondition: audit Post reverted (na {na0} -> {v.get("na")})')
@@ -1547,6 +1720,8 @@ class Cycle:
             a_n = planted if n in part else bind(got['answer'])
             salt = gtlib.new_password()
             com[n] = (a_n, salt, gtlib.audit_commit_v3(a_n, ar, salt, self.addr[n]))
+            if getattr(self, 'secrets', None) is not None:     # R35 GT-B137: before the Enter
+                self.secrets.put('audit', ascid, ar, n, role='auditor', answer=a_n, salt=salt, commit=com[n][2])
         self.par([lambda n=n: self.enter_or_log(n, ar, com[n][2], u['bond'] + efee_r) for n in com])
         v, _ = self.vars('audit')
         idx = {n: entry_index_audit(v, ar, com[n][2]) for n in com}
@@ -1555,27 +1730,32 @@ class Cycle:
         start = int(v[f'a{ar}_start'])                  # gt_audit key map: p+start = the Post height
         t = start + u['commitw']                        # v3 GA34-01 windows: the sponsor reveals BEFORE any auditor
         self.wait_height(t + 1)                         # RevealSponsor: t < h <= t + revealw
-        self.call(sp, 'audit', 'RevealSponsor', [arg_u('a', ar), arg_s('answer', ans_s['answer']), arg_s('salt', salt_s)])
+        self.scall(('audit', ar, 'RevealSponsor'), sp, 'audit', 'RevealSponsor', [arg_u('a', ar), arg_s('answer', ans_s['answer']), arg_s('salt', salt_s)])
         self.wait_height(t + u['revealw'] + 1)          # Reveal: t + revealw < h <= t + 2 * revealw
-        self.par([lambda n=n: self.call(n, 'audit', 'Reveal', [arg_u('a', ar), arg_u('j', idx[n]), arg_s('answer', com[n][0]),
-                                                                arg_s('salt', com[n][1])]) for n in com if idx[n] is not None])
+        self.par([lambda n=n: self.scall(('audit', ar, 'Reveal', idx[n]), n, 'audit', 'Reveal', [arg_u('a', ar), arg_u('j', idx[n]), arg_s('answer', com[n][0]),
+                                                                arg_s('salt', com[n][1])])
+                  for n in com if idx[n] is not None])
         v, _ = self.vars('audit')
         arev = {n: int(v.get(f'a{ar}_{idx[n]}_v', 0)) for n in com if idx[n] is not None}
         if not all(arev.values()) or f'a{ar}_sa' not in v:
             self.ev('audit_reveal_rejected', round=ar, revealed=arev, sponsor_revealed=f'a{ar}_sa' in v, start=start,
                     commitw=u['commitw'], revealw=u['revealw'], height=self.height())
         self.wait_height(t + 2 * u['revealw'] + 1)      # Settle: h > t + 2 * revealw
-        self.call(sp, 'audit', 'Settle', [arg_u('a', ar)])
+        self.scall(('audit', ar, 'Settle'), sp, 'audit', 'Settle', [arg_u('a', ar)])
+        if getattr(self, 'secrets', None) is not None:     # R35 GT-B137: settled: every secret of the round is moot
+            for (w, i) in self.secrets.of_round('audit', ascid, ar):
+                self.secrets.drop('audit', ascid, ar, w, i)
         # r34 GT-B51b: Withdraw only what Settle credited (a<n>_<j>_cr > 0, not yet paid): a non-revealer's cr is 0 and
         # its Withdraw reverts (gt_audit.bas Withdraw:110) and only pays the fee
         v, _ = self.vars('audit')
         wd = audit_withdrawable(v, ar, idx)
         if len(wd) < sum(1 for x in idx.values() if x is not None):
             self.ev('audit_withdraw_skip', round=ar, skipped=[n for n in idx if idx[n] is not None and n not in wd])
-        self.par([lambda n=n: self.call(n, 'audit', 'Withdraw', [arg_u('a', ar), arg_u('j', idx[n])]) for n in wd])
+        self.par([lambda n=n: self.scall(('audit', ar, 'Withdraw', idx[n]), n, 'audit', 'Withdraw', [arg_u('a', ar), arg_u('j', idx[n])])
+                  for n in wd])
         v, _ = self.vars('audit')
         if int(v.get(f'a{ar}_sb', 0)) > 0:         # v3: only path 0 (nobody revealed) returns the bounty (a dispute burns it)
-            self.call(sp, 'audit', 'Reclaim', [arg_u('a', ar)])
+            self.scall(('audit', ar, 'Reclaim'), sp, 'audit', 'Reclaim', [arg_u('a', ar)])
             v, _ = self.vars('audit')
         out = {'audit_round': ar, 'task': task, 'planted_wrong': plants, 'reclaimed': int(v.get(f'a{ar}_sbx', 0)), 'name': ans_s['name'], 'from': lo, 'upto': hi, 'bounty': bounty,
                 'auditors': len(auditors), 'entered': sum(1 for x in idx.values() if x is not None),
@@ -1736,7 +1916,8 @@ class Cycle:
         """R34e: one auditor's Enter; a refusal (preflight or send error) is logged and the round goes on with the
         others (an exception here used to abort the round after the other Enters, losing every salt)."""
         try:
-            return self.call(n, 'audit', 'Enter', [arg_u('a', ar), arg_s('commit', commit)], dero=dero)
+            with action_scope(('audit', ar, 'Enter', commit)):   # R35 GT-B138: once-only across relaunches
+                return self.call(n, 'audit', 'Enter', [arg_u('a', ar), arg_s('commit', commit)], dero=dero)
         except RuntimeError as e:
             self.ev('audit_enter_failed', round=ar, wallet=n, error=str(e)[:200])
             return None
@@ -1753,7 +1934,8 @@ class Cycle:
         by = {}
         for n, r, j in self.pending_w:
             by.setdefault(n, []).append((r, j))
-        self.par([lambda n=n, L=L: [self.call(n, 'prize', 'Withdraw', [arg_u('r', r), arg_u('j', j)]) for r, j in L]
+        self.par([lambda n=n, L=L: [self.scall(('prize', r, 'Withdraw', j), n, 'prize', 'Withdraw', [arg_u('r', r), arg_u('j', j)])
+                                    for r, j in L]
                   for n, L in by.items()])
         self.pending_w = []          # r34 INF-P11: cleared only after every Withdraw went through
         self.save_pending()
@@ -1769,9 +1951,20 @@ class Cycle:
             raise RuntimeError(f'prize: {x} (AUD3-C1 / AUD4-P2)')
         r, rs = int(v.get('rd', 0)), int(v.get('rs', 0))
         margin = (self.run.state.get('windows') or {}).get('margin', ENTER_MARGIN)
-        if self.height() > rs + z['commitw'] - margin:
+        scid = self.run.state['scids'].get('prize')
+        # R35 GT-B137 (R35-GT12): a round a crashed cycle entered is RESUMED while its reveal window is open: the secrets
+        # it journaled before its Enters are revealed (before R35 they were lost and the bonds burned at the Draw)
+        held = {w: x for (w, _), x in self.secrets.of_round('prize', scid, r).items()} if getattr(self, 'secrets', None) else {}
+        resume = bool(held) and self.height() <= rs + z['commitw'] + z['revealw']
+        if held:
+            self.ev('prize_resume' if resume else 'prize_resume_late', round=r, wallets=sorted(held), height=self.height(),
+                    reveal_end=rs + z['commitw'] + z['revealw'])
+        if not resume and self.height() > rs + z['commitw'] - margin:
             self.wait_height(rs + z['commitw'] + z['revealw'] + 1)
-            self.call(self.names[0], 'prize', 'Draw')
+            self.scall(('prize', r, 'Draw'), self.names[0], 'prize', 'Draw')
+            for w in held:              # past the reveal window: the bond is burned by that Draw; the secret is moot
+                self.secrets.drop('prize', scid, r, w)
+                self.ev('prize_secret_expired', round=r, wallet=w)
             v, _ = self.vars('prize')
             r, rs = int(v.get('rd', 0)), int(v.get('rs', 0))
         if self.height() < rs:                          # gt_prize v3.2 (RA-2): the commit phase opens dly blocks after
@@ -1783,9 +1976,30 @@ class Cycle:
             num, salt = int.from_bytes(os.urandom(7), 'big'), gtlib.new_password()
             # AUD1-P2 client rule: a FRESH (num, salt) per Enter, never reused across rounds or deployments (a Reveal
             # publishes both, so a reused pair tells a later entrant the number before its commit phase closes)
-            com[n] = (num, salt, gtlib.commit_num_v3(num, salt, self.addr[n]))   # r34 gt_prize v3 P3: bound to the entrant
-        self.par([lambda n=n: self.call(n, 'prize', 'Enter', [arg_s('commit', com[n][2])], dero=principal + z['rbond'] + z['fee'])   # R33 GT-A06: + entry fee
-                  for n in self.names])
+            c3 = gtlib.commit_num_v3(num, salt, self.addr[n])   # r34 gt_prize v3 P3: bound to the entrant
+            if getattr(self, 'secrets', None) is not None:
+                # R35 GT-B137: written (0600, fsync) BEFORE the Enter; a slot already held (a resumed round) keeps the
+                # first secret, so the commit on chain and the secret always match
+                x = self.secrets.put('prize', scid, r, n, num=num, salt=salt, commit=c3)
+                num, salt, c3 = int(x['num']), x['salt'], x['commit']
+            com[n] = (num, salt, c3)
+        jr = getattr(self, 'journal', None)
+        if resume and jr is not None and any(jr.is_open(n, 'prize.Enter', ('prize', r, 'Enter', com[n][2])) for n in self.names):
+            # R35: an Enter the crashed cycle sent (or may have sent: the wallet answered, the journal did not see it)
+            # is given CONFIRM_DEPTH + 1 blocks to land before storage decides who still has to enter
+            self.wait_height(self.height() + CONFIRM_DEPTH + 1)
+        v, _ = self.vars('prize')
+        late_enter = self.height() > rs + z['commitw'] - margin
+        todo = [n for n in self.names if entry_index(v, r, com[n][2]) is None]
+        if late_enter and todo:                         # a resumed round past its commit window: an Enter would revert
+            self.ev('enter_skip', round=r, wallets=todo, height=self.height(), window_end=rs + z['commitw'])
+            for n in todo:
+                if getattr(self, 'secrets', None) is not None:
+                    self.secrets.drop('prize', scid, r, n)
+            todo = []
+        self.par([lambda n=n: self.scall(('prize', r, 'Enter', com[n][2]), n, 'prize', 'Enter', [arg_s('commit', com[n][2])],
+                                         dero=principal + z['rbond'] + z['fee'])      # R33 GT-A06: + entry fee
+                  for n in todo])
         v, _ = self.vars('prize')
         idx = {n: entry_index(v, r, com[n][2]) for n in self.names}
         entrants = int(v.get(f'n{r}', 0))
@@ -1798,28 +2012,36 @@ class Cycle:
             self.ev('fund_skip', round=r, height=self.height(), window_end=rs + z['commitw'])
         else:
             try:
-                self.call(self.names[0], 'prize', 'Fund', dero=self.plan.get('sponsor', self.a.sponsor))
+                self.scall(('prize', r, 'Fund'), self.names[0], 'prize', 'Fund', dero=self.plan.get('sponsor', self.a.sponsor))
             except RuntimeError as x:                   # mined past the window: a known funder's revert keeps its DERO
                 if not v32:
                     raise
                 self.ev('fund_skip', round=r, error=str(x)[:120])
         self.flush_withdraws()
         self.wait_height(reveal_after(rs + z['commitw'], z['revealw']))   # r34c AUD3-C1: the commit deadline 8 deep
-        self.par([lambda n=n: self.call(n, 'prize', 'Reveal', [arg_u('j', idx[n]), arg_u('num', com[n][0]), arg_s('salt', com[n][1])])
-                  for n in self.names if idx[n] is not None])
+        v, _ = self.vars('prize')
+        self.par([lambda n=n: self.scall(('prize', r, 'Reveal', idx[n]), n, 'prize', 'Reveal', [arg_u('j', idx[n]), arg_u('num', com[n][0]), arg_s('salt', com[n][1])])
+                  for n in self.names if idx[n] is not None and not int(v.get(f'v{r}_{idx[n]}', 0) or 0)])
         v, _ = self.vars('prize')
         revealed = {n: int(v.get(f'v{r}_{idx[n]}', 0)) for n in self.names if idx[n] is not None}
         if not all(revealed.values()):                  # r32a pre-flight: rounds drew no winner; say which reveal failed
             self.ev('reveal_rejected', round=r, revealed=revealed, rs=rs, commitw=z['commitw'], revealw=z['revealw'],
                     height=self.height())
+        for n in self.names:            # R35 GT-B137: a final reveal (or no entry) makes the secret moot: deleted
+            if (idx[n] is None or revealed.get(n)) and getattr(self, 'secrets', None) is not None:
+                self.secrets.drop('prize', scid, r, n)
         self.wait_height(rs + z['commitw'] + z['revealw'] + 1)
-        self.call(self.names[0], 'prize', 'Draw')
+        if f'drawn{r}' not in v:        # R35: a resumed round the crashed cycle already drew is not drawn again
+            self.scall(('prize', r, 'Draw'), self.names[0], 'prize', 'Draw')
+        for n in self.names:            # the window is closed: an unrevealed secret can no longer be used
+            if getattr(self, 'secrets', None) is not None:
+                self.secrets.drop('prize', scid, r, n)
         self.pending_w += [(n, r, idx[n]) for n in self.names if idx[n] is not None]
         self.save_pending()
         v, _ = self.vars('prize')
         if int(v.get(f'rf{r}', 0) or 0) > 0:            # gt_prize v3.2 (RA2-I2 b): nobody revealed -> the Fund is refundable
             try:
-                self.call(self.names[0], 'prize', 'RefundFund', [arg_u('r', r)])
+                self.scall(('prize', r, 'RefundFund'), self.names[0], 'prize', 'RefundFund', [arg_u('r', r)])
             except RuntimeError as x:
                 self.ev('refund_skip', round=r, error=str(x)[:120])
             v, _ = self.vars('prize')
@@ -1838,12 +2060,17 @@ class Cycle:
         # each: plan key service_commits (default 1 = the v3 flow)
         notes, ceps, chs = {}, set(), []
         k = max(1, int(self.plan.get('service_commits', 1)))
+        self.resume_service()           # R35 GT-B137: a crashed cycle's journaled Commits are notarized first
+        scid = self.run.state['scids'].get('service')
         for n in self.names:
             notes[n] = []
             for i in range(k):
                 doc, salt = gtlib.commit_num(time.time_ns(), f'{n}:{i}')[:32], gtlib.new_password()
+                hc = gtlib.service_commit_v3(doc, self.addr[n], salt)
+                if getattr(self, 'secrets', None) is not None:     # R35 GT-B137: written before the Commit is sent
+                    self.secrets.put('service', scid, hc[:16], n, i, doc=doc, salt=salt, h=hc)
                 notes[n].append((doc, salt))
-                tx = self.call(n, 'service', 'Commit', [arg_s('h', gtlib.service_commit_v3(doc, self.addr[n], salt))], dero=s['fee'])
+                tx = self.scall(('service', 'Commit', hc), n, 'service', 'Commit', [arg_s('h', hc)], dero=s['fee'])
                 if self.bh_of.get(tx):      # r34 close GT-B62: the epoch of each Commit's own block (its weight's epoch)
                     ceps.add(int(self.bh_of[tx]) // s['epoch'])
                     chs.append(int(self.bh_of[tx]))
@@ -1851,8 +2078,11 @@ class Cycle:
         if chs:                         # r34c AUD3-C1: Notarize only once every Commit's block is STABLE_LIMIT deep
             self.wait_height(max(chs) + REORG_DEPTH + 1)
         for n in self.names:            # call() waited 2 blocks after each Commit: every commit height < this height
-            for doc, salt in notes[n]:
-                self.call(n, 'service', 'Notarize', [arg_s('doc', doc), arg_s('salt', salt)])
+            for i, (doc, salt) in enumerate(notes[n]):
+                hc = gtlib.service_commit_v3(doc, self.addr[n], salt)
+                self.scall(('service', 'Notarize', hc), n, 'service', 'Notarize', [arg_s('doc', doc), arg_s('salt', salt)])
+                if getattr(self, 'secrets', None) is not None:
+                    self.secrets.drop('service', scid, hc[:16], n, i)
         e2 = self.height() // s['epoch']
         eps = sorted({e, e2} | ceps)       # r34 close: every epoch a Commit landed in (sim 2026-11-20: m2/m3 in e + 1)
         self.wait_height((max(eps) + 1) * s['epoch'] + 1)
@@ -1880,6 +2110,51 @@ class Cycle:
         v, _ = self.vars('service')
         return {'epochs': eps, 'docs': int(v.get('ndocs', 0)), 'treasury': int(v.get('treasury', 0)),
                 'burned': int(v.get('burned', 0) or 0)}   # v3.1 AUD1-S1/AUD6-S1: all of T<e> per settled subsidised epoch
+
+    SERVICE_RW = 200        # gt_service v3: Notarize within rw blocks of its Commit (the playbook's own bound)
+
+    def resume_service(self):
+        """R35 GT-B137: every gt_service secret a crashed cycle journaled before its Commit: a Commit the chain holds is
+        notarized while it is inside the reveal bound (SERVICE_RW blocks, the Commit block REORG_DEPTH deep first);
+        a Commit that never landed, or one past the bound, only has its secret deleted. -> [(wallet, outcome)]."""
+        sj = getattr(self, 'secrets', None)
+        scid = self.run.state['scids'].get('service')
+        if sj is None or not scid:
+            return []
+        out = []
+        for _k, x in sj.open_items('service', scid):
+            n, i, hc = x['wallet'], int(x.get('i', 0)), x['h']
+            if n not in self.names:
+                continue
+            txs = self.journal.txids_of(n, 'service.Commit', ('service', 'Commit', hc)) if getattr(self, 'journal', None) else []
+            t = self.landed(txs) if txs else None
+            if t is None:
+                out.append((n, 'never_committed'))
+            else:
+                ch, topo = self.inclusion_h(t), self.topoheight()     # R34f-P3-F3: block_height is a topoheight
+                if ch is not None and topo <= ch + self.SERVICE_RW - REORG_DEPTH - 2:
+                    if topo < ch + REORG_DEPTH + 1:
+                        self.wait_height(self.height() + ch + REORG_DEPTH + 1 - topo)
+                    try:
+                        self.scall(('service', 'Notarize', hc), n, 'service', 'Notarize', [arg_s('doc', x['doc']), arg_s('salt', x['salt'])])
+                        out.append((n, 'notarized'))
+                    except RuntimeError as e:
+                        out.append((n, 'notarize_failed'))
+                        self.ev('service_resume_failed', who=n, error=str(e)[:160])
+                else:
+                    out.append((n, 'expired'))
+            sj.drop('service', scid, x['round'], n, i)
+            self.ev('service_resumed', who=n, outcome=out[-1][1])
+        return out
+
+    def inclusion_h(self, txid):
+        """the block_height (a topoheight, R34f-P3-F3) of a landed tx (DERO.GetTransaction), or None (read-only)."""
+        try:
+            tx = (self.daemon('DERO.GetTransaction', {'txs_hashes': [txid]}).get('txs') or [{}])[0]
+        except RuntimeError:
+            return None
+        h = int(tx.get('block_height', 0) or 0)
+        return h if h > 0 else None
 
     def resolve_fees(self):
         """r33: every call whose wallet entry was not indexed in time gets its fee from a second lookup, else from the
@@ -1928,15 +2203,24 @@ class Cycle:
             cycle_steps_update(cyc, ev, out['measured_at'], start, self.run.state['scids'], CONTRACTS, res, len(self.names))
             gtlib.write_record(CYCLE_STEPS_REL, json.dumps(cyc, indent=1) + '\n')
         else:
-            # r34 GT-B51c: the sim record goes to the record outbox too (a timestamped copy keeps every pre-flight)
+            # r34 GT-B51c: the sim record goes to the record outbox too (a timestamped copy keeps every pre-flight).
+            # R35 GT-B134: named by network (gt_cycle_testnet_<ts>.json was written as gt_cycle_sim_<ts>.json before); the
+            # sim step file gt_cycle_sim.json stays the sim's
             ts = datetime.datetime.now().strftime('%Y%m%dT%H%M%S')
-            gtlib.write_record(f'harness/runtime/gt_cycle_sim_{ts}.json', text + '\n')
-            gtlib.write_record(CYCLE_SIM_REL, text + '\n')
+            gtlib.write_record(cycle_record_rel(self.a.network, ts), text + '\n')
+            if self.a.network == 'sim':
+                gtlib.write_record(CYCLE_SIM_REL, text + '\n')
         self.ev('cycle_record', payoff=out['payoff_atomic'], wall_s=out['wall_s'])
         return out
 
 
 PLAN_REL = 'harness/runtime/gt_plan_mainnet.json'
+
+
+def cycle_record_rel(network, ts):
+    """R35 GT-B134: the outbox path of a non-mainnet cycle record, named by its network. Pure."""
+    return f'harness/runtime/gt_cycle_{network}_{ts}.json'
+
 CYCLE_STEPS_REL = 'harness/runtime/gt_mainnet_cycle.json'
 CYCLE_SIM_REL = 'harness/runtime/gt_cycle_sim.json'
 
@@ -1995,7 +2279,7 @@ def plan_path(plan):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--network', choices=['sim', 'mainnet'], default='mainnet')
+    ap.add_argument('--network', choices=list(gtlib.NETWORKS), default='mainnet')   # R35 GT-B134: + testnet
     ap.add_argument('--run-id', default='r32-mainnet-cycle')
     ap.add_argument('--wallets', default='m1,m2')
     ap.add_argument('--fast', action='store_true')
@@ -2071,8 +2355,8 @@ def main(argv):
     except ValueError as e:
         print(f'--auditor-daemon: {e}; nothing done')
         return 2
-    if a.drill == 'D-NODE' and a.network not in ('sim', 'mainnet'):   # R34 GT-B101: sim, or mainnet after its pre-flight
-        print('--drill D-NODE runs on the sim or, after its in-process pre-flight, on mainnet (GT-B101); nothing done')
+    if a.drill == 'D-NODE' and a.network not in ('sim', 'testnet', 'mainnet'):   # R34 GT-B101 (+ R35 testnet)
+        print('--drill D-NODE runs on the sim, the testnet or, after its in-process pre-flight, on mainnet (GT-B101); nothing done')
         return 2
     if a.drill == 'D-NODE' and a.network == 'mainnet' and not any(d != gtlib.NETWORKS['mainnet']['daemon'] for d in a.auditor_daemons.values()):
         # R34 GT-B101 (D-GT-76): the lie wraps node 1 only; without an auditor on another node nobody can dissent

@@ -16,10 +16,17 @@ TREE_KATS = ('harness/kat/test_gt_supply_lock_r34.py', 'harness/kat/test_gt_inte
              'harness/kat/test_gt_census_stable_r34g.py')
 
 
+KAT_TIMEOUT_S = 900.0         # R35 (B371, HT-03): one tree KAT (the slowest, test_gt_supply_lock_r34, measured 132 s)
+
+
 def run_all(kats=TREE_KATS, run=None):
-    """[(kat, rc, last line)] for every KAT. `run(argv)` -> (rc, text) is injectable. Pure apart from `run`."""
+    """[(kat, rc, last line)] for every KAT. `run(argv)` -> (rc, text) is injectable. Pure apart from `run`.
+    R35: each KAT is bounded by KAT_TIMEOUT_S; a hung one is rc 124 and the rest still run."""
     def _run(argv):
-        r = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True)
+        try:
+            r = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, errors='replace', timeout=KAT_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            return 124, f'HUNG: no result within {KAT_TIMEOUT_S:g} s'
         return r.returncode, r.stdout + r.stderr
     run = run or _run
     out = []

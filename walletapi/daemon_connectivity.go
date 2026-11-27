@@ -57,13 +57,14 @@ var rpc_client = &Client{}
 // RPC.Close() with the socket still open, so a daemon that was slow but connected (or a half-open TCP connection) froze
 // the connectivity loop inside Close and the wallet never reconnected.
 func drop_rpc_client() {
+	setConnected(false) // r35 B359: offline before the client is cleared (CallRaw also answers offline on a nil client)
 	rpc_client_mu.Lock()
 	r, ws := rpc_client.RPC, rpc_client.WS
 	rpc_client.RPC, rpc_client.WS = nil, nil
 	rpc_client_mu.Unlock()
 	// r23 merge: no client means offline. Callers gated only on Connected (xswd's DERO.* proxy) would otherwise
 	// dereference the cleared client while Connect redials.
-	Connected = false
+	setConnected(false)
 	if ws != nil { // first: jrpc2's Close waits for its reader, which only returns once the socket is closed
 		ws.Close()
 	}
@@ -120,16 +121,15 @@ func Connect(endpoint string) (err error) {
 	// notify user of any state change
 	// if daemon connection breaks or comes live again
 	if err == nil {
-		if !Connected {
+		if !IsConnected() {
 			logger.V(1).Info("Connection to RPC server successful", "address", daemon_uri)
-			Connected = true
 		}
 	} else {
 
-		if Connected {
+		if IsConnected() {
 			logger.V(1).Error(err, "Connection to RPC server Failed", "endpoint", daemon_uri)
 		}
-		Connected = false
+		setConnected(false)
 		return
 	}
 
@@ -138,9 +138,12 @@ func Connect(endpoint string) (err error) {
 	rpc_client.WS = ws
 	rpc_client.RPC = jrpc2.NewClient(channel.RawJSON(input_output, input_output), &jrpc2.ClientOptions{OnNotify: Notify_broadcaster})
 	rpc_client_mu.Unlock()
+	// r35 B359 (WA-02): online only once the client is installed (was set right after the dial, before NewClient, so
+	// a caller gated on Connected alone saw true with a nil client)
+	setConnected(true)
 
 	if err = test_connectivity(); err != nil {
-		Connected = false
+		setConnected(false)
 		drop_rpc_client() // r23: a connection that failed its handshake calls is not left installed (or open)
 		return err
 	}

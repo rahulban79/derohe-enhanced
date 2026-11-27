@@ -203,7 +203,7 @@ GENV = {**{k: v for k, v in os.environ.items() if not k.startswith('GIT_')}, 'GI
 
 
 def g(cwd, *a):
-    return subprocess.run(['git', '-c', 'init.defaultBranch=main', *a], cwd=cwd, check=True, capture_output=True, env=GENV).stdout
+    return subprocess.run(['git', '-c', 'init.defaultBranch=main', *a], cwd=cwd, check=True, capture_output=True, env=GENV, timeout=300).stdout
 
 
 def snapshot(*tops):
@@ -311,7 +311,7 @@ def rh5(P):
         # r27b integration: the reference already holds the empty blob (the live repo does, in a pack); `git add -N`
         # would freshen it (utime), so a back-dated copy must keep its mtime through the dry run
         eb = subprocess.run(['git', 'hash-object', '-w', '--stdin'], cwd=ref, input=b'', capture_output=True, check=True,
-                            env=GENV).stdout.decode().strip()
+                            env=GENV, timeout=300).stdout.decode().strip()
         os.utime(ref / '.git' / 'objects' / eb[:2] / eb[2:], (946684800, 946684800))
         s0 = snapshot(d)
         rc, out, err = gc_run(P, d, ref, root)
@@ -338,10 +338,10 @@ def rh5(P):
             repro = g(t, 'diff', '--binary', rec['base']) == (root / 'good' / 'good.patch').read_bytes()
         (d / 'home_dd' / 'dero-data' / 'x').mkdir(parents=True)
         rf1 = subprocess.run([sys.executable, '-I', str(P['gc']), '--root', str(d), '--reference', str(ref)],
-                             capture_output=True, text=True, env={**os.environ, 'HOME': str(d / 'elsewhere')}).returncode
+                             capture_output=True, text=True, env={**os.environ, 'HOME': str(d / 'elsewhere')}, timeout=1800).returncode
         rf2 = subprocess.run([sys.executable, '-I', str(P['gc']), '--root', str(d / 'home_dd' / 'dero-data' / 'x'),
                               '--reference', str(ref)], capture_output=True, text=True,
-                             env={**os.environ, 'HOME': str(d / 'home_dd')}).returncode
+                             env={**os.environ, 'HOME': str(d / 'home_dd')}, timeout=1800).returncode
         M = load(P['gc'], 'gc5')
         g(d, 'clone', '-q', '--shared', str(ref), 'reference/inner')
         jf = M.judge(ref / 'inner', d, str(ref), [], 0, '').get('why', '')

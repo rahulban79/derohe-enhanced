@@ -12,7 +12,7 @@ Shared by harness/run_gates.py (imported from kit/), harness/pipeline/fix_build_
 harness/intel/metrics_intel.py (both loaded by path). Pure except load(); harness/kat/test_round_tracks_r24.py holds the
 KATs and the mutation proofs, harness/kat/test_harness_measure_r27.py the r27 exit-code ones.
 """
-import json
+import json, re
 from pathlib import Path
 
 TRACKS = ('miner', 'node')                      # r24: the tracks a round may name
@@ -94,6 +94,32 @@ def current_round(reg):
     return next((r for r in reg.get('rounds') or [] if isinstance(r, dict) and r.get('id') == reg.get('current')), None)
 
 
+# ───────────────────────────── R35 B372 (HT-13): the one current-round lookup ─────────────────────────────
+# Five current_round() copies (gen_deroarch, area_intel, regen_round, gt_coherence, this file) parsed harness/round.json
+# each its own way with four return shapes, and a sub-round id (r28d, r34i) or a malformed registry was handled
+# differently by each. round_info() is the one lookup; the other four are thin adapters that keep their callers' shape.
+ROUND_FILE = 'harness/round.json'
+ROUND_ID_RX = re.compile(r'r(\d+)([a-z]?)')
+
+
+def round_info(root=None, reg=None):
+    """the current round as one record: {'id': 'r34i' or '' (no registry / no 'current'), 'n': 34 or None, 'sub': 'i'
+    or '', 'label': 'Round 34i' (the id itself when it is not r<N>[a-z], '' when none), 'record': rounds[current] or
+    {}, 'tracks': its tracks dict or {}}. `reg` (a parsed registry) wins over `root` (a tree whose harness/round.json
+    is read). Pure given reg."""
+    if reg is None and root is not None:
+        reg = load(Path(root) / ROUND_FILE)
+    cur = reg.get('current') if isinstance(reg, dict) else None
+    rid = str(cur) if isinstance(cur, str) else ''
+    rec = current_round(reg) if rid else None
+    m = ROUND_ID_RX.fullmatch(rid)
+    tracks = rec.get('tracks') if isinstance(rec, dict) else None
+    return {'id': rid, 'n': int(m.group(1)) if m else None, 'sub': m.group(2) if m else '',
+            'label': f'Round {m.group(1)}{m.group(2)}' if m else rid, 'record': rec if isinstance(rec, dict) else {},
+            'tracks': tracks if isinstance(tracks, dict) else {}}
+
+
+
 def track_state(reg, track='miner'):
     """(state, why) of one track of the CURRENT round: 'paused' only when the registry literally says 'paused';
     everything else — no registry, no current round, no tracks, no entry, an unknown value — is 'active'. Pure."""
@@ -167,7 +193,8 @@ def stage_paused(state, changed):
     return True, f'PAUSED (miner): {PAUSE_REF}; no miner source changed since the round base'
 
 
-INFO_GATES = ('G34',)   # r30 (B235): gates whose ledger word INFO is a report (kit gate_tally counts it as passed)
+INFO_GATES = ('G34', 'G37')   # r30 (B235): gates whose ledger word INFO is a report (kit gate_tally counts it as passed); R35 D-53:
+                              # G37 reaches INFO only with every VACUOUS tension carried by a child decision token (run_gates.py)
 
 
 def gate_tally(lines, state):

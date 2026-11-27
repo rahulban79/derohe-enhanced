@@ -6270,6 +6270,560 @@
      ]
     }
    }
+  },
+  {
+   "id": "r35",
+   "pipeline_full": "pending",
+   "pipeline_project": "pending",
+   "anchor": {
+    "file": "harness/round.json",
+    "quote": "\"evidence\": \"R35 OVERHAUL (the user 2026-11-25, parent rft §2.31): res",
+    "line": 332
+   },
+   "pinned_why": "r35 (the user's R35 overhaul, parent §2.31: resume the broad tracks parked since R31 and R34's game-theory track; miner paused; current since the plan, D-42 / D-GT-86): planned; build +22102026.r34; ownership carried from r34 unchanged",
+   "ownership": {
+    "harness": {
+     "code_paths": [
+      "harness/",
+      "harness/pipeline/",
+      "harness/kat/",
+      "harness/kit/",
+      "harness/run_gates.py",
+      "harness/consensus_guard.py",
+      "harness/round.json",
+      "harness/areas.json",
+      "harness/intel/go_mutate.py",
+      "harness/intel/area_intel.py",
+      "harness/miners/mine_areas.py",
+      "harness/kit/stateguard.py"
+     ],
+     "gates": [
+      "G3",
+      "G8",
+      "G13",
+      "G16",
+      "G23",
+      "G33"
+     ]
+    },
+    "security": {
+     "code_paths": [
+      "cmd/derod/rpc/rpc_abuse.go",
+      "cmd/derod/rpc/ws_hardening.go",
+      "cmd/derod/rpc/ws_foreign_rate.go",
+      "cmd/derod/rpc/param_bounds.go",
+      "cmd/derod/rpc/bind_policy*",
+      "cmd/derod/rpc/rpc_guard_test.go",
+      "cmd/derod/rpc/*security*",
+      "cmd/derod/rpc/*p2psec*",
+      "p2p/penalty.go",
+      "p2p/proven_lane.go",
+      "p2p/bans.go",
+      "p2p/grey_quarantine*",
+      "p2p/v2_offences*",
+      "p2p/tls_policy.go",
+      "p2p/rpc_handshake.go",
+      "p2p/inv_budget.go",
+      "p2p/*security*",
+      "p2p/*p2psec*",
+      "p2p/inbound_guard_test.go",
+      "p2p/hardening_test.go",
+      "glue/httpguard/"
+     ],
+     "gates": [
+      "G13"
+     ]
+    },
+    "dvm": {
+     "code_paths": [
+      "dvm/*.go",
+      "blockchain/transaction_execute.go",
+      "blockchain/hardcoded_contracts.go",
+      "blockchain/hardcoded_sc/",
+      "blockchain/sc_revert_log.go",
+      "blockchain/sc_revert_log_test.go",
+      "blockchain/r28_sc_flow_test.go",
+      "blockchain/r29_sc_recover_log_test.go",
+      "cmd/derod/rpc/rpc_dero_getsc.go",
+      "cmd/derod/rpc/rpc_dero_estimategas.go",
+      "walletapi/rpcserver/rpc_scinvoke.go",
+      "walletapi/rpcserver/r28d_scinvoke_fees_test.go",
+      "walletapi/rpcserver/r29_scinvoke_fees_sim_test.go",
+      "glue/dvmobs/",
+      "blockchain/r31_dvm_metrics_test.go",
+      "walletapi/rpcserver/r31_scinvoke_bound_test.go"
+     ],
+     "gates": []
+    },
+    "cryptosupply": {
+     "code_paths": [
+      "cryptography/",
+      "transaction/",
+      "proof/",
+      "globals/",
+      "glue/txcanon/",
+      "glue/txprecheck/",
+      "glue/emission/",
+      "tools/emission-audit/",
+      "cmd/derod/rpc/emission_audit*",
+      "cmd/derod/rpc/monetary_integrity.go",
+      "cmd/derod/rpc/rpc_dero_getsupplyaudit*",
+      "cmd/derod/rpc/supply_audit*",
+      "cmd/derod/rpc/r24_decoy_sampler.go",
+      "cmd/derod/rpc/rpc_dero_getrandomaddress.go",
+      "cmd/derod/rpc/*cryptoinfl*",
+      "cmd/derod/rpc/*emission*",
+      "cmd/derod/rpc/r23c_verify_issued_test.go",
+      "walletapi/r24_v2proof*",
+      "p2p/hf3_parity.go",
+      "p2p/r23b_hf3_parity_test.go",
+      "dvm/"
+     ],
+     "gates": [
+      "G13",
+      "G22"
+     ]
+    },
+    "getworkops": {
+     "code_paths": [
+      "cmd/derod/rpc/getwork_*",
+      "cmd/derod/rpc/job_*",
+      "cmd/derod/rpc/websocket_getwork_server.go",
+      "cmd/derod/rpc/mining_outcome*",
+      "cmd/derod/rpc/template_*",
+      "cmd/derod/rpc/*getworkops*",
+      "cmd/derod/rpc/r23c_flip_test.go",
+      "cmd/derod/rpc/hashrate_estimate_test.go",
+      "cmd/derod/rpc/rpc_dero_getblocktemplate.go",
+      "cmd/derod/rpc/rpc_dero_submitblock.go",
+      "tools/launchd/",
+      "tools/launchd-derod/",
+      "tools/nodehealth/",
+      "tools/getworkprobe/"
+     ],
+     "gates": [
+      "G9"
+     ]
+    },
+    "mempool": {
+     "code_paths": [
+      "blockchain/mempool/",
+      "blockchain/regpool/",
+      "glue/txpolicy/",
+      "cmd/derod/rpc/rpc_dero_sendrawtransaction.go",
+      "cmd/derod/rpc/tx_pool_status.go",
+      "cmd/derod/rpc/recent_mined.go",
+      "cmd/derod/rpc/rpc_dero_getfeeestimate.go",
+      "cmd/derod/rpc/rpc_dero_gettxpool.go",
+      "cmd/derod/rpc/*txpool*",
+      "cmd/derod/rpc/template_txs.go",
+      "cmd/derod/rpc/r24_template_txs_test.go",
+      "cmd/derod/rpc/r23_finality_fee_test.go",
+      "cmd/simulator/",
+      "p2p/tx_flow*",
+      "p2p/tx_ask*",
+      "p2p/tx_known*",
+      "p2p/unrequested_tx_test.go"
+     ],
+     "gates": []
+    },
+    "chainperf": {
+     "code_paths": [
+      "p2p/sync_pipeline*",
+      "p2p/sync_prewarm*",
+      "p2p/r24_chainperf*",
+      "p2p/r23c_bench_test.go",
+      "p2p/codec_perf_test.go",
+      "p2p/latency_sort_bench_test.go",
+      "blockchain/difficulty.go",
+      "blockchain/storefs.go",
+      "blockchain/storetopo.go",
+      "blockchain/",
+      "block/",
+      "astrobwt/astrobwtv3/pow.go"
+     ],
+     "gates": []
+    },
+    "rpcws": {
+     "code_paths": [
+      "cmd/derod/rpc/",
+      "cmd/derod/rpc/*rpcws*",
+      "glue/rwc/",
+      "walletapi/rpcserver/",
+      "walletapi/xswd/",
+      "rpc/",
+      "cmd/derod/rpc/rpc_dero_gettransactions.go",
+      "cmd/derod/rpc/rpc_dero_getsc.go"
+     ],
+     "gates": []
+    },
+    "syncp2p": {
+     "code_paths": [
+      "p2p/",
+      "p2p/nat/",
+      "p2p/chain_sync.go",
+      "p2p/compact_block*",
+      "p2p/*syncp2p*",
+      "p2p/chunk_server.go",
+      "p2p/counter_registry*",
+      "harness/intel/event_scenarios.py",
+      "harness/intel/config_truth.py"
+     ],
+     "gates": [
+      "G9",
+      "G14"
+     ]
+    },
+    "wallet": {
+     "code_paths": [
+      "walletapi/",
+      "walletapi/mnemonics/",
+      "cmd/dero-wallet-cli/",
+      "cmd/webwallet/"
+     ],
+     "gates": []
+    },
+    "storage": {
+     "code_paths": [
+      "blockchain/storefs.go",
+      "blockchain/storetopo.go",
+      "blockchain/store.go",
+      "tools/storecheck/",
+      "harness/intel/datadir_intel.py"
+     ],
+     "gates": [
+      "G14"
+     ]
+    },
+    "observability": {
+     "code_paths": [
+      "harness/intel/",
+      "harness/miners/",
+      "metrics/",
+      "cmd/derod/rpc/node_metrics*",
+      "p2p/metrics_preregister*",
+      "p2p/object_errors*",
+      "tools/dashboard/"
+     ],
+     "gates": [
+      "G9",
+      "G15"
+     ]
+    },
+    "docs": {
+     "code_paths": [
+      "artifacts/",
+      "artifacts/src/",
+      "harness/gen_deroarch.py",
+      "harness/gen_index.py",
+      "harness/soundness.py",
+      "harness/kit/retrofit.py",
+      "harness/kat/verify_deroarch.py",
+      "ARCHITECTURE.md",
+      "RUN_REPORT.md",
+      "harness/intel/coherence.py",
+      "artifacts/src/gen_enhancements.py",
+      "artifacts/src/enhancements_r28_r30.json"
+     ],
+     "gates": [
+      "G1",
+      "G2",
+      "G4",
+      "G5",
+      "G6",
+      "G7",
+      "G10",
+      "G11",
+      "G12",
+      "G25"
+     ]
+    },
+    "cryptography": {
+     "code_paths": [
+      "cryptography/bn256/*.go",
+      "cryptography/crypto/algebra_elgamal.go",
+      "cryptography/crypto/algebra_fieldvector.go",
+      "cryptography/crypto/algebra_pedersen.go",
+      "cryptography/crypto/algebra_pointvector.go",
+      "cryptography/crypto/balance_serdes.go",
+      "cryptography/crypto/bnred.go",
+      "cryptography/crypto/const.go",
+      "cryptography/crypto/fieldvector.go",
+      "cryptography/crypto/generatorparams.go",
+      "cryptography/crypto/group.go",
+      "cryptography/crypto/hash.go",
+      "cryptography/crypto/hashtopoint.go",
+      "cryptography/crypto/keccak.go",
+      "cryptography/crypto/keccak_test.go",
+      "cryptography/crypto/key_old.go",
+      "cryptography/crypto/polynomial.go",
+      "cryptography/crypto/random.go",
+      "cryptography/crypto/userdata.go",
+      "proof/*.go",
+      "globals/random.go",
+      "harness/intel/crypto_census.py"
+     ],
+     "gates": []
+    },
+    "disclosure": {
+     "code_paths": [
+      "cryptography/bn256/",
+      "cryptography/crypto/",
+      "harness/model/raw/press.json",
+      "harness/model/raw/forensics.json",
+      "harness/miners/mine_press.py",
+      "harness/miners/mine_forensics.py",
+      "harness/loop/SOUNDNESS_CLAIMS.json"
+     ],
+     "gates": [
+      "G22",
+      "G24"
+     ]
+    },
+    "miner": {
+     "code_paths": [
+      "cmd/dero-miner/",
+      "astrobwt/",
+      "gpu-miner-poc/",
+      "harness/intel/miner_intel.py",
+      "harness/intel/miner_runs.py",
+      "harness/intel/gpu_watch.py",
+      "harness/intel/payout_census.py",
+      "harness/intel/contention.py",
+      "harness/intel/hashrate_objective.py",
+      "harness/intel/payout_ledger.py",
+      "harness/intel/payout_24h_reads.py",
+      "harness/pipeline/quiet_window.py",
+      "tools/launchd/",
+      "harness/intel/levers_read.py"
+     ],
+     "gates": [
+      "G17",
+      "G18",
+      "G19",
+      "G20",
+      "G21",
+      "G34"
+     ]
+    },
+    "consensus": {
+     "code_paths": [
+      "harness/intel/consensus_intel.py",
+      "harness/miners/mine_consensus.py",
+      "harness/kit/consensuskit.py",
+      "harness/kat/test_consensus_intel_r24.py",
+      "harness/kat/test_consensus_intel_r25.py",
+      "harness/kat/test_consensus_intel_r29.py",
+      "p2p/consensus_obs_r25.go",
+      "p2p/r25_consensus_obs_test.go",
+      "cmd/derod/rpc/consensus_stats_r25.go",
+      "cmd/derod/rpc/r25_consensus_test.go",
+      "harness/intel/hf4_watch.py",
+      "harness/kat/test_node_r30.py"
+     ],
+     "gates": [
+      "G26"
+     ]
+    },
+    "peers": {
+     "code_paths": [
+      "harness/intel/peer_intel.py",
+      "harness/miners/mine_peers.py",
+      "harness/kit/peerkit.py",
+      "harness/kit/privkit.py",
+      "harness/kat/test_peer_intel_r24.py",
+      "harness/kat/test_peer_intel_r25.py",
+      "harness/kat/test_privkit_r24.py",
+      "harness/kat/test_node_r30.py"
+     ],
+     "gates": [
+      "G27"
+     ]
+    },
+    "tooling": {
+     "code_paths": [
+      ".skills/",
+      "memory-mirror/",
+      "*.sh",
+      "tools/",
+      "tools/memory-mirror/",
+      "harness/intel/tooling_intel.py",
+      "harness/loop/STALE_MEMORY_CLAIMS.json",
+      "harness/loop/meta_review.py",
+      "harness/kat/test_tooling_intel_r25.py",
+      "harness/kat/test_meta_review_r25.py",
+      "harness/intel/round_checkpoint.py",
+      "harness/kat/test_round_checkpoint_r25.py",
+      "harness/kit/pdfscan.py",
+      "artifacts/src/print_copy.py",
+      "harness/intel/privacy_audit.py",
+      "harness/kat/test_privacy_pdf_r30.py",
+      "harness/intel/coherence_audit.py",
+      "harness/kat/test_coherence_audit_r30.py",
+      "harness/kat/test_tooling_r30.py",
+      "harness/kit/minerprotect.py",
+      "harness/kat/test_minerprotect_r30.py",
+      "harness/intel/round_pause.py",
+      "harness/kit/handoff.py",
+      "harness/kat/test_round_pause_r30.py"
+     ],
+     "gates": []
+    },
+    "forensics": {
+     "code_paths": [
+      "harness/forensics/",
+      "tools/forensics/",
+      "forensics/",
+      "artifacts/src/forensics_section.py",
+      "harness/kat/test_forensics_r25.py",
+      "harness/kat/test_forensics_g30_r25.py",
+      "harness/kat/test_forensics_frontend2_r26.py",
+      "harness/runtime/forensics_replay.json",
+      "harness/runtime/forensics_intel.json",
+      "harness/kat/test_forensics_r28.py",
+      "harness/forensics/b182_census_r29.py",
+      "harness/forensics/canon_parity_r30.py"
+     ],
+     "gates": [
+      "G28",
+      "G29",
+      "G30",
+      "G31",
+      "G32"
+     ]
+    },
+    "gametheory": {
+     "code_paths": [
+      "gametheory/",
+      "playbooks/",
+      "harness/gametheory/",
+      "dvm/r32_gametheory_test.go",
+      "dvm/r32a_*_test.go",
+      "dvm/r33_*_test.go",
+      "dvm/r34_*_test.go",
+      "dvm/r34d_*_test.go",
+      "dvm/r34e_*_test.go",
+      "testnet/",
+      "dvm/testdata/r33_*.json",
+      "cmd/dero-miner/gametag.go",
+      "cmd/dero-miner/gametag_test.go",
+      "cmd/gt-wallet/",
+      "cmd/simulator/r32_getwork_bind_test.go",
+      "blockchain/r32_reward_split_test.go",
+      "harness/kat/test_gt_mechanisms_r32.py",
+      "harness/kat/test_gt_reward_r32.py",
+      "harness/kat/test_gt_r33.py",
+      "harness/kat/test_gt_harness_r33.py",
+      "harness/kat/test_pool_cycle_r33.py",
+      "harness/kat/test_gt_page_r33.py",
+      "harness/kat/test_gt_status_r34.py",
+      "harness/kat/test_gt_external_r34.py",
+      "harness/kat/test_go_test_timeout_r34.py",
+      "harness/kat/test_gt_pool_close_r34.py",
+      "harness/kat/test_contract_shrink_r34.py",
+      "harness/kat/test_gt_backlog_sync_r34.py",
+      "harness/kat/test_gt_econsim_r34.py",
+      "harness/kat/test_gt_playbooks_r34.py",
+      "harness/kat/test_gt_pool_v3_r34.py",
+      "harness/kat/test_infra_playbooks_r34.py",
+      "harness/kat/test_gt_r34.py",
+      "harness/kat/test_gt_r34r3.py",
+      "harness/kat/test_gt_objective_coherence_r34.py",
+      "artifacts/dero-game-theory-rft.md",
+      "artifacts/dero-enhanced-game-theory.html",
+      "artifacts/src/gen_gametheory.py",
+      "artifacts/src/gt_objectives.py",
+      "harness/kat/test_gt_miner_value_r34.py",
+      "harness/kat/test_gt_audit_security_r34.py",
+      "harness/kat/test_gt_node2_r34.py",
+      "harness/kat/test_gt_contracts_v4_r34.py",
+      "harness/kat/test_gt_cycle_audit_1b_r34.py",
+      "harness/kat/test_gt_call_plan_deployed_r34.py",
+      "harness/kat/test_gt_call_plan_scid_r34e.py",
+      "harness/kat/test_gt_sim_keep_r34f.py",
+      "harness/kat/test_gt_progress_r34f.py",
+      "harness/kat/test_gt_send_late_r34f.py",
+      "harness/kat/test_gt_sponsor_stop_r34f.py",
+      "harness/kat/test_stallwatch_log_r34f.py",
+      "harness/kat/test_gt_omv_sponsor_r34f.py",
+      "harness/kat/test_regen_order_r34f.py",
+      "harness/kat/test_regen_katreg_r34f.py",
+      "harness/kat/test_gofmt_owned_r34f.py",
+      "harness/kat/test_fbv_s3a_chunks_r34f.py",
+      "harness/kat/test_fbv_s3_chunks_r34i.py",
+      "harness/kat/test_fbv_s3k_all_r34i.py",
+      "harness/kat/test_gt_census_stable_r34g.py",
+      "harness/kat/test_coherence_cite_r34g.py",
+      "harness/kat/test_area_trend_r34g.py",
+      "harness/kat/test_gt_node_floor_r34h.py",
+      "harness/kat/test_gt_w13_split_r34h.py",
+      "harness/kat/test_gt_payoff_spread_r34h.py",
+      "harness/kat/test_gt_c1_nodes_r34h.py",
+      "harness/kat/test_gt_dnode_drill_r34h.py",
+      "harness/kat/test_gt_require_nodes_r34h.py",
+      "harness/kat/test_gt_node_ident_r34h.py",
+      "harness/kat/test_gt_storage_task_r34h.py",
+      "harness/kat/test_gt_floor_callers_r34h.py",
+      "harness/kat/test_gt_pool_2node_r34h.py",
+      "harness/kat/test_gt_floors_r34h.py",
+      "harness/kat/test_gt_node2_scids_r34h.py",
+      "harness/kat/test_gt_tip_2node_r34h.py",
+      "harness/kat/test_consensus_compare_r34h.py",
+      "harness/kat/test_gt_cycle_audit_daemon_r34h.py",
+      "harness/kat/test_gt_rpc_read_r34h.py",
+      "harness/kat/test_gt_watch_nodes_r34h.py",
+      "harness/kat/test_gt_audit_manifest_r34h.py",
+      "harness/kat/test_gt_sizing_r34h.py",
+      "harness/kat/test_restart_cert_r34h.py",
+      "harness/kat/test_gt_manifest_hook_r34i.py",
+      "harness/kat/test_gt_floor_rest_r34i.py",
+      "harness/kat/test_gt_second_daemon_r34i.py",
+      "harness/kat/test_gt_tip_2node_r34i.py",
+      "harness/kat/test_live_window_compare_r34i.py",
+      "harness/kat/test_gt_audit_reread_r34i.py",
+      "harness/kat/test_gt_send_sequence_r34i.py",
+      "harness/kat/test_gt_detection_entry_r34i.py",
+      "harness/kat/test_gt_node2_health_r34i.py",
+      "harness/kat/test_gt_claim_lc_r34i.py",
+      "harness/kat/test_gt_anchor_eager_r34i.py",
+      "harness/kat/test_gt_miner_exe_r34i.py",
+      "harness/kat/test_gt_g36_game_r34i.py",
+      "harness/kat/test_gt_gas_census_r34e.py",
+      "harness/kat/test_gt_supply_lock_r34.py",
+      "harness/kat/test_gt_pool_v4_r34.py",
+      "harness/kat/test_gt_integrate_r34c.py",
+      "harness/kat/test_gt_pool_r34d.py",
+      "harness/kat/test_gt_pool_r34e.py",
+      "harness/kat/test_gt_pool_r34e_r1.py",
+      "harness/kat/test_gt_pool_r34e_r2.py",
+      "harness/kat/test_gt_pool_r34f_r3.py",
+      "harness/kat/test_gt_pool_r34f_p1.py",
+      "harness/kat/test_gt_pool_r34g_p3.py",
+      "harness/kat/test_gt_pool_r34g_a1.py",
+      "harness/kat/test_gt_pool_r34g_a2.py",
+      "harness/kat/test_gt_pool_r34h.py",
+      "harness/kat/test_gt_pool_r34h_a1.py",
+      "harness/kat/test_gt_pool_r34h_a2.py",
+      "harness/kat/test_gt_pool_r34h_a3.py",
+      "harness/kat/test_gt_pool_r34i_a1.py",
+      "harness/kat/test_gt_attest_v4_r34.py",
+      "harness/kat/test_gt_audit_v34_r34.py",
+      "harness/kat/test_gt_prizesvc_v3x_r34.py",
+      "harness/kat/test_gt_beacon_v3_r34.py",
+      "harness/kat/test_gt_close_r34.py",
+      "harness/kat/test_gt_integration_r34.py",
+      "harness/kat/test_gt_scread_r34c.py",
+      "harness/kat/test_gt_outside_r34.py",
+      "harness/kat/test_gt_sponsor_budget_r34.py"
+     ],
+     "gates": [
+      "G35",
+      "G36",
+      "G37",
+      "G38"
+     ]
+    }
+   }
   }
  ],
  "areas": [
@@ -6290,7 +6844,8 @@
     "harness/intel/go_mutate.py",
     "harness/intel/area_intel.py",
     "harness/miners/mine_areas.py",
-    "harness/kit/stateguard.py"
+    "harness/kit/stateguard.py",
+    "harness/kit/gitporcelain.py"
    ],
    "metrics": [
     {
@@ -6449,7 +7004,16 @@
     "harness/kat/test_stage_cache_r31.py",
     "harness/kat/test_regen_close_r34.py",
     "harness/kat/test_b56_caveats_r34.py",
-    "harness/kat/test_round_rows_r34.py"
+    "harness/kat/test_round_rows_r34.py",
+    "harness/kat/test_hangguards_r35a.py",
+    "harness/kat/test_kat_pool_r35a.py",
+    "harness/kat/test_kpi_honesty_r35a.py",
+    "harness/kat/test_stepbudget_load_r35a.py",
+    "harness/kat/test_restart_cert_r35a.py",
+    "harness/kat/test_gomut_r35a.py",
+    "harness/kat/test_full_suites_r35a.py",
+    "harness/kat/test_w2_merge_r35e.py",
+    "harness/kat/test_gomut_portlock_r35f.py"
    ],
    "gates": [
     "G3",
@@ -6483,7 +7047,83 @@
     "B282",
     "B308",
     "B317",
-    "B318"
+    "B318",
+    "B99",
+    "B100",
+    "B102",
+    "B103",
+    "B106",
+    "B118",
+    "B123",
+    "B129",
+    "B130",
+    "B131",
+    "B132",
+    "B133",
+    "B134",
+    "B135",
+    "B144",
+    "B147",
+    "B149",
+    "B156",
+    "B158",
+    "B159",
+    "B165",
+    "B168",
+    "B169",
+    "B170",
+    "B171",
+    "B175",
+    "B176",
+    "B189",
+    "B192",
+    "B194",
+    "B196",
+    "B197",
+    "B198",
+    "B242",
+    "B243",
+    "B248",
+    "B249",
+    "B253",
+    "B252f",
+    "B255",
+    "B256",
+    "B257",
+    "B258",
+    "B260",
+    "B261",
+    "B262",
+    "B263",
+    "B266",
+    "B271a",
+    "B271b",
+    "B321",
+    "B322",
+    "B323",
+    "B324",
+    "B325",
+    "B328",
+    "B329",
+    "B330",
+    "B332",
+    "B333",
+    "B335",
+    "B342",
+    "B343",
+    "B370",
+    "B371",
+    "B372",
+    "B378",
+    "B379",
+    "B386",
+    "B387",
+    "B388",
+    "B391",
+    "B392",
+    "B393",
+    "B394",
+    "B395"
    ],
    "history": {
     "r24": {
@@ -7627,7 +8267,8 @@
     }
    ],
    "kat_files": [
-    "harness/kat/test_area_fixes_r31.py"
+    "harness/kat/test_area_fixes_r31.py",
+    "harness/kat/test_budget_census_v2_r35p.py"
    ],
    "gates": [
     "G13"
@@ -7650,7 +8291,11 @@
     "B30",
     "B48",
     "B280",
-    "B300"
+    "B300",
+    "B142",
+    "B350",
+    "B352",
+    "B355"
    ],
    "history": {
     "r23c": {
@@ -8131,7 +8776,8 @@
     "blockchain/r31_dvm_metrics_test.go",
     "walletapi/rpcserver/r31_scinvoke_bound_test.go",
     "cmd/derod/rpc/r34_estimate_guard*",
-    "gametheory/research/r34/dvm-s1-disclosure.md"
+    "gametheory/research/r34/dvm-s1-disclosure.md",
+    "dvm/r35_footgun_test.go"
    ],
    "metrics": [
     {
@@ -8210,7 +8856,8 @@
    ],
    "kat_files": [
     "harness/kat/test_dvm_rnd_crossimpl_r28.py",
-    "harness/kat/test_dvm_area_r31.py"
+    "harness/kat/test_dvm_area_r31.py",
+    "harness/kat/test_dvm_rb_gate_r35a.py"
    ],
    "gates": [],
    "gomut_prefixes": [
@@ -8235,7 +8882,8 @@
     "B305",
     "B306",
     "B307",
-    "B311"
+    "B311",
+    "B348"
    ],
    "history": {
     "r31": {
@@ -8474,7 +9122,13 @@
     "B309",
     "B310",
     "B311",
-    "B313"
+    "B313",
+    "B334",
+    "B346",
+    "B349",
+    "B377",
+    "B380",
+    "B384"
    ],
    "history": {
     "r23c": {
@@ -9477,7 +10131,8 @@
     "B43",
     "B44",
     "B183",
-    "B300"
+    "B300",
+    "B366"
    ],
    "history": {
     "r24": {
@@ -9832,7 +10487,15 @@
     "B11",
     "B31",
     "B34",
-    "B46"
+    "B46",
+    "B141",
+    "B186",
+    "B327",
+    "B344",
+    "B347",
+    "B363",
+    "B382",
+    "B383"
    ],
    "history": {
     "r23c": {
@@ -10171,7 +10834,8 @@
     }
    ],
    "kat_files": [
-    "harness/kat/test_area_fixes_r31.py"
+    "harness/kat/test_area_fixes_r31.py",
+    "harness/kat/test_rpc_methods_doc_r35d.py"
    ],
    "gates": [],
    "gomut_prefixes": [
@@ -10196,7 +10860,17 @@
     "B85",
     "B86",
     "B298",
-    "B300"
+    "B300",
+    "B143",
+    "B150",
+    "B154",
+    "B339",
+    "B356",
+    "B357",
+    "B358",
+    "B359",
+    "B360",
+    "B365"
    ],
    "history": {
     "r23c": {
@@ -10666,7 +11340,12 @@
     "B47",
     "B269",
     "B294",
-    "B303"
+    "B303",
+    "B177",
+    "B351",
+    "B353",
+    "B354",
+    "B368"
    ],
    "history": {
     "r23c": {
@@ -11297,7 +11976,9 @@
     "B299",
     "B300",
     "B301",
-    "B302"
+    "B302",
+    "B361",
+    "B362"
    ],
    "history": {
     "r22": {
@@ -11632,7 +12313,8 @@
    "backlog": [
     "B11",
     "B31",
-    "B300"
+    "B300",
+    "B345"
    ],
    "history": {
     "r22": {
@@ -11970,7 +12652,9 @@
     "harness/kat/test_miners_r28.py",
     "harness/kat/test_metric_registry_r28.py",
     "harness/kat/test_detectors_r31.py",
-    "harness/kat/test_signal_coverage_r31.py"
+    "harness/kat/test_signal_coverage_r31.py",
+    "harness/kat/test_metrics_emission_r35a.py",
+    "harness/kat/test_recover_census_r35d.py"
    ],
    "gates": [
     "G9",
@@ -11985,7 +12669,19 @@
    "backlog": [
     "B38",
     "B285",
-    "B304"
+    "B304",
+    "B151",
+    "B152",
+    "B153",
+    "B162",
+    "B163",
+    "B164",
+    "B173",
+    "B174",
+    "B200",
+    "B337",
+    "B364",
+    "B374"
    ],
    "history": {
     "r22": {
@@ -12479,7 +13175,9 @@
     "harness/kat/test_readme_build_r32a.py",
     "harness/kat/test_version_bump_r33.py",
     "harness/kat/test_pdfsync_r33.py",
-    "harness/kat/test_src_arch_page_r33.py"
+    "harness/kat/test_src_arch_page_r33.py",
+    "harness/kat/test_backlog_truth_r35a.py",
+    "harness/kat/test_round_rows_r35a.py"
    ],
    "gates": [
     "G1",
@@ -12512,7 +13210,13 @@
     "B315",
     "B316",
     "B319",
-    "B320"
+    "B320",
+    "B114",
+    "B264",
+    "B331",
+    "B338",
+    "B369",
+    "B381"
    ],
    "history": {
     "r22": {
@@ -13255,7 +13959,8 @@
    ],
    "kat_files": [
     "harness/kat/test_disclosure_track_r24.py",
-    "harness/kat/test_disclosure_track_r26.py"
+    "harness/kat/test_disclosure_track_r26.py",
+    "harness/kat/test_disclosure_live_r35a.py"
    ],
    "gates": [
     "G22",
@@ -13277,7 +13982,11 @@
     "BD8",
     "BD9",
     "B297",
-    "B309"
+    "B309",
+    "B113",
+    "B179",
+    "B187",
+    "B190"
    ],
    "history": {
     "r22": {
@@ -13791,7 +14500,9 @@
     "B239",
     "B222",
     "B277",
-    "B291"
+    "B291",
+    "B23",
+    "B254"
    ],
    "history": {
     "r23c": {
@@ -14368,7 +15079,9 @@
     "harness/kat/test_consensus_intel_r25.py",
     "harness/kat/test_consensus_intel_r29.py",
     "harness/kat/test_difficulty_crossimpl_r27.py",
-    "harness/kat/test_node_r30.py"
+    "harness/kat/test_node_r30.py",
+    "harness/kat/test_observatory_r35a.py",
+    "harness/kat/test_emission_auditor_d21_r35w.py"
    ],
    "gates": [
     "G26"
@@ -14386,7 +15099,13 @@
     "B61",
     "B62",
     "B72",
-    "B195"
+    "B195",
+    "B182",
+    "B184",
+    "B336",
+    "B341",
+    "B367",
+    "B385"
    ],
    "feeds": [
     {
@@ -15249,7 +15968,9 @@
     "B69",
     "B70",
     "B71",
-    "B201"
+    "B201",
+    "B199",
+    "B375"
    ],
    "history": {
     "r24": {
@@ -15826,7 +16547,8 @@
     "harness/kat/test_minerprotect_r30.py",
     "harness/intel/round_pause.py",
     "harness/kit/handoff.py",
-    "harness/kat/test_round_pause_r30.py"
+    "harness/kat/test_round_pause_r30.py",
+    "tools/internal/storeguard/"
    ],
    "metrics": [
     {
@@ -16043,7 +16765,12 @@
     "harness/kat/test_minerprotect_r30.py",
     "harness/kat/test_scratch_gc_ref_r30.py",
     "harness/kat/test_round_pause_r30.py",
-    "harness/kat/test_katmut_scope_r31.py"
+    "harness/kat/test_katmut_scope_r31.py",
+    "harness/kat/test_privacy_recogniser_r35a.py",
+    "harness/kat/test_mirror_scrub_r35b.py",
+    "harness/kat/test_storeguard_r35c.py",
+    "harness/kat/test_w2_fixups_r35d.py",
+    "harness/kat/test_publish_keep_r35d.py"
    ],
    "gates": [],
    "gomut_prefixes": [
@@ -16082,7 +16809,26 @@
     "B252d",
     "B252e",
     "B295",
-    "B296"
+    "B296",
+    "B120",
+    "B121",
+    "B122",
+    "B136",
+    "B137",
+    "B138",
+    "B139",
+    "B140",
+    "B148",
+    "B155",
+    "B160",
+    "B161",
+    "B166",
+    "B172",
+    "B252",
+    "B254a",
+    "B373",
+    "B376",
+    "B389"
    ],
    "history": {
     "r25": {
@@ -17084,7 +17830,9 @@
     "harness/kat/test_canon_parity_r30.py",
     "harness/kat/test_forensics_floor_r31.py",
     "harness/kat/test_b111_setdiff_r31.py",
-    "harness/kat/test_s7_replay_sealed_r31.py"
+    "harness/kat/test_s7_replay_sealed_r31.py",
+    "harness/kat/test_observatory_r35b.py",
+    "harness/kat/test_emission_coverage_r35w.py"
    ],
    "gates": [
     "G28",
@@ -17131,7 +17879,25 @@
     "B293",
     "B310",
     "B312",
-    "B319"
+    "B319",
+    "B107",
+    "B108",
+    "B109",
+    "B111",
+    "B112",
+    "B115",
+    "B124",
+    "B125",
+    "B126",
+    "B127",
+    "B128",
+    "B167",
+    "B180",
+    "B185",
+    "B188",
+    "B265",
+    "B326",
+    "B340"
    ],
    "history": {
     "r25": {
@@ -18057,7 +18823,9 @@
     "harness/kat/test_gt_integration_r34.py",
     "harness/kat/test_gt_scread_r34c.py",
     "harness/kat/test_gt_outside_r34.py",
-    "harness/kat/test_gt_sponsor_budget_r34.py"
+    "harness/kat/test_gt_sponsor_budget_r34.py",
+    "harness/gametheory/sc_lint.py",
+    "cmd/gt-sclint/"
    ],
    "metrics": [
     {
@@ -18202,7 +18970,23 @@
     "harness/kat/test_gt_integration_r34.py",
     "harness/kat/test_gt_scread_r34c.py",
     "harness/kat/test_gt_outside_r34.py",
-    "harness/kat/test_gt_sponsor_budget_r34.py"
+    "harness/kat/test_gt_sponsor_budget_r34.py",
+    "harness/kat/test_gt_twonode_r35a.py",
+    "harness/kat/test_gt_mixed_source_r35a.py",
+    "harness/kat/test_gt_truth_fields_r35b.py",
+    "harness/kat/test_gt_sclint_r35c.py",
+    "harness/kat/test_gt_testnet_network_r35a.py",
+    "harness/kat/test_gt_testnet_scenarios_r35b.py",
+    "harness/kat/test_gt_crashsafe_r35a.py",
+    "harness/kat/test_gt_journal_census_r35a.py",
+    "harness/kat/test_gt_pool_econ_r35d.py",
+    "harness/kat/test_gt_round_budget_r35d.py",
+    "harness/kat/test_gt_stats_r35d.py",
+    "harness/kat/test_gt_coherence_v2_r35v.py",
+    "harness/kat/test_gt_fresh_r35v.py",
+    "harness/kat/test_gt_contracts_readme_r35v.py",
+    "harness/kat/test_twonode_round_r35b.py",
+    "harness/kat/test_g37_carry_r35g.py"
    ],
    "gates": [
     "G35",
@@ -18211,7 +18995,9 @@
     "G38"
    ],
    "gomut_prefixes": [],
-   "backlog": [],
+   "backlog": [
+    "B390"
+   ],
    "history": {},
    "keywords": [
     "game theory",

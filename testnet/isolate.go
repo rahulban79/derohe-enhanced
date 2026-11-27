@@ -39,6 +39,24 @@ var ReservedPorts = map[int]string{
 	11011: "mainnet p2p", 18089: "upstream placeholder", 20000: "upstream reserved",
 	40400: "testnet default getwork", 40401: "testnet default p2p", 40402: "testnet default RPC", 40403: "testnet wallet RPC",
 	9999: "simulator RPC default", 8080: "simulator HTTP default",
+	// R35 GT-B135(c) (TN-08): node 2 on the same host, the shadow derod (moved to 4010x in R34) and the playbook sim chain
+	20100: "node 2 getwork", 20101: "node 2 reserved", 20102: "node 2 RPC", 21011: "node 2 p2p",
+	40100: "shadow derod getwork", 40102: "shadow derod RPC", 41011: "shadow derod p2p",
+	47100: "playbook sim getwork", 47102: "playbook sim RPC", 47180: "playbook sim explorer",
+}
+
+// WalletRanges are the playbook wallet RPC blocks (playbooks/gtlib.py NETWORKS wallet_base: gt_playbook uses
+// base+role index, gt_cycle base+50+i), reserved base..base+WalletSpan-1 (R35 GT-B135(c), TN-08).
+var WalletRanges = map[int]string{47200: "sim wallets", 47600: "testnet wallets", 47800: "mainnet wallets"}
+
+const WalletSpan = 100
+
+func init() {
+	for base, why := range WalletRanges {
+		for p := base; p < base+WalletSpan; p++ {
+			ReservedPorts[p] = why + " (playbook wallet RPC range)"
+		}
+	}
 }
 
 // port offsets inside one node's block of 10 ports
@@ -59,12 +77,15 @@ type Node struct {
 	P2P     string `json:"p2p"`
 	RPC     string `json:"rpc"`
 	Sink    string `json:"-"`
+	// Peers, when set, is this node's exclusive peer list (PlanStar); nil = every other node of the plan (Plan)
+	Peers []string `json:"peers,omitempty"`
 }
 
 func hp(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }
 
 // ForbiddenDir reports why dir may not hold a planned node's chain ("" when it may): it must be absolute, clean and
-// must not sit in or under a directory named dero-data (the mainnet node's datadir on the operator's host).
+// must not sit in or under a directory named dero-data (the mainnet node's datadir on the operator's host) or
+// node2/data (node 2's mainnet store).
 func ForbiddenDir(dir string) string {
 	if !filepath.IsAbs(dir) {
 		return "data dir must be an absolute path"
@@ -72,9 +93,14 @@ func ForbiddenDir(dir string) string {
 	if filepath.Clean(dir) != dir {
 		return "data dir must be a clean path"
 	}
-	for _, part := range strings.Split(dir, string(filepath.Separator)) {
+	parts := strings.Split(dir, string(filepath.Separator))
+	for i, part := range parts {
 		if part == "dero-data" || part == ".dero" {
 			return "data dir is inside a mainnet data directory (" + part + ")"
+		}
+		// R35 GT-B135(c) (verifier): node 2 on the same host keeps its live mainnet store in <persist>/node2/data
+		if part == "node2" && i+1 < len(parts) && parts[i+1] == "data" {
+			return "data dir is inside node 2's mainnet data directory (node2/data)"
 		}
 	}
 	return ""
@@ -105,16 +131,53 @@ func Plan(base string, n, first int) ([]Node, error) {
 	return nodes, nil
 }
 
+// R35 GT-B134 (measured 2026-11-25 on the first 3-node run): derod keeps ONE connection per remote IP
+// (p2p connection_map is keyed by ParseIPNoError, the IP without the port), so on loopback, where every node is
+// 127.0.0.1, a 3-node mesh peers only one pair: the third node "backs off" (controller.go connect_with_endpoint) and
+// stays at height 0. PlanStar makes the hub the only dialer: node0 dials node1 on [::1] and node2 on 127.0.0.1, so
+// the hub sees two distinct remote IPs and each leaf one; the leaves dial only their own never-bound sink port (exclusive
+// mode stays on, so they dial nothing else) and accept the hub's inbound connection. Loopback has two addresses, so a
+// star has at most 3 nodes.
+func hp6(port int) string { return net.JoinHostPort("::1", strconv.Itoa(port)) }
+
+const MaxStarNodes = 3
+
+// PlanStar is Plan with the star topology above (2..3 nodes; node1's p2p binds [::1]).
+func PlanStar(base string, n, first int) ([]Node, error) {
+	if n < 2 || n > MaxStarNodes {
+		return nil, fmt.Errorf("star nodes %d: want 2..%d (loopback has two addresses, 127.0.0.1 and ::1)", n, MaxStarNodes)
+	}
+	nodes, err := Plan(base, n, first)
+	if err != nil {
+		return nil, err
+	}
+	nodes[1].P2P = hp6(first + Stride + OffP2P)
+	hub := []string{}
+	for i := 1; i < n; i++ {
+		hub = append(hub, nodes[i].P2P)
+		nodes[i].Peers = []string{nodes[i].Sink}
+	}
+	nodes[0].Peers = hub
+	return nodes, nil
+}
+
 // Argv is node i's derod command line (without the binary): exclusive peering with every other node of the plan.
 func Argv(nodes []Node, i int) []string {
 	n := nodes[i]
 	a := []string{"--testnet", "--data-dir=" + n.DataDir, "--p2p-bind=" + n.P2P, "--rpc-bind=" + n.RPC,
 		"--getwork-bind=" + n.Getwork, "--log-dir=" + n.DataDir, "--p2p-nat=off", "--min-peers=1", "--max-peers=" + strconv.Itoa(MaxNodes)}
 	peers := 0
-	for j, o := range nodes {
-		if j != i {
-			a = append(a, "--add-exclusive-node="+o.P2P)
+	if n.Peers != nil {
+		for _, p := range n.Peers {
+			a = append(a, "--add-exclusive-node="+p)
 			peers++
+		}
+	} else {
+		for j, o := range nodes {
+			if j != i {
+				a = append(a, "--add-exclusive-node="+o.P2P)
+				peers++
+			}
 		}
 	}
 	if peers == 0 {

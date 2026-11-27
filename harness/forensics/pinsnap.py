@@ -45,7 +45,7 @@ def norm_sha(rel, b):
 
 
 def git(root, *args, text=False):
-    p = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=text)
+    p = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=text, timeout=300)
     return p.returncode, p.stdout
 
 
@@ -206,7 +206,7 @@ def replay_snapshot(ds, out, store=None, archive=None, root=ROOT):
         cmd += ['--store', str(store)]
     if archive:
         cmd += ['--archive-copy', str(archive)]
-    p = subprocess.run(['nice', '-n', '15', *cmd], capture_output=True, text=True, cwd=str(Path(out) / 'src'))
+    p = subprocess.run(['nice', '-n', '15', *cmd], capture_output=True, text=True, cwd=str(Path(out) / 'src'), timeout=7200)   # R35 (HT-03): a full dataset replay
     try:
         rep = json.loads(p.stdout)
     except ValueError:

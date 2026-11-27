@@ -57,7 +57,7 @@ def earn_cmd(names, mdir, max_hours=48):
 
 def earn_wallets_running():
     """the --wallet list of the running gt_earn driver, or None."""
-    r = subprocess.run(['pgrep', '-fl', 'playbooks/gt_earn.py --wallet'], capture_output=True, text=True)
+    r = subprocess.run(['pgrep', '-fl', 'playbooks/gt_earn.py --wallet'], capture_output=True, text=True, timeout=60)
     for line in r.stdout.splitlines():
         parts = line.split()
         if '--wallet' in parts and 'python' in line.lower():
@@ -70,7 +70,7 @@ def restart_earn(run, names):
     mdir = gtlib.GT_HOME / 'mainnet'
     (mdir / 'earn.cmd').write_text(earn_cmd(names, mdir) + '\n')
     for pat in ('stallwatch.py --match gt_earn.py', 'playbooks/gt_earn.py --wallet'):   # watchdog first: no relaunch race
-        r = subprocess.run(['pgrep', '-f', pat], capture_output=True, text=True)
+        r = subprocess.run(['pgrep', '-f', pat], capture_output=True, text=True, timeout=60)
         for pid in [int(x) for x in r.stdout.split()]:
             if pid != os.getpid():
                 try:

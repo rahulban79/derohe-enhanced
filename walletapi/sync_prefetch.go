@@ -258,7 +258,7 @@ func (w *Wallet_Memory) fetch_own_balance(gen uint64, scid crypto.Hash, topo int
 		return nil, false
 	}
 	w.syncstate.putBalanceGen(gen, syncKey{scid, topo}, result.Bits, nb.NonceHeight, result.BlockHash, nb.Balance)
-	w.DecodeEncryptedBalance_Memory(nb.Balance, 0) // fills the decode memo on this worker
+	w.DecodeEncryptedBalance_SCID(scid, nb.Balance, 0) // fills the decode memo on this worker
 	return nb.Balance.Serialize(), true
 }
 

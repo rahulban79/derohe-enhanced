@@ -97,7 +97,7 @@ def check_sidecar(name, old, new, md):
 
 
 def git_show(rev, rel):
-    r = subprocess.run(['git', '-C', str(ROOT), 'show', f'{rev}:{rel}'], capture_output=True)
+    r = subprocess.run(['git', '-C', str(ROOT), 'show', f'{rev}:{rel}'], capture_output=True, timeout=300)
     return r.stdout.decode('utf-8') if r.returncode == 0 else None
 
 

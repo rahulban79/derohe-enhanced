@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -176,5 +177,43 @@ func TestR34gDaemonCallUnencodableParams(t *testing.T) {
 	_, err := daemonCall("127.0.0.1:1", "DERO.GetInfo", map[string]interface{}{"bad": make(chan int)})
 	if err == nil || !strings.Contains(err.Error(), "encoding DERO.GetInfo params") {
 		t.Fatalf("unencodable params: want an encoding error, got %v", err)
+	}
+}
+
+// R35 GT-B154 (R35-GT29): a balance that is not known is null with a non-zero exit, never mature=0 with exit 0.
+func TestR35GTWalletBalanceUnknownIsNotZero(t *testing.T) {
+	syncFail := errors.New("sync: connection refused")
+	for _, c := range []struct {
+		name                  string
+		connected, registered bool
+		sync                  error
+		ok                    bool
+	}{
+		{"connected, registered, synced", true, true, nil, true},
+		{"never connected", false, true, nil, false},
+		{"not registered", true, false, nil, false},
+		{"sync failed", true, true, syncFail, false},
+		{"never connected and sync failed", false, false, syncFail, false},
+	} {
+		rep, err := balanceReport("addr", c.connected, c.registered, c.sync, 12345, 7, 99)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err %v, want ok=%v", c.name, err, c.ok)
+		}
+		if rep["connected"] != c.connected || rep["synced"] != (c.sync == nil) || rep["registered"] != c.registered {
+			t.Errorf("%s: connected/synced/registered %v/%v/%v", c.name, rep["connected"], rep["synced"], rep["registered"])
+		}
+		if c.ok {
+			if rep["mature"] != uint64(12345) || rep["locked"] != uint64(7) {
+				t.Errorf("%s: mature %v locked %v, want 12345 7", c.name, rep["mature"], rep["locked"])
+			}
+			continue
+		}
+		if rep["mature"] != nil || rep["locked"] != nil {
+			t.Errorf("%s: mature %v locked %v, want null (unknown is never 0)", c.name, rep["mature"], rep["locked"])
+		}
+		b, _ := json.Marshal(rep)
+		if !strings.Contains(string(b), `"mature":null`) {
+			t.Errorf("%s: JSON %s does not encode mature as null", c.name, b)
+		}
 	}
 }

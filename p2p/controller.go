@@ -140,15 +140,8 @@ func P2P_Init(params map[string]interface{}) error {
 	}
 
 	// permanently unban any seed nodes
-	if globals.IsMainnet() {
-		for i := range config.Mainnet_seed_nodes {
-			nonbanlist = append(nonbanlist, strings.ToLower(config.Mainnet_seed_nodes[i]))
-		}
-	} else { // initial bootstrap
-		for i := range config.Testnet_seed_nodes {
-			nonbanlist = append(nonbanlist, strings.ToLower(config.Testnet_seed_nodes[i]))
-		}
-	}
+	// r35 (B353): seeds, exclusive and priority nodes are all collected before any p2p goroutine starts (below)
+	nonbanlist = build_nonbanlist(globals.IsMainnet(), globals.Arguments)
 
 	chain = params["chain"].(*blockchain.Blockchain)
 	if n := sweep_persist_tmp(globals.GetDataDirectory(), time.Now()); n > 0 { // r20: leftovers of a killed save
@@ -169,15 +162,27 @@ func P2P_Init(params map[string]interface{}) error {
 			// disable all connections except seed nodes
 			globals.Arguments["--add-exclusive-node"] = []string{"0.0.0.0:0"}
 			globals.Arguments["--add-priority-node"] = []string{"0.0.0.0:0"}
-
-			go maintain_seed_node_connection()
+			// r35 (B353): maintain_seed_node_connection is started below, after nonbanlist is final (it dials seeds,
+			// which reads nonbanlist through IsAddressInBanList/never_ban)
 
 			logger.Info("Sync mode is enabled. Please remove this option after chain syncs successfully")
 		}
 	}
 
+	// r35 (B353, P2P-14): --sync-node above may have rewritten the exclusive/priority lists; rebuild once more, still
+	// before any goroutine that reads the list exists, and resolve its hostnames off-lock (never_ban_names_r35.go)
+	nonbanlist = build_nonbanlist(globals.IsMainnet(), globals.Arguments)
+	if len(never_ban_hostnames()) > 0 {
+		refresh_never_ban_names(NEVER_BAN_LOOKUP_TIMEOUT)
+		go never_ban_refresher()
+	}
+	if sync_node {
+		go maintain_seed_node_connection()
+	}
+
 	go P2P_Server_v2()                                            // start accepting connections
 	go P2P_engine()                                               // start outgoing engine
+	go persist_loop(PERSIST_EVERY, Exit_Event, persist_state)     // R35 B368 (P2P-06): periodic save in EVERY dial mode
 	globals.Cron.AddFunc("@every 4s", syncroniser)                // start sync engine
 	globals.Cron.AddFunc("@every 5s", Connection_Pending_Clear)   // clean dead connections
 	globals.Cron.AddFunc("@every 10s", ping_loop)                 // ping every one
@@ -231,8 +236,7 @@ func P2P_engine() {
 		if globals.Arguments["--add-exclusive-node"] != nil {
 			tmp_list := globals.Arguments["--add-exclusive-node"].([]string)
 			for i := range tmp_list {
-				end_point_list = append(end_point_list, tmp_list[i])
-				nonbanlist = append(nonbanlist, tmp_list[i])
+				end_point_list = append(end_point_list, tmp_list[i]) // r35: nonbanlist already holds it (P2P_Init)
 			}
 		}
 	}
@@ -242,8 +246,7 @@ func P2P_engine() {
 		if globals.Arguments["--add-priority-node"] != nil {
 			tmp_list := globals.Arguments["--add-priority-node"].([]string)
 			for i := range tmp_list {
-				end_point_list = append(end_point_list, tmp_list[i])
-				nonbanlist = append(nonbanlist, tmp_list[i])
+				end_point_list = append(end_point_list, tmp_list[i]) // r35: nonbanlist already holds it (P2P_Init)
 			}
 		}
 	}
@@ -551,23 +554,13 @@ func maintain_connection_to_peers() {
 
 	delay := time.NewTicker(200 * time.Millisecond)
 
-	// Upstream writes peers.json / ban_list.json only from P2P_Shutdown(), so any exit that is
-	// not a clean SIGINT — SIGKILL, OOM, power loss, a duplicate instance losing its port binds —
-	// discards every peer the node learned since startup and it cold-starts from the seed list.
-	// Snapshot both lists periodically so a hard kill costs at most one interval of peer knowledge.
-	// Two small JSON writes; the mutexes taken here are the same ones shutdown already uses.
-	persist := time.NewTicker(5 * time.Minute)
-
+	// R35 B368 (P2P-06): the periodic peers / bans / v2_offences / first_relay save moved to persist_loop, started
+	// from P2P_Init in every dial mode (it ran only here, so a node with --add-exclusive-node or --sync-node never
+	// saved before P2P_Shutdown)
 	for {
 		select {
 		case <-Exit_Event:
 			return
-		case <-persist.C:
-			save_peer_list()
-			save_ban_list()
-			save_v2_offences()
-			save_first_relay()
-			continue
 		case <-delay.C:
 		}
 
@@ -582,6 +575,35 @@ func maintain_connection_to_peers() {
 		if peer != nil && !IsAddressConnected(ParseIPNoError(peer.Address)) {
 			note_dial(peer.Address, time.Now()) // in-flight dials count against their netgroup (diversity.go)
 			go connect_with_endpoint(peer.Address, false)
+		}
+	}
+}
+
+// PERSIST_EVERY is the period of persist_loop. Upstream writes peers.json / ban_list.json only from P2P_Shutdown(), so
+// any exit that is not a clean SIGINT (SIGKILL, OOM, power loss, a duplicate instance losing its port binds) discards
+// every peer and ban the node learned since startup; the snapshot bounds that loss to one interval. Two small JSON
+// writes; the mutexes taken are the ones shutdown already uses.
+var PERSIST_EVERY = 5 * time.Minute
+
+// persist_state is the periodic save (the same four writes as P2P_Shutdown).
+func persist_state() {
+	save_peer_list()
+	save_ban_list()
+	save_v2_offences()
+	save_first_relay()
+}
+
+// persist_loop calls save every `every` until exit closes (R35 B368: its own goroutine from P2P_Init, whatever the
+// dial mode; before R35 the ticker lived in maintain_connection_to_peers, which --add-exclusive-node never starts).
+func persist_loop(every time.Duration, exit <-chan bool, save func()) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-exit:
+			return
+		case <-t.C:
+			save()
 		}
 	}
 }
@@ -925,7 +947,8 @@ func getc(client *rpc2.Client) *Connection {
 // we need the following RPCS to work
 func set_handlers(o interface{}) {
 	set_handler(o, "Peer.Handshake", func(client *rpc2.Client, args Handshake_Struct, reply *Handshake_Struct) error {
-		return getc(client).Handshake(args, reply)
+		c := getc(client)
+		return light(c, LIGHT_HANDSHAKE, func() error { return c.Handshake(args, reply) }) // r35 (B351): call.go light
 	})
 	set_handler(o, "Peer.Chain", func(client *rpc2.Client, args Chain_Request_Struct, reply *Chain_Response_Struct) error {
 		c := getc(client)
@@ -936,7 +959,8 @@ func set_handlers(o interface{}) {
 		return heavy(c, "Peer.ChangeSet", func() error { return c.ChangeSet(args, reply) })
 	})
 	set_handler(o, "Peer.NotifyINV", func(client *rpc2.Client, args ObjectList, reply *Dummy) error {
-		return getc(client).NotifyINV(args, reply)
+		c := getc(client)
+		return light(c, LIGHT_NOTIFY_INV, func() error { return c.NotifyINV(args, reply) })
 	})
 	set_handler(o, "Peer.GetObject", func(client *rpc2.Client, args ObjectList, reply *Objects) error {
 		c := getc(client)
@@ -947,10 +971,12 @@ func set_handlers(o interface{}) {
 		return heavy(c, "Peer.TreeSection", func() error { return c.TreeSection(args, reply) })
 	})
 	set_handler(o, "Peer.NotifyMiniBlock", func(client *rpc2.Client, args Objects, reply *Dummy) error {
-		return getc(client).NotifyMiniBlock(args, reply)
+		c := getc(client)
+		return light(c, LIGHT_NOTIFY_MINIBLOCK, func() error { return c.NotifyMiniBlock(args, reply) })
 	})
 	set_handler(o, "Peer.Ping", func(client *rpc2.Client, args Dummy, reply *Dummy) error {
-		return getc(client).Ping(args, reply)
+		c := getc(client)
+		return light(c, LIGHT_PING, func() error { return c.Ping(args, reply) })
 	})
 
 }

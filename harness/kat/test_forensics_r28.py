@@ -173,7 +173,7 @@ def fx3(C, t):
 
 
 def _git(repo, *a):
-    return subprocess.run(['git', '-C', str(repo), *a], capture_output=True, text=True, check=True).stdout
+    return subprocess.run(['git', '-C', str(repo), *a], capture_output=True, text=True, check=True, timeout=300).stdout
 
 
 def forge_repo(t):

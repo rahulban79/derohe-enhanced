@@ -80,7 +80,8 @@ func (metrics_generator) LogResponse(ctx context.Context, resp *jrpc2.Response) 
 	if req == nil {
 		return
 	}
-	observe_ws(ctx, resp) // r23: behaviour score of a remote socket; free for loopback (rpc_abuse.go)
+	observe_ws(ctx, resp)         // r23: behaviour score of a remote socket; free for loopback (rpc_abuse.go)
+	observe_foreign_ws(ctx, resp) // r35 RPC35-03: a cross-site page's answer bytes (r35_rpc_cost.go)
 	// r27: rpc_error_responses_total{code} (r27_rpcmetrics.go), unknown methods included
 	count_error_code(resp.Error())
 	start_time, ok := ctx.Value("start_time").(*time.Time)
@@ -188,11 +189,47 @@ func RPCServer_Start(params map[string]interface{}) (*RPCServer, error) {
 		logger.V(1).Info("reorg monitor record", "err", err.Error()) // not persisted, or (r31) a corrupt file not kept aside
 	}
 
-	go r.Run()
+	// r35 (dero-rft §7 B365, CMD-01): the address is resolved and the port bound HERE, before Start returns, so an
+	// invalid --rpc-bind or a port already in use is an error main turns into exit 1. Before, Run resolved the flag
+	// in its goroutine, fell back to the default port on a bad address and only logged a failed ListenAndServe, so
+	// derod ran on with no RPC (or on a port the operator did not ask for) and main discarded the error anyway.
+	address, disabled, err := RPCBindAddress(globals.Arguments, globals.IsMainnet())
+	if err != nil {
+		return nil, err
+	}
+	var ln net.Listener
+	if disabled {
+		logger.Info("RPC server is disabled, No ports will be opened for RPC")
+	} else if ln, err = net.Listen("tcp", address); err != nil {
+		return nil, fmt.Errorf("RPC cannot listen on %s: %w", address, err)
+	}
+
+	go r.Run(address, ln)
 	logger.Info("RPC/Websocket server started")
 	atomic.AddUint32(&globals.Subsystem_Active, 1) // increment subsystem
 
 	return &r, nil
+}
+
+// RPCBindAddress is the address the RPC server listens on: --rpc-bind, else the network's loopback default. An
+// address that does not resolve is an error (r35 B365: it used to fall back to the default port with one log line);
+// port 0 disables the server (disabled true), as before. main checks it before the chain starts.
+func RPCBindAddress(args map[string]interface{}, mainnet bool) (address string, disabled bool, err error) {
+	address = "127.0.0.1:" + fmt.Sprintf("%d", config.Mainnet.RPC_Default_Port)
+	if !mainnet {
+		address = "127.0.0.1:" + fmt.Sprintf("%d", config.Testnet.RPC_Default_Port)
+	}
+	if v, ok := args["--rpc-bind"].(string); ok {
+		addr, rerr := net.ResolveTCPAddr("tcp", v)
+		if rerr != nil {
+			return "", false, fmt.Errorf("--rpc-bind address is invalid: %w", rerr)
+		}
+		if addr.Port == 0 {
+			return "", true, nil
+		}
+		address = addr.String()
+	}
+	return address, false, nil
 }
 
 // shutdown the rpc server component
@@ -212,29 +249,14 @@ func (r *RPCServer) RPCServer_Stop() {
 	atomic.AddUint32(&globals.Subsystem_Active, ^uint32(0)) // this decrement 1 fom subsystem
 }
 
-// setup handlers
-func (r *RPCServer) Run() {
+// setup handlers; serves ln, bound by RPCServer_Start on address (nil: the server is disabled, --rpc-bind port 0)
+func (r *RPCServer) Run(default_address string, ln net.Listener) {
 
 	// create a new mux
 	r.mux = http.NewServeMux()
 
-	default_address := "127.0.0.1:" + fmt.Sprintf("%d", config.Mainnet.RPC_Default_Port)
-	if !globals.IsMainnet() {
-		default_address = "127.0.0.1:" + fmt.Sprintf("%d", config.Testnet.RPC_Default_Port)
-	}
-
-	if _, ok := globals.Arguments["--rpc-bind"]; ok && globals.Arguments["--rpc-bind"] != nil {
-		addr, err := net.ResolveTCPAddr("tcp", globals.Arguments["--rpc-bind"].(string))
-		if err != nil {
-			logger.Error(err, "--rpc-bind address is invalid")
-		} else {
-			if addr.Port == 0 {
-				logger.Info("RPC server is disabled, No ports will be opened for RPC")
-				return
-			} else {
-				default_address = addr.String()
-			}
-		}
+	if ln == nil {
+		return
 	}
 
 	logger.Info("RPC will listen", "address", default_address)
@@ -276,8 +298,8 @@ func (r *RPCServer) Run() {
 	go Notify_MiniBlock_Addition()              // process all blocks
 	go tx_events_loop(r.tx_chain, r.Exit_Event) // r21: TxPool / TxStatus pushes (ws_tx_events.go); idle without subscribers
 	go emission_audit_loop(r.Exit_Event)        // r23: per-block emission/reward auditor (emission_audit.go)
-	if err := r.srv.ListenAndServe(); err != http.ErrServerClosed {
-		logger.Error(err, "ListenAndServe failed")
+	if err := r.srv.Serve(ln); err != http.ErrServerClosed {
+		logger.Error(err, "RPC Serve failed")
 	}
 
 }
@@ -335,6 +357,9 @@ func ws_handler(w http.ResponseWriter, r *http.Request) {
 		assigner = remote_assigner{c: client, next: assigner} // r23: remote calls are charged and scored (rpc_abuse.go)
 		atomic.AddInt32(&remote_ws_sockets, 1)
 		defer atomic.AddInt32(&remote_ws_sockets, -1)
+	} else if client.foreign {
+		atomic.AddInt32(&foreign_ws_sockets, 1)
+		defer atomic.AddInt32(&foreign_ws_sockets, -1)
 	}
 	ws_server = jrpc2.NewServer(assigner, ws_server_options(client))
 	// r20: stored BEFORE Start, so the first request of a cross-site client already finds foreign=true (fail closed)

@@ -25,7 +25,7 @@ import "encoding/base64"
 
 import "github.com/deroproject/derohe/cryptography/crypto"
 
-//import "github.com/deroproject/derohe/config"
+import "github.com/deroproject/derohe/config"
 import "github.com/deroproject/derohe/rpc"
 
 import "github.com/deroproject/derohe/dvm"
@@ -42,10 +42,22 @@ func GetGasEstimate(ctx context.Context, p rpc.GasEstimate_Params) (result rpc.G
 		}
 	}()
 
+	// r35 (GT-B149): an install tx cannot carry more code than STARGATE_HE_MAX_TX_SIZE, so neither can its estimate;
+	// bounded before the code is decoded, lowered or parsed (up to the RPC body limit was parsed outside the deadline)
+	if len(p.SC_Code) > base64.StdEncoding.EncodedLen(config.STARGATE_HE_MAX_TX_SIZE) {
+		return result, refuse_input("GetGasEstimate", "sc_code", fmt.Sprintf("%d bytes, at most %d (STARGATE_HE_MAX_TX_SIZE, base64)", len(p.SC_Code), base64.StdEncoding.EncodedLen(config.STARGATE_HE_MAX_TX_SIZE)))
+	}
+	// r35 (GT-B149): sc_code with scid took the install path without SC_ACTION; a caller means one or the other
+	if len(p.SC_Code) >= 1 && p.SC_ID != "" {
+		return result, refuse_input("GetGasEstimate", "sc_code", "sc_code and scid are exclusive: sc_code estimates an install, scid a call")
+	}
 	if len(p.SC_Code) >= 1 && !strings.Contains(strings.ToLower(p.SC_Code), "initialize") { // decode SC from base64 if possible, since json hash limitations
 		if sc, err := base64.StdEncoding.DecodeString(p.SC_Code); err == nil {
 			p.SC_Code = string(sc)
 		}
+	}
+	if len(p.SC_Code) > config.STARGATE_HE_MAX_TX_SIZE { // r35 (GT-B149): the decoded or plain code
+		return result, refuse_input("GetGasEstimate", "sc_code", fmt.Sprintf("%d bytes, at most %d (STARGATE_HE_MAX_TX_SIZE)", len(p.SC_Code), config.STARGATE_HE_MAX_TX_SIZE))
 	}
 
 	var signer *rpc.Address
@@ -93,13 +105,16 @@ func GetGasEstimate(ctx context.Context, p rpc.GasEstimate_Params) (result rpc.G
 	}
 
 	// r34 GT-B46 (DVM-S1): a contract with a jump to an empty line is refused before it is simulated, and the
-	// simulation runs under a wall-clock deadline (r34_estimate_guard.go)
-	if len(p.SC_Code) >= 1 {
-		if err = screen_install(p.SC_Code); err != nil {
-			return
+	// simulation runs under a wall-clock deadline (r34_estimate_guard.go). r35 (GT-B149): the screen (DVM-S1 and the
+	// HEX chain) runs inside the deadline and inside the reserved simulation slot.
+	o := estimate_bounded(ctx, func() gas_estimate_out {
+		if len(p.SC_Code) >= 1 {
+			if err := screen_install(p.SC_Code); err != nil {
+				return gas_estimate_out{err: err}
+			}
 		}
-	}
-	o := estimate_bounded(ctx, func() gas_estimate_out { return gas_estimate_simulate(p, signer, incoming_values) })
+		return gas_estimate_simulate(p, signer, incoming_values)
+	})
 	if o.err != nil {
 		return o.result, o.err
 	}

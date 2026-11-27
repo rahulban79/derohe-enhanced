@@ -581,7 +581,7 @@ def closed_pages():
         for n in range(21, 31):
             out = td / f'p{n}.html'
             r = subprocess.run([sys.executable, '-I', str(ROOT / 'artifacts/src/gen_ledger.py'), '--last', str(n), str(out)],
-                               capture_output=True, text=True, cwd=str(ROOT))
+                               capture_output=True, text=True, cwd=str(ROOT), timeout=1800)
             if r.returncode != 0 or not out.exists() or out.read_bytes() != (ROOT / f'artifacts/dero-r1-r{n}.html').read_bytes():
                 f.append(f'closed page --last {n} is not byte-exact (rc {r.returncode}) {(r.stderr or "").strip()[-160:]}')
     finally:

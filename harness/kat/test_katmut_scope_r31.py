@@ -228,7 +228,7 @@ def kat_ks8(over):
         (base / 'data.txt').write_text('7\n')
         W = K.Workspace(base, Path(d) / 'w')
         w = Path(W.work)
-        run = lambda: subprocess.run([sys.executable, '-I', str(w / 'tool.py'), '3'], capture_output=True, text=True).stdout.strip()
+        run = lambda: subprocess.run([sys.executable, '-I', str(w / 'tool.py'), '3'], capture_output=True, text=True, timeout=1800).stdout.strip()
         kats = {'T1': lambda: run() == '6', 'T2': lambda: (w / 'data.txt').read_text().strip() == '7',
                 'T3': lambda: run() == '6' and (w / 'data.txt').read_text().strip() == '7'}
         muts = [('tool.py', '* 2', '* 3', ['T1']), ('data.txt', '7', '8', ['T2'])]

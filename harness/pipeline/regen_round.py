@@ -48,8 +48,12 @@ regeneration a round opens with (rft §6 step 3a) opens its page; and the page g
 (`harness/kit/regenclose.py --worktree`, before coherence) refuses a tree whose changed runtime records still have a
 stale derived page. The same tool is the pre-commit hook (`regenclose.py --install-hook`). A tree without the tools
 plans neither. KAT harness/kat/test_regen_close_r34.py RC6.
+R35 (B371, HT-03/HK-09): every step and page gate runs bounded through harness/kit/hangkit (its own process group; a hang
+is a Hung with the group's leaf frames and the whole group stopped): steps via call_bounded (output streams), gates via
+run_bounded; the limit is hangkit.budget_timeout of the command's harness/loop/STEP_BUDGETS.json row (default_s when it has
+none; FALLBACK_LIMIT_S when the budget file is unreadable). A hung step is rc 124 (HUNG_RC) and stops the regen there.
 """
-import json, os, re, shutil, subprocess, sys, tempfile, time
+import importlib.util, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve()
@@ -207,11 +211,23 @@ PUB_PAGES = ('artifacts/dero-r1-r{n}.html', 'artifacts/dero-soundness-{r}.html',
 GATE_FAIL = 6
 
 
+def _round_info(root):
+    """R35 B372 (HT-13): kit/roundtracks.round_info of `root`'s registry (the one current-round lookup), loaded from
+    `root`'s harness/kit/ or this module's own harness/kit/ (a KAT copy); None when neither has the kit."""
+    import importlib.util
+    for f in (Path(root) / 'harness/kit/roundtracks.py', Path(HERE.parent.parent) / 'kit/roundtracks.py'):
+        if f.is_file():
+            spec = importlib.util.spec_from_file_location(f'roundtracks_for_{__name__}_{abs(hash(str(f)))}', f)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            return m.round_info(root=root)
+    return None
+
+
 def current_round(root=ROOT):
-    try:
-        return str(json.loads((Path(root) / 'harness/round.json').read_text()).get('current') or '')
-    except (OSError, ValueError, AttributeError):
-        return ''
+    """the current round id, '' when none. R35 B372 (HT-13): an adapter over kit/roundtracks.round_info."""
+    info = _round_info(root)
+    return info['id'] if info else ''
 
 
 def pub_pages(root=ROOT):
@@ -273,11 +289,48 @@ def gates_rc(results):
     return GATE_FAIL if any(v == 'FAIL' for _, v, _ in results) else 0
 
 
+HUNG_RC = 124
+FALLBACK_LIMIT_S = 3600.0
+_HK = []
+
+
+def hangkit():
+    """harness/kit/hangkit.py of THIS checkout, loaded by path once."""
+    if not _HK:
+        spec = importlib.util.spec_from_file_location('regen_hangkit', HERE.parent.parent / 'kit' / 'hangkit.py')
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        _HK.append(m)
+    return _HK[0]
+
+
+def step_limit(argv, budgets=None, hk=None):
+    """R35 (HT-03): the hard limit (s) of one regen command: hangkit.budget_timeout(its STEP_BUDGETS row, else default_s).
+    The row key is the command without the interpreter (`harness/x.py --flag`). `budgets` (the parsed document) is
+    injectable; read from harness/loop/STEP_BUDGETS.json otherwise; FALLBACK_LIMIT_S when unreadable."""
+    hk = hk or hangkit()
+    if budgets is None:
+        try:
+            budgets = json.loads((HERE.parent.parent / 'loop' / 'STEP_BUDGETS.json').read_text())
+        except (OSError, ValueError):
+            return FALLBACK_LIMIT_S
+    rest = [str(x) for x in argv]
+    while rest and (rest[0] in ('nice', '-n', '15', '-I') or rest[0] == PY):
+        rest = rest[1:]
+    b = (budgets.get('steps') or {}).get(' '.join(rest), budgets.get('default_s', 60))
+    return float(hk.budget_timeout(b))
+
+
 def page_gates(root=ROOT, run=None, log=print, pubscrub=None, scratch=None):
-    """run the page gates; [(name, PASS|FAIL|SKIP, detail)]. `run(argv, cwd, env)` -> (rc, tail) is injectable."""
+    """run the page gates; [(name, PASS|FAIL|SKIP, detail)]. `run(argv, cwd, env)` -> (rc, tail) is injectable.
+    R35: the default runs each gate under hangkit.run_bounded(step_limit); a hang is rc HUNG_RC with its diagnosis."""
     def _run(argv, cwd, env):
-        r = subprocess.run(['nice', '-n', '15'] + argv, cwd=cwd, env=dict(os.environ, **env), capture_output=True, text=True)
-        return r.returncode, (r.stdout + r.stderr).strip().splitlines()[-1:]
+        hk = hangkit()
+        try:
+            rc, out, err = hk.run_bounded(['nice', '-n', '15'] + argv, step_limit(argv), cwd=cwd, env=dict(os.environ, **env))
+        except hk.Hung as e:
+            return HUNG_RC, [str(e)[:300]]
+        return rc, ((out or '') + (err or '')).strip().splitlines()[-1:]
     run = run or _run
     out_dir = tempfile.mkdtemp(prefix='regen-pubscrub-', dir=scratch or os.environ.get('REGEN_SCRATCH') or None)
     res = []
@@ -301,7 +354,14 @@ def plan(root=ROOT):
 def apply(root=ROOT, run=None, log=print, clock=time.monotonic):
     """run STEPS in `root` (cwd) one by one; returns (exit code, [(step, rc, secs)]). `run(argv, cwd)` -> rc is
     injectable for the KAT."""
-    run = run or (lambda argv, cwd: subprocess.run(['nice', '-n', '15', PY, '-I'] + argv, cwd=cwd).returncode)
+    def _run(argv, cwd):                                 # R35 (HT-03): bounded, its own group, output streams
+        hk = hangkit()
+        try:
+            return hk.call_bounded(['nice', '-n', '15', PY, '-I'] + argv, step_limit(argv), cwd=cwd)
+        except hk.Hung as e:
+            log(f'[regen] HUNG {" ".join(argv)}: {e}')
+            return HUNG_RC
+    run = run or _run
     done = []
     for s in pre_steps(root) + steps(root):
         if any(f in s for f in CAPTURE_FLAGS):

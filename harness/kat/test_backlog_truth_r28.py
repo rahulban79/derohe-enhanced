@@ -137,7 +137,8 @@ def kat_bt3(P):
     forge(root, hdr=bad_hdr, sec7=SEC7.replace('## 8. Round 3 dimension', '## 8. Round 2 dimension').replace('through the R2 merge', 'through the R1 merge'))
     d = B.run(root, skip=('rows', 'closures', 'inventory'))['drifts']
     hs = [x['source'][-3:-1] for x in d]
-    ok = not good and all(found(d, 'header', h) for h in ('(H1)', '(H2)', '(H3)', '(H4)', '(H5)', '(H6)')) and len(d) == 6
+    # r35 (B374): the forged '**Round 2** (in progress)' with r2 measured is also H7 (test_backlog_truth_r35a.py)
+    ok = not good and all(found(d, 'header', h) for h in ('(H1)', '(H2)', '(H3)', '(H4)', '(H5)', '(H6)', '(H7)')) and len(d) == 7
     return ok, f"good {len(good)}; bad {len(d)}: {hs}"
 
 
@@ -234,7 +235,7 @@ def git(d, *a):
     return subprocess.run(['git', '-C', str(d), *a], capture_output=True, text=True, check=True,
                           env={'GIT_AUTHOR_NAME': 'k', 'GIT_AUTHOR_EMAIL': 'k@example.invalid', 'GIT_COMMITTER_NAME': 'k',
                                'GIT_COMMITTER_EMAIL': 'k@example.invalid', 'PATH': '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin',
-                               'HOME': str(d)}).stdout.strip()
+                               'HOME': str(d)}, timeout=300).stdout.strip()
 
 
 def kat_bt7(P):
@@ -340,7 +341,7 @@ MUTATIONS = [
 def clone_tree(dst):
     dst = Path(dst)
     dst.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run(['cp', '-cR', str(HARNESS), str(dst / 'harness')], capture_output=True, text=True)
+    r = subprocess.run(['cp', '-cR', str(HARNESS), str(dst / 'harness')], capture_output=True, text=True, timeout=1800)
     if r.returncode != 0:
         shutil.copytree(HARNESS, dst / 'harness', symlinks=True)
     for p in sorted((dst / 'harness').rglob('__pycache__'), reverse=True):

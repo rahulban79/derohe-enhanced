@@ -141,6 +141,9 @@ def gt_sections_audit(h):
     return (not bad), (f"sections {seen or 'none (passes)'}" + (f': {bad[:4]}' if bad else ''))
 
 
+NODE_CHECK_TIMEOUT_S = 120.0      # R35 (HT-03): `node --check` of one page's scripts (measured well under 1 s)
+
+
 def run(page, label='manual', ledger=None, widths=(1280,), use_browser=True):
     h = Path(page).read_text()
     res = []
@@ -149,8 +152,15 @@ def run(page, label='manual', ledger=None, widths=(1280,), use_browser=True):
                        if not re.search(r'type="(?!text/javascript|application/javascript|module)', attrs))
     with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False) as f:
         f.write(js)
-    r = subprocess.run(['node', '--check', f.name], capture_output=True, text=True)
-    res.append(('G5 page scripts parse', r.returncode == 0, (r.stderr.strip().splitlines() or ['node --check ok'])[0][:160]))
+    # R35 (B371, HT-03/HK-09): bounded, and the temp file is removed (it was left behind at every run)
+    try:
+        r = subprocess.run(['node', '--check', f.name], capture_output=True, text=True, timeout=NODE_CHECK_TIMEOUT_S)
+        g5 = (r.returncode == 0, (r.stderr.strip().splitlines() or ['node --check ok'])[0][:160])
+    except subprocess.TimeoutExpired:
+        g5 = (False, f'node --check did not finish within {NODE_CHECK_TIMEOUT_S:g} s')
+    finally:
+        Path(f.name).unlink(missing_ok=True)
+    res.append(('G5 page scripts parse',) + g5)
     b = Bal()
     b.feed(re.sub(r'<script[^>]*>.*?</script>|<style[^>]*>.*?</style>', '', h, flags=re.S))
     left = [t for t in b.st if t not in OPTIONAL]

@@ -202,7 +202,7 @@ MUTATIONS = [
      "return 'self-inflicted', f\"{c['why']} ({c['anchor']})\", False"),
     ('runs not split', '        if is_start(d) and cur:\n            runs.append(cur)', '        if False:\n            runs.append(cur)'),
     ('home paths kept', "    s = privkit.mask(HOME.sub('~', str(s or '')))", "    s = privkit.mask(str(s or ''))"),
-    ('exit 0 with node bugs', "    return 5 if rep['node_bug_kinds'] else 0", '    return 0'),
+    ('exit 0 with node bugs', "    return 5 if (rep['node_bug_kinds'] or rep.get('closed_node_bug_kinds')) else 0", '    return 0'),   # R35 B343
     ('unknown WARNING called operational', "        return 'unclassified', 'a WARNING no rule knows: read it', False",
      "        return 'operational', 'a WARNING no rule knows: read it', False"),
 ]

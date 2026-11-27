@@ -23,7 +23,12 @@ Checks (each drift names file:line, expected, found and the source):
             Round N" == the current round (planned / in-progress) or the one after it; H3 "## How to start (Round N",
             H4 "## 1. The prompt to paste (Round N)", H5 "## 8. Round N dimension plan" == the current round once it is
             opened (in-progress or later); H6 "## 7. Consolidated OPEN backlog (through the RN merge" == the newest round
-            with a merge commit
+            with a merge commit; r35 (rft §7 B374, FX-02): H2 reads the phrase in any case ('The next round to run is'),
+            H4 also reads '(Round 32a: delegated ...' and '(Round 35, ...'; H7 a heading or header sentence that calls a
+            round 'in progress' while the registry marks it measured ('## 8. Round 34 ... (in progress' after r34 measured)
+  table     H8 (r35, FX-13) every §7 row has at least the header row's column count ('| # | Item | Dimension | Evidence
+            anchor | Status |'): a 4-cell row puts its anchor where the status belongs (B333/B334); a row with more
+            cells is a bare pipe inside the status text, kept there by row_cells (R26 B105)
   closures  C1 every record path of a CLOSED-class closure exists in the tree (no <scratch>, no absolute path);
             C2 every premise holds (repo_contains {file, quote}; goroot_contains {file, quote}; go_at_least "1.24");
             C3 the §7 lead class == the closure's new_status class (after the merge applies the round's rft deltas);
@@ -39,7 +44,7 @@ ACCEPTED / STANDING / REPORT-ONLY / REJECTED; implemented = IMPLEMENTED; backend
 PAUSED, PENDING, PARTIAL, BLOCKED, HELD, …). Read-only: it never edits an artifact.
 
   python3 -I harness/intel/backlog_truth.py [--root DIR] [--rft FILE] [--closures FILE] [--inventory FILE]
-                                            [--skip rows,header,closures] [--json] [--record]
+                                            [--skip rows,table,header,closures] [--json] [--record]
       exit 0 coherent · 4 drift found · 2 a canonical source is unreadable
 """
 import argparse, datetime, json, os, re, subprocess, sys
@@ -47,7 +52,7 @@ from pathlib import Path
 
 HARNESS = Path(__file__).resolve().parent.parent
 ROOT = HARNESS.parent
-CHECKS = ('rows', 'header', 'closures', 'inventory')
+CHECKS = ('rows', 'table', 'header', 'closures', 'inventory')
 RANK = {'open': 0, 'backend': 1, 'implemented': 2, 'closed': 3}
 CLOSED_WORDS = ('CLOSED', 'REFUTED', 'FIXED', 'DONE', 'MITIGATED', 'SHIPPED', 'CONFIRMED', 'DECIDED', 'ANSWERED',
                 'SUPERSEDED', 'ACCEPTED', 'STANDING', 'REPORT-ONLY', 'REJECTED')   # r30 verify D6: REJECTED (B183)
@@ -66,6 +71,12 @@ CODE_SPAN_RX = re.compile(r'(?<!`)(`+)(?!`)(?:.*?[^`])??\1(?!`)')
 ID_RX = re.compile(r'\b(BD?\d+[a-z]?)\b')   # r31 prep: B252c-style sub-rows too
 ROW_ID = re.compile(r'BD?\d+[a-z]?')
 SCRATCH_RX = re.compile(r'<scratch>|/private/tmp/|^/|^~')
+# r35 (B374, FX-02): H2 in any case (the rft writes 'The next round to run is'); H4 reads '(Round 32a: delegated' too
+NEXT_RX = re.compile(r'the next round to run is\s*\*\*Round (\d+[a-z]?)\*\*', re.I)
+H4_RX = r'^## 1\. The prompt to paste \(Round (\d+[a-z]?)[:,)]'
+# r35 (B374, H7): 'in progress' and the round it is said of (the nearest 'Round N' / 'RN' before it in the same sentence)
+INPROG_RX = re.compile(r'(?<!not )(?<!no longer )\bin[ -]progress\b', re.I)
+ROUND_TOKEN_RX = re.compile(r'\b(?:Round\s+|R)(\d+[a-z]?)\b')
 
 
 def read(p):
@@ -134,8 +145,13 @@ def row_cells(line):
     return cells
 
 
+def raw_cells(line):
+    """the number of cells of one markdown table row (unescaped pipes, no merging). Pure."""
+    return len(re.split(r'(?<!\\)\|', line.strip().strip('|')))
+
+
 def backlog_rows(text):
-    """{id: {'line', 'cells', 'status'}} of the §7 table. Pure."""
+    """{id: {'line', 'cells', 'status', 'ncells'}} of the §7 table; ncells is the raw cell count (r35 H8). Pure."""
     ls = text.splitlines()
     ln, sec = md_section(ls, r'^## 7\.|Consolidated OPEN backlog')
     out = {}
@@ -144,8 +160,18 @@ def backlog_rows(text):
             continue
         cells = row_cells(l)
         if len(cells) >= 3 and ROW_ID.fullmatch(cells[0]):
-            out[cells[0]] = {'line': ln + k, 'cells': cells, 'status': cells[-1]}
+            out[cells[0]] = {'line': ln + k, 'cells': cells, 'status': cells[-1], 'ncells': raw_cells(l)}
     return out
+
+
+def backlog_header_cols(text):
+    """(line, column count) of the §7 table's header row (the first '| # |' row), or (None, None). Pure."""
+    ls = text.splitlines()
+    ln, sec = md_section(ls, r'^## 7\.|Consolidated OPEN backlog')
+    for k, l in enumerate(sec):
+        if re.match(r'^\|\s*(?:#|ID)\s*\|', l):
+            return ln + k, raw_cells(l)
+    return None, None
 
 
 def s13_confirmed(text):
@@ -210,6 +236,38 @@ def check_rows(c):
             c.drift('rows', c.rft_rel, r['line'], f'{bid} PAUSED row cites §0.3 (the resume condition)', st[:60], '§0.3 (R3)')
 
 
+# ───────────────────────────── table (r35 H8) ─────────────────────────────
+def check_table(c):
+    hl, n = backlog_header_cols(c.rft)
+    if n is None:
+        if c.rows:
+            c.drift('table', c.rft_rel, None, '§7 has a \'| # | ...\' header row', 'no header row', '§7 (H8)')
+        return
+    for bid, r in c.rows.items():
+        c.facts += 1
+        if r['ncells'] < n:
+            c.drift('table', c.rft_rel, r['line'], f'{bid}: {n} cells (the §7 header at line {hl})',
+                    f"{bid}: {r['ncells']} cells, status read as {r['status'][:50]!r}", '§7 header row (H8)')
+
+
+def round_status(rounds, label):
+    """the registry status of round label '34' / '32a', or None. Pure."""
+    return next((r.get('status') for r in rounds if rlabel(r['id']).lower() == str(label).lower()), None)
+
+
+def inprog_rounds(text):
+    """[(offset, round label)] for each 'in progress' in `text` and the round it is said of: the nearest 'Round N' /
+    'RN' token before it in the same sentence (a '. ' ends a sentence; '§8.4' does not). Pure."""
+    out = []
+    for m in INPROG_RX.finditer(text):
+        pre = text[:m.start()]
+        cut = max(pre.rfind('. '), pre.rfind('.\n'))
+        toks = list(ROUND_TOKEN_RX.finditer(pre[cut + 1:] if cut >= 0 else pre))
+        if toks:
+            out.append((m.start(), toks[-1].group(1)))
+    return out
+
+
 # ───────────────────────────── header ─────────────────────────────
 def check_header(c):
     ls = c.rft.splitlines()
@@ -231,13 +289,35 @@ def check_header(c):
             if newest_measured and m.group(1) != newest_measured:
                 c.drift('header', c.rft_rel, k, f'Round {newest_measured} is measured', f'Round {m.group(1)} is measured',
                         'harness/round.json newest measured round (H1)')
-    hdr = ' '.join(re.sub(r'^>\s?', '', l) for l in ls[:hdr_end])     # the blockquote's '> ' breaks a phrase across lines
-    for m in re.finditer(r'the next round to run is\s*\*\*Round (\d+[a-z]?)\*\*', hdr):
+    parts = [re.sub(r'^>\s?', '', l) for l in ls[:hdr_end]]      # the blockquote's '> ' breaks a phrase across lines
+    hdr = ' '.join(parts)
+    starts, o = [], 0
+    for p in parts:
+        starts.append(o)
+        o += len(p) + 1
+
+    def hline(off):
+        """the 1-based header line holding offset `off` of the joined header"""
+        return max(k for k, s0 in enumerate(starts, 1) if s0 <= off)
+    for m in NEXT_RX.finditer(hdr):
         c.facts += 1
         if nxt and m.group(1) != nxt:
-            k = next((n for n, l in enumerate(ls[:hdr_end], 1) if f'Round {m.group(1)}**' in l and 'measured' not in l), None)
-            c.drift('header', c.rft_rel, k, f'next round Round {nxt}', f'Round {m.group(1)}', 'harness/round.json current (H2)')
-    heads = ((r'^## How to start \(Round (\d+[a-z]?)\b', 'H3'), (r'^## 1\. The prompt to paste \(Round (\d+[a-z]?)\)', 'H4'),
+            c.drift('header', c.rft_rel, hline(m.start(1)), f'next round Round {nxt}', f'Round {m.group(1)}',
+                    'harness/round.json current (H2)')
+    # r35 H7: a round called 'in progress' that the registry marks measured (header sentences and every heading)
+    for off, lab in inprog_rounds(hdr):
+        c.facts += 1
+        if round_status(c.rounds, lab) == 'measured':
+            c.drift('header', c.rft_rel, hline(off), f'Round {lab} measured (not in progress)', f'Round {lab} ... in progress',
+                    'harness/round.json round status (H7)')
+    for k, l in enumerate(ls, 1):
+        if k > hdr_end and re.match(r'^#{1,6}\s', l):
+            for off, lab in inprog_rounds(l):
+                c.facts += 1
+                if round_status(c.rounds, lab) == 'measured':
+                    c.drift('header', c.rft_rel, k, f'Round {lab} measured (not in progress)', f'{l[:70]}',
+                            'harness/round.json round status (H7)')
+    heads = ((r'^## How to start \(Round (\d+[a-z]?)\b', 'H3'), (H4_RX, 'H4'),
              (r'^## 8\. Round (\d+[a-z]?) dimension plan', 'H5'))
     # r28 Part D (B174): once the current round is implemented (or later) and the registry names the next one, §1 holds
     # the NEXT round's prompt, the rule coherence.py applies ('round' check, line 'want = rlabel(c.next) if c.done');
@@ -372,7 +452,7 @@ def check_inventory(c):
 
 def run(root=ROOT, rft=None, closures=None, inventory=None, skip=()):
     c = Ctx(root, rft, closures, inventory)
-    for k, fn in (('rows', check_rows), ('header', check_header), ('closures', check_closures), ('inventory', check_inventory)):
+    for k, fn in (('rows', check_rows), ('table', check_table), ('header', check_header), ('closures', check_closures), ('inventory', check_inventory)):
         if k not in skip:
             fn(c)
     return {'captured': datetime.datetime.now().astimezone().isoformat(timespec='seconds'), 'round': c.cur,

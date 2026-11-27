@@ -109,6 +109,37 @@ func ConvertCBlock_To_CompleteBlock(cblock Complete_Block) (cbl block.Complete_B
 	return
 }
 
+// cblock_from_reply decodes the single block a one-block GetObject asked for (r35, B354). The reply must hold exactly
+// one block; a block or tx that does not decode scores "undecodable" and closes the connection, as on the sync path
+// (process_object_response_run), instead of ConvertCBlock_To_CompleteBlock's panic.
+func (connection *Connection) cblock_from_reply(o Objects) (cbl block.Complete_Block, err error) {
+	if len(o.CBlocks) != 1 {
+		connection.penalize("malformed_request")
+		connection.exit()
+		return cbl, fmt.Errorf("GetObject reply holds %d blocks, asked for 1", len(o.CBlocks))
+	}
+	var bl block.Block
+	cbl.Bl = &bl
+	if err = bl.Deserialize(o.CBlocks[0].Block); err == nil {
+		for j := range o.CBlocks[0].Txs {
+			var tx transaction.Transaction
+			if err = decode_block_tx(&tx, o.CBlocks[0].Txs[j]); err != nil {
+				break
+			}
+			cbl.Txs = append(cbl.Txs, &tx)
+		}
+	}
+	if err == nil && len(bl.Tx_hashes) != len(cbl.Txs) {
+		err = fmt.Errorf("txcount mismatch, expected %d txs actual %d", len(bl.Tx_hashes), len(cbl.Txs))
+	}
+	if err != nil {
+		connection.logger.V(2).Error(err, "Incoming block could not be deserilised") // the sync path's literal (error_census class)
+		connection.penalize("undecodable")
+		connection.exit()
+	}
+	return
+}
+
 // chain_locator lists our topo records from top down (20 consecutive, then 20 in steps of 5, 50 and 500, then
 // doubling), stopping at a clean record, exactly as sync_chain always did. r24 (syncp2p): upstream `continue`d on a
 // read error WITHOUT advancing i, so one unreadable record (a short read: Read refuses anything but a whole 48-byte
@@ -177,6 +208,11 @@ try_again:
 
 	connection.logger.V(2).Info("Peer wants to give chain", "from topoheight", response.Start_height)
 
+	// r35 (B354, P2P-13): this outer pop_count is never assigned (the SyncNode branch below declares its own with :=,
+	// and the other assignments are commented out upstream), so the `if pop_count >= 1` rewind-and-verify block is
+	// unreachable: a deviation beyond STABLE_LIMIT either rewinds (SyncNode) or ends with "deviated too much".
+	// Kept as upstream wrote it, pinned unreachable by TestR35SyncRewindBranchUnreachable; its one peer-input read
+	// goes through cblock_from_reply (length check, decode errors scored) so re-enabling it cannot panic on a reply.
 	var pop_count int64
 
 	// we do not need reorganisation if deviation is less than  or equak to 7 blocks
@@ -240,7 +276,10 @@ try_again:
 					connection.sync_failed(connection.call_failed(err, "Call failed GetObject"), time.Now()) // r25 (CO24-N6, B47)
 					return
 				} else { // process the response
-					cbl, _ := ConvertCBlock_To_CompleteBlock(oresponse.CBlocks[0])
+					cbl, err := connection.cblock_from_reply(oresponse)
+					if err != nil {
+						return
+					}
 					ramstore.insert_block(&cbl) // insert block with checking verification
 				}
 			}
@@ -328,9 +367,10 @@ func (connection *Connection) process_object_response(response Objects, sent int
 var p2p_unrequested_txs = metrics.Set.NewCounter("p2p_unrequested_txs_dropped_total")
 
 type tx_want struct {
-	m    map[crypto.Hash]bool
-	left int
-	got  int // asked-for txids delivered (r22: note_tx_fetch_reply)
+	m      map[crypto.Hash]bool
+	left   int
+	got    int                        // asked-for txids delivered (r22: note_tx_fetch_reply)
+	chunks map[[32 + 1 + 32]byte]bool // r35: asked-for chunk ids (new_object_want); nil: none
 }
 
 func new_tx_want(list [][32]byte) *tx_want {
@@ -524,11 +564,63 @@ func (connection *Connection) process_object_response_run(response Objects, sent
 		}
 	}
 
+	// r35 (B351, P2P-03): chunks get the rule txs got in r21. Only the chunk ids our own GetObject asked for are fed
+	// to feed_chunk (node-wide chunk_lock, a chunk_map entry, header and PoW work); the first unrequested one scores
+	// the peer malformed_request. A sync request (want == nil) never asks for chunks, and an honest GetObject server
+	// answers exactly the ids asked (rpc_object_request.go).
+	unrequested_chunks := 0
 	for i := range response.Chunks { // process incoming chunks
+		if connection.exited.Load() == 1 {
+			break
+		}
+		if !want.take_chunk(&response.Chunks[i]) {
+			p2p_unrequested_chunks.Inc()
+			if unrequested_chunks++; unrequested_chunks == 1 {
+				connection.logger.V(1).Info("peer answered GetObject with a chunk we did not ask for; dropped", "blid", fmt.Sprintf("%x", response.Chunks[i].BLID))
+				connection.penalize("malformed_request")
+			}
+			continue
+		}
 		connection.feed_chunk(&response.Chunks[i], sent)
 	}
 
 	return nil
+}
+
+var p2p_unrequested_chunks = metrics.Set.NewCounter("p2p_unrequested_chunks_dropped_total")
+
+// chunk_want_key is the 65-byte INV/GetObject id of a chunk: BLID, CHUNK_ID, HHash (rpc_notifications.go layout).
+func chunk_want_key(c *Block_Chunk) (k [32 + 1 + 32]byte) {
+	copy(k[:32], c.BLID[:])
+	k[32] = byte(c.CHUNK_ID)
+	copy(k[33:], c.HHash[:])
+	return
+}
+
+// take_chunk reports whether this chunk was asked for and not yet delivered in this response (nil want: nothing was).
+// A CHUNK_ID past 255 cannot match the one-byte id it was asked under.
+func (w *tx_want) take_chunk(c *Block_Chunk) bool {
+	if w == nil || w.chunks == nil || c.CHUNK_ID > 255 {
+		return false
+	}
+	k := chunk_want_key(c)
+	if !w.chunks[k] {
+		return false
+	}
+	w.chunks[k] = false
+	return true
+}
+
+// new_object_want is new_tx_want plus the chunk ids of the same request (r35).
+func new_object_want(need ObjectList) *tx_want {
+	w := new_tx_want(need.Tx_list)
+	if len(need.Chunk_list) > 0 {
+		w.chunks = make(map[[32 + 1 + 32]byte]bool, len(need.Chunk_list))
+		for _, k := range need.Chunk_list {
+			w.chunks[k] = true
+		}
+	}
+	return w
 }
 
 // score_pool_rejection scores a peer whose relayed transaction failed Add_TX_To_Pool's proof verification. Such a

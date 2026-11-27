@@ -75,7 +75,7 @@ installed, so bin/ only ever receives binaries that passed every stage before IN
   python3 harness/pipeline/fix_build_verify.py [--shadow-seconds 1200] [--no-install] [--project-only [--keep-going] [--no-regen]]
                                                [--new-tests-base <rev>]   (r23c: default from harness/round.json)
 """
-import argparse, contextlib, datetime, fcntl, hashlib, importlib.util, json, os, re, shutil, signal, subprocess, sys, tempfile, time, urllib.request
+import argparse, contextlib, datetime, fcntl, hashlib, importlib.util, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -84,7 +84,7 @@ AFTER_BUILD_KATS = ('test_src_arch_page_r33.py',)   # r33: KATs of a page that S
 ROOT = HARNESS.parent
 BIN = ROOT / 'bin'
 STAGE = BIN / '.staging'
-LIVE_DATA = Path(os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '/mainnet')
+LIVE_DATA = Path.home() / 'dero-data/mainnet'
 LIVE_RPC = 'http://127.0.0.1:10102/json_rpc'
 SHADOW_RPC = 'http://127.0.0.1:40102/json_rpc'   # R34e: 20102/20100/21011 are node 2's (harness/gametheory/node2_check.py)
 OWNED = ['p2p/object_errors.go', 'p2p/object_errors_test.go', 'p2p/connection_pool.go', 'p2p/chain_sync.go',
@@ -821,15 +821,19 @@ def now():
 LAST_START = ['run']                  # r29: the stage that last STARTed (a HUNG outside S7 is booked to it)
 
 
+EVENT_LOCK = threading.Lock()         # R35 B370: S3k's KAT pool calls sh() (and its 'hang' event) from worker threads
+
+
 def event(stage, status, **kv):
     if status == 'START':
         LAST_START[0] = stage
     rec = {'t': now(), 'stage': stage, 'status': status, **kv}
-    with EVENTS.open('a') as f:
-        f.write(json.dumps(rec) + '\n')
-    print(f"[{rec['t']}] {stage:8s} {status:5s} " + ' '.join(f'{k}={str(v)[:160]}' for k, v in kv.items()), flush=True)
-    if status in ('PASS', 'FAIL', 'SKIP', 'REFUSED', 'PAUSED'):     # r24: PAUSED (miner track, §0.3)
-        SUMMARY['stages'][stage] = {'status': status, **{k: v for k, v in kv.items()}}
+    with EVENT_LOCK:                  # one whole line per event: worker threads never interleave a record line
+        with EVENTS.open('a') as f:
+            f.write(json.dumps(rec) + '\n')
+        print(f"[{rec['t']}] {stage:8s} {status:5s} " + ' '.join(f'{k}={str(v)[:160]}' for k, v in kv.items()), flush=True)
+        if status in ('PASS', 'FAIL', 'SKIP', 'REFUSED', 'PAUSED'):     # r24: PAUSED (miner track, §0.3)
+            SUMMARY['stages'][stage] = {'status': status, **{k: v for k, v in kv.items()}}
 
 
 def _hangkit():
@@ -858,16 +862,21 @@ def go_test_timeout(cmd, timeout):
     return cmd[:2] + [f'-timeout={max(60, int(timeout) - 60)}s'] + cmd[2:]
 
 
+RUN_DIRTY_SCOPE = 'tracked+untracked'      # restart_cert.DIRTY_SCOPE: F5 trusts only a dirty flag of this scope
+
+
 def run_head(root=ROOT):
-    """R34 GT-B106 (D-GT-75): {'head': the HEAD commit, 'dirty': tracked files changed} for the run BEGIN event, so
-    harness/kit/restart_cert.py can name the full run that certifies a binary's source commit (a dirty tree certifies
-    no commit). {'head': None, ...} when git cannot answer."""
+    """R34 GT-B106 (D-GT-75): {'head': the HEAD commit, 'dirty': tracked files changed OR untracked files present}
+    for the run BEGIN event, so harness/kit/restart_cert.py can name the full run that certifies a binary's source
+    commit (a dirty tree certifies no commit). R35 B379 (HK-01): untracked, non-ignored files count (an untracked .go
+    file is built and tested but is in no commit); ignored files (runtime records, bin/) do not; dirty_scope says so.
+    {'head': None, ...} when git cannot answer."""
     def g(*a):
         r = subprocess.run(['git', *a], cwd=root, capture_output=True, text=True, timeout=60)
         return r.stdout.strip() if r.returncode == 0 else None
     head = g('rev-parse', 'HEAD')
-    st = g('status', '--porcelain', '--untracked-files=no')
-    return {'head': head, 'dirty': None if st is None else bool(st)}
+    st = g('status', '--porcelain', '--untracked-files=normal')
+    return {'head': head, 'dirty': None if st is None else bool(st), 'dirty_scope': RUN_DIRTY_SCOPE}
 
 
 def sh(cmd, timeout=1800, cwd=ROOT, env=None):
@@ -946,7 +955,7 @@ def pages_preflight():
     checks = [(a, sh([sys.executable, '-I'] + a, timeout=300)[0]) for a in PAGE_CHECKS]
     srcs = [s.format(r=rid) for s in PAGE_SOURCES]
     st = sh(['git', 'status', '--porcelain', '--'] + srcs, timeout=60)
-    dirty = sorted({ln[3:].strip() for ln in (st[1] or '').splitlines() if ln.strip()})
+    dirty = sorted(set(porcelain_paths(st[1] or '')))       # R35 w2: the shared kit/gitporcelain parser (renames, quoting)
     probs = page_problems(checks, dirty)
     for a in REGISTRY_CHECKS:                                           # r34 (INF-H1)
         if (ROOT / a[0]).is_file():
@@ -959,6 +968,71 @@ def pages_preflight():
         event('pages', 'FAIL', why=probs)
         finish(10)
     event('pages', 'PASS', checks=len(checks), sources=srcs)
+
+
+# ───────────────────────────── R35 B370 (HT-02, FX-05): the record preflight ─────────────────────────────
+# Record-only gates were judged only at the end of S7: pipeline_20261123T115502 failed G36 after 20,328 s, and its
+# BEGIN commit (b463b1c4) already held an audit of gt_cycle_mainnet_20261121T201702 (settled False) against the
+# game_settled evidence _20261121T010441. Only a verdict S7 CANNOT change fails here (a gate whose record S7
+# re-derives is judged at S7, as before: G25 fails at HEAD 84a3e323 on a src-arch page S7 rebuilds, G37 on a step-G
+# record S7 rewrites). Checks: (1) G36: S7's gt_pipeline re-audits only the NEWEST gt_cycle_mainnet record
+# (gt_pipeline st_playbook), so a non-PASS G36 whose 5/5 evidence is not that record stays INFO, which gate_tally
+# fails; (2) project-only with the regen close: a source file already dirty at BEGIN fails s8_regen_close's tree check.
+# Exit 10, naming the gate, in seconds.
+CYCLE_REC = 'harness/runtime/gt_mainnet_cycle.json'
+
+
+def g36_preflight(root, gg, info_gates=()):
+    """('PASS' | 'WARN' | 'FAIL', detail) of G36 as S7 will judge it, from the committed records only. Pure but for
+    reads under root; gg = harness/gametheory/gt_gate.py (injectable)."""
+    if 'G36' in info_gates:
+        return 'PASS', 'G36 is an INFO gate (an INFO verdict passes)'
+    ok, det = gg.g36(root)
+    if ok is True:
+        return 'PASS', det
+    try:
+        c = json.loads((Path(root) / CYCLE_REC).read_text())
+    except (OSError, ValueError):
+        return 'WARN', f'{det} (no readable {CYCLE_REC}: judged at S7)'
+    steps = c.get('steps') or {}
+    full = all((steps.get(s) or {}).get('status') == 'measured' and (steps.get(s) or {}).get('evidence')
+               for s in getattr(gg, 'CYCLE', ()))
+    ev = (steps.get('game_settled') or {}).get('evidence')
+    recs = sorted((Path(root) / 'harness/runtime').glob('gt_cycle_mainnet_*.json'))
+    newest = f'harness/runtime/{recs[-1].name}' if recs else None
+    if full and ev and newest != ev:
+        return 'FAIL', (f'G36 {det}; S7 re-audits only the newest cycle record ({newest}), not the game_settled evidence '
+                        f'({ev}), so G36 stays INFO and fails the run at S7 (fix the record or the audit, then commit)')
+    return 'WARN', f'{det} (S7 re-derives the audit of {newest}: judged at S7)'
+
+
+def records_preflight(project_only=False, regen=True, root=None, gg=None, porcelain=None):
+    """R35 B370: the committed-record checks of S7 whose verdict no S7 step can change, before S1; FAIL fast (exit 10).
+    gg / porcelain (git status text) injectable (KAT)."""
+    t0 = time.monotonic()
+    root = Path(root or ROOT)
+    probs, warns = [], []
+    try:
+        if gg is None:
+            spec = importlib.util.spec_from_file_location(f'gt_gate_preflight_{id(root)}', root / 'harness/gametheory/gt_gate.py')
+            gg = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(gg)
+        st, det = g36_preflight(root, gg, getattr(RT, 'INFO_GATES', ()) if RT else ())
+    except Exception as e:                                        # noqa: BLE001 — an unreadable check is judged at S7
+        st, det = 'WARN', f'G36 preflight could not run: {type(e).__name__}: {e}'
+    (probs if st == 'FAIL' else warns if st == 'WARN' else []).append(f'G36: {det}'[:600])
+    if project_only and regen:
+        if porcelain is None:
+            porcelain = sh(['git', 'status', '--porcelain', '--untracked-files=all'], timeout=60)[1] or ''
+        bad = tree_dirt(porcelain_paths(porcelain))
+        if bad:
+            probs.append(f'regen: sources dirty at BEGIN {bad[:20]}: s8_regen_close fails its tree check on them '
+                         f'(commit or revert them, or run with --no-regen)')
+    secs = round(time.monotonic() - t0, 1)
+    if probs:
+        event('records', 'FAIL', why=probs, warnings=warns, secs=secs)
+        finish(10)
+    event('records', 'PASS', checks=['G36'] + (['regen-dirty'] if project_only and regen else []), warnings=warns, secs=secs)
 
 
 def run_step(st, timeout, sh_fn, hk):
@@ -1242,9 +1316,62 @@ def s2_format():
     remember_pass('format', key, parts, {'gofmt': 'clean', 'vet': 'only the 3 pre-existing "unreachable code" findings'})
 
 
+# R35 B378 (HK-03): the whole upstream suites S3 runs (no -race, no -run filter). Before R35 only p2p/ and blockchain/
+# ran whole; proof/, cryptography/*, rpc/ and astrobwt/* ran only their NEW_TESTS, so a change that broke an upstream
+# test outside the NEW_TESTS regex passed (dvm/, block/, transaction/ run whole under -race in S3c RACE_PKGS).
+# Measured 2026-11-25 at nice 15, load1 ~10: every suite green, walls proof 1 s, bn256 1 s, crypto 24 s, rpc 2 s,
+# astrobwt 31 s, astrobwt_fast 2 s, astrobwtv3 33 s (about 94 s together).
+# R35 w2: the ONE list of full suites; kit/restart_cert.py reads this literal (ast, no import) as its F6 FULL_SUITES.
+FULL_PKGS = ('./p2p/', './blockchain/', './proof/', './cryptography/bn256/', './cryptography/crypto/', './rpc/',
+             './astrobwt/', './astrobwt/astrobwt_fast/', './astrobwt/astrobwtv3/')
+FULL_SUITE_ROOTS = ('proof', 'cryptography', 'rpc', 'astrobwt')
+
+
+def full_suite_gaps(root=None, pkgs=FULL_PKGS, roots=FULL_SUITE_ROOTS):
+    """R35 B378: the package dirs under `roots` that hold a *_test.go but are not in `pkgs` (a new test package there
+    would otherwise never run whole), sorted ['./x/y/']. Pure apart from the directory walk."""
+    root = Path(root or ROOT)
+    have = {f"./{d.relative_to(root).as_posix()}/" for r in roots for d in {t.parent for t in (root / r).rglob('*_test.go')}}
+    return sorted(have - set(pkgs))
+
+
+def skipped_suites(path=None):
+    """R35 B378: [{'suite', 'reason', ...}] of KNOWN_TEST_FAILURES.json 'skipped': suites S3 does NOT run, each named
+    with its reason, so a skip is booked in the test event instead of being silent ([] when missing)."""
+    try:
+        d = json.loads(Path(path or KNOWN_FAILURES).read_text())
+    except (OSError, ValueError):
+        return []
+    return [e for e in d.get('skipped') or [] if isinstance(e, dict) and e.get('suite') and e.get('reason')]
+
+
+def norace_from_tags():
+    """R35 (pipeline run 5, 2026-11-25): every registered new test defined in a `//go:build !race` file joins
+    NORACE_NEW_TESTS (S3 runs it once without -race). The list was kept by hand, so a new !race file
+    (walletapi/rpcserver/r35_payment_proof_sim_test.go) ran under -race, where it does not exist: 'unmatched'.
+    The rule is S3a's race_split. Returns {pkg: [names added]}."""
+    added = {}
+    for pkg, pat in NEW_TESTS.items():
+        names = [n for n in str(pat).split('|') if n]
+        srcs = [f.read_text(errors='replace') for f in sorted((ROOT / pkg).glob('*_test.go'))]
+        _race, norace = race_split(names, srcs)
+        new = [n for n in norace if n not in NORACE_NEW_TESTS.get(pkg, [])]
+        if new:
+            NORACE_NEW_TESTS.setdefault(pkg, []).extend(new)
+            added[pkg] = new
+    if added:
+        event('test', 'INFO', norace_from_build_tag=added)
+    return added
+
+
 def s3_test():
     event('test', 'START')
+    gaps = full_suite_gaps()
+    if gaps:                                    # R35 B378: a test package nobody listed is a FAIL, never a silent skip
+        event('test', 'FAIL', why=f'test packages under {FULL_SUITE_ROOTS} not in FULL_PKGS: {gaps}')
+        finish(7)
     res = {}
+    norace_from_tags()
     runs = [(pkg, pat, True) for pkg, pat in NEW_TESTS.items()]
     for pkg, names in NORACE_NEW_TESTS.items():  # R23: tests that skip themselves under -race run once without it
         runs = [(p, '|'.join(w for w in pat.split('|') if w not in names), r) if p == pkg else (p, pat, r)
@@ -1280,9 +1407,12 @@ def s3_test():
                     finish(7)
                 SUMMARY.setdefault('known_flaky', {}).setdefault(pkg, {}).update(rec)
     full = {}
-    for pkg in ('./p2p/', './blockchain/'):
+    for pkg in FULL_PKGS:                       # R35 B378: was ('./p2p/', './blockchain/')
+        t0 = time.time()
         rc, out, err = sh(['go', 'test', pkg, '-count=1'], timeout=1500)
-        full[pkg] = {'rc': rc, 'tail': (out + err).strip().splitlines()[-1:] if (out + err).strip() else []}
+        full[pkg] = {'rc': rc, 'wall_s': round(time.time() - t0, 1),
+                     'tail': (out + err).strip().splitlines()[-1:] if (out + err).strip() else []}
+    book = {'full_suites': list(FULL_PKGS), 'skipped': skipped_suites()}   # R35 B378: restart_cert F6 reads these
     bad = {k: v for k, v in full.items() if v['rc'] != 0}
     if bad:
         # rule #28: a red package test is only ours if it is green on the base; check before blaming the change
@@ -1295,11 +1425,11 @@ def s3_test():
         sh(['git', 'worktree', 'remove', '--force', str(wt)])
         ours = [p for p in bad if base.get(p) == 0]
         if ours:
-            event('test', 'FAIL', new_tests=res, full=full, base_rc=base)
+            event('test', 'FAIL', new_tests=res, full=full, base_rc=base, **book)
             finish(7)
-        event('test', 'PASS', new_tests=res, full=full, note=f'package failures also fail on {UPSTREAM_BASE}: {base}')
+        event('test', 'PASS', new_tests=res, full=full, note=f'package failures also fail on {UPSTREAM_BASE}: {base}', **book)
         return
-    event('test', 'PASS', new_tests=res, full=full)
+    event('test', 'PASS', new_tests=res, full=full, **book)
 
 
 S3_WHY = re.compile(r'^(--- FAIL: .*|panic: .*|\s+\S+_test\.go:\d+: .*|FAIL\t.*)$', re.M)
@@ -1982,6 +2112,145 @@ OWNED += [f for f in ('dvm/r34_gas_census_v3_test.go', 'dvm/r34_install_cap_test
                       'walletapi/xswd/methods.go', 'walletapi/xswd/xswd_test.go', 'walletapi/xswd/r34h_fakedaemon_test.go')
           if f not in OWNED]
 VET_PKGS += [] if './walletapi/xswd/' in VET_PKGS else ['./walletapi/xswd/']
+# R35 B377 (cr-tools-mirror FX-01/FX-05/FX-06/FX-10): the shared store guard of the graviton-opening tools
+# (tools/internal/storeguard), emission-audit's exit rules and -state guard, extract's openCopy, launchd-derod's multiset
+# flag parity; none is env-gated (forged probes, forged summaries, temp dirs)
+for _pkg, _pat in {
+    './tools/internal/storeguard/': 'TestR35StoreguardNode2PathRefused|TestR35StoreguardRunningDerodDataDir'
+                                    '|TestR35StoreguardEnvListSymlinkAndConfirmation|TestR35StoreguardParsePS|TestR35StoreguardGuardConfirmation'
+                                    '|TestR35StoreguardGoTestBinaryIsNotANode',
+    './tools/emission-audit/': 'TestR35ArchiveExitRules|TestR35RangeExitRules|TestR35OpenStateRefusesLiveStores|TestR35WriteJSONReportsErrors',
+    './tools/forensics/': 'TestR35ExtractOpenCopyGuard|TestR35ExtractInitRefusesLiveConfirmation',
+    './tools/forensics/a2/': 'TestR35A2ConfirmationGuard|TestR35A2InitRefusesLiveConfirmation',
+    './tools/launchd-derod/': 'TestR35FlagParityRepeatedFlags',
+}.items():
+    NEW_TESTS[_pkg] = f'{NEW_TESTS[_pkg]}|{_pat}' if _pkg in NEW_TESTS else _pat
+OWNED += [f for f in ('tools/internal/storeguard/storeguard.go', 'tools/internal/storeguard/r35_storeguard_test.go',
+                      'tools/emission-audit/r35_exit_guard_test.go', 'tools/forensics/r35_opencopy_test.go',
+                      'tools/forensics/r35_storeguard.go', 'tools/forensics/a2/r35_storeguard.go', 'tools/forensics/a2/r35_storeguard_test.go',
+                      'tools/launchd-derod/r35_flag_multiset_test.go') if f not in OWNED]
+
+# R35 B368 (P2P-06, wave 2 twonode2): the periodic peers / bans / v2_offences / first_relay save runs in every dial mode
+# (persist_loop started from P2P_Init; node 2's --add-exclusive-node never ran the old ticker)
+NEW_TESTS['./p2p/'] = (f"{NEW_TESTS['./p2p/']}|" if './p2p/' in NEW_TESTS else '') + 'TestR35PersistLoopFires|TestR35PersistStartedInEveryDialMode'
+OWNED += [f for f in ('p2p/r35_persist_test.go',) if f not in OWNED]
+
+# R35 run-7 S4: the two remote built-in layers (ws_hardening any_reserved with the guard off; remote_bridge
+# DisableBuiltin) masked each other end to end, so gm-r23bsec-http-reserved-guardoff was MISSED; each pinned alone
+NEW_TESTS['./cmd/derod/rpc/'] = (f"{NEW_TESTS['./cmd/derod/rpc/']}|" if './cmd/derod/rpc/' in NEW_TESTS else '') \
+    + 'TestR35RemoteBridgeHasNoBuiltins|TestR35GuardOffReservedRefusedBeforeBridge'
+OWNED += [f for f in ('cmd/derod/rpc/r35_guardoff_layers_test.go',) if f not in OWNED]
+
+# R35 GT-B151 / GT-B154 (wave 1 gttruth): the sc_lint parser view and the DVM footgun pins, gt-wallet unknown balance
+for _pkg, _pat in {
+    './cmd/gt-sclint/': 'TestR35SclintParserView',
+    './cmd/gt-wallet/': 'TestR35GTWalletBalanceUnknownIsNotZero',
+    './dvm/': 'TestR35RemTokenTruncatesLine|TestR35SubstrWrapPanics|TestR35UnaryMinusPanics|TestR35UnaryNotIsBitwise',
+}.items():
+    NEW_TESTS[_pkg] = f'{NEW_TESTS[_pkg]}|{_pat}' if _pkg in NEW_TESTS else _pat
+VET_PKGS += [] if './cmd/gt-sclint/' in VET_PKGS else ['./cmd/gt-sclint/']
+# R35 B152 (wave 2): the sync families visible at 0 before the first resync (p2p/sync_preregister_r35.go)
+NEW_TESTS['./p2p/'] = f"{NEW_TESTS['./p2p/']}|TestR35UnlabelledP2PFamiliesVisibleAtZero"
+OWNED += [f for f in ('p2p/sync_preregister_r35.go', 'p2p/sync_preregister_r35_test.go') if f not in OWNED]
+OWNED += [f for f in ('p2p/heavy_preregister_r35.go',) if f not in OWNED]   # R35 run 4: p2p_heavy_refusals_total at 0
+
+# R35 B346-B349 / GT-B149 / GT-B150 (wave 2 dvmcensus, O-DVM-RB): the DVM resource-bound screen (glue/dvmscreen) and
+# its mempool wiring (txcanon.Admit, derod attach), GetGasEstimate bounds, the clone census tool and the graviton key
+# pin, the child-process DVM fuzzer. Opt-in (NOT registered): dvm TestR35ResourceFuzzChild (runs only as the
+# fuzzer's child) and blockchain TestR35RollingReplay (needs DERO_R35_REPLAY_DATADIR on a clone).
+for _pkg, _pat in {
+    './glue/dvmscreen/': 'TestR35DvmscreenClasses|TestR35DvmscreenMempoolPolicy|TestR35DvmscreenCostBound|TestR35DvmscreenCallEntrypoint',
+    './glue/txcanon/': 'TestR35AdmitRunsDvmscreen',
+    './cmd/derod/': 'TestR35DvmscreenInstalledCode',
+    './cmd/derod/rpc/': 'TestR35EstimateHexChainRefused|TestR35EstimateInputBounds|TestR35EstimateActiveReservation',
+    './tools/forensics/dvmcensus/': 'TestR35DvmCensus|TestR35GravitonLongKeyReload',
+    './dvm/': 'TestR35ResourceFuzz',
+    './blockchain/': 'TestR35RollingReplayGuard',
+}.items():
+    NEW_TESTS[_pkg] = f'{NEW_TESTS[_pkg]}|{_pat}' if _pkg in NEW_TESTS else _pat
+OWNED += [f for f in ('glue/dvmscreen/dvmscreen.go', 'glue/dvmscreen/r35_dvmscreen_test.go', 'glue/txcanon/r35_dvmscreen_wired_test.go',
+                      'cmd/derod/dvmscreen_r35.go', 'cmd/derod/r35_dvmscreen_test.go', 'cmd/derod/rpc/r35_estimate_bounds_test.go',
+                      'tools/forensics/dvmcensus/main.go', 'tools/forensics/dvmcensus/r35_dvmcensus_test.go',
+                      'tools/forensics/dvmcensus/r35_graviton_key_test.go', 'dvm/r35_resource_fuzz_test.go',
+                      'blockchain/r35_rolling_replay_test.go') if f not in OWNED]
+VET_PKGS += [p for p in ('./glue/dvmscreen/', './tools/forensics/dvmcensus/') if p not in VET_PKGS]
+
+# R35 wave 2 (2026-11-25, 15 merged workstreams: disclosure, observatory, emission, dvmcensus, rpc, wallet, p2p, lifecycle,
+# storage, testnet, crashsafe, economics, assurance, twonode2, fixups) and the merge residuals: every new TestR35* the NT1
+# census found unregistered, and the new Go files this fork owns (gofmt)
+for _pkg, _pat in {
+    './astrobwt/astrobwtv3/': 'TestR35AstroBWTv3BigEndianStride',
+    './blockchain/': 'TestR35ProofBoundCoversCalcSupplyLimit|TestR35RegistrationLagPin|TestR35RewindAtFloorIsNoop|TestR35RewindAtPruneFloorIsNoop|TestR35SimVsChainTXIDBranch|TestR35TemplateRegistrationsUncapped|TestR35TopoWriteFailureIgnored|TestR35TornTxReincludeRejected|TestR35UserKeyAssetKeyNamespace',
+        './cmd/dero-wallet-cli/': 'TestR35EnvSecretsPrecedence|TestR35SignalSavesAndClosesWallet|TestR35VerifyPaymentProofCommand',
+    './cmd/derod/': 'TestR35BinarySIGHUPOrderedShutdown|TestR35BinaryStartupFailuresExitNonZero|TestR35CheckBindFlags|TestR35ConsensusEnvRefusalPerNetwork|TestR35ConsoleFilesUnderDatadir|TestR35CtrlCRequestsExit|TestR35DerodExitSignalsSIGHUP|TestR35EndianRefusal|TestR35EndianRefusalFirstInMain|TestR35PopRequest|TestR35StartupFailuresExitNonZero',
+    './cmd/derod/rpc/': 'TestR35BindAddressesFailClosed|TestR35DebitFloorAndCountOnce|TestR35EstimateNonlocalBusy|TestR35EstimateRunawayCapAtomic|TestR35ForeignAnswerBytesDebited|TestR35GetSCCursorCacheSameAnswer|TestR35GetSCScanCharged|TestR35GetworkDefaultBindLoopbackOffMainnet|TestR35OneWeightTable|TestR35OverBucketDebit|TestR35PowRecoveredPanicsExported|TestR35RemoteErrorSanitized|TestR35RemoteLargeAnswerDebited|TestR35RemoteWSObserved|TestR35SanitizeRemoteText|TestR35SendRawStackCut|TestR35SumRecoveredEveryLevel|TestR35SyncInfoCallerClass',
+    './cmd/explorer/explorerlib/': 'TestR35ExplorerListenFailsClosed|TestR35ProofDisclaimerRenders|TestR35ProveBounded',
+    './cmd/simulator/': 'TestR35TemplateFailuresBackoff',
+    './dvm/': 'TestR35AttestV4Exhaustive|TestR35AttestV4Random|TestR35AuditV34RA101ShiftedParse|TestR35PoolV5FineWeights|TestR35PoolV5InstallAndBounds|TestR35PoolV5SoloWalkAndCap|TestR35PoolV5Sunset|TestR35PoolV5TwoMembersCap|TestR35PoolV5WmaxAndPcap',
+    './globals/': 'TestR35CronRecoverCountsAndLogs',
+    './glue/emission/': 'TestR35AuditInstallCreditOverDepositAlerts|TestR35AuditInstallFailDepositDestroyed|TestR35AuditInstallFailRefundWouldShowAsPayout|TestR35AuditPayeeWithSCPayoutExplained|TestR35SplitPayoutSolves',
+    './glue/txcanon/': 'TestR35ObserveRegistrationClasses',
+    './metrics/': 'TestR35DumpPostCountsHTTPErrors|TestR35FreeDiskAbsentOnStatfsError',
+    './p2p/': 'TestR35BanTruthTable|TestR35CblockFromReply|TestR35ChunkSlotsRace|TestR35DuplicatePeerIDKeepsOlder|TestR35GetObjectReplyBudget|TestR35GossipBatchCaps|TestR35HeavyNetgroupCapAndReserve|TestR35InboundNetgroupCapAtAdd|TestR35LightHandlerCap|TestR35NeverBanNoDNSUnderLocks|TestR35NonbanlistBuiltBeforeGoroutines|TestR35PeerListThrottled|TestR35SelfIDHandshakeReplyRefused|TestR35SyncRewindBranchUnreachable|TestR35UnbanTruth|TestR35UniqueConnectionsKeepsOldest|TestR35UnrequestedChunkDropped',
+    './testnet/': 'TestR35ForbiddenDirNode2Store|TestR35PlanStarDistinctRemoteIPs|TestR35ReservedCoversHostServices',
+    './testnet/gt-testnet/': 'TestR35DifficultyEnvSameOnEveryNode|TestR35NodeStopStart|TestR35Producer|TestR35UpNotReadyStopsNodes|TestR35UpPartialFailureStopsStarted',
+    './tools/storecheck/': 'TestR35StorecheckDefaultGuardRefusesNode2|TestR35StorecheckFullClean|TestR35StorecheckFullPlaceholders|TestR35StorecheckFullSideAndTornBlockFile|TestR35StorecheckFullStoreGuard|TestR35StorecheckFullTopoHole|TestR35StorecheckFullTopoOrderRules|TestR35StorecheckFullTornTxOutsideAnyBlock|TestR35StorecheckFullTxHashAndPlace|TestR35StorecheckProofCutTx|TestR35StorecheckTipSlackCloneRace',
+    './transaction/': 'TestR35DeserializePanicPaths',
+    './walletapi/': 'TestR35CallRawNilClientOffline|TestR35ConnectFailedDialStaysOffline|TestR35DecodeBoundCoversMaxSupply|TestR35FundsCheckedAtBuildTopo|TestR35LookupBounded|TestR35SendAcceptAndDropIsAmbiguous|TestR35TokenBalanceNotSupplyBound|TestR35TransferPayload0BuildTopoPin',
+    './walletapi/rpcserver/': 'TestR35AmbiguousSendKeyedRetryOneTx|TestR35AmbiguousSendResolvedAtOnce|TestR35AmbiguousSendUnkeyedNoRebuild|TestR35BuildAndSendStopsOnAmbiguous|TestR35PaymentProofRPCOnASimulatorChain|TestR35ScInvokeLookupBeforeRing|TestR35VerifyPaymentProofRegistered',
+    './walletapi/xswd/': 'TestR35ConnBoundAuthorization|TestR35DispatchRecoversPanic|TestR35DuplicateIDReachesNoHandler|TestR35EarlyRefusalSanitizesPermissions|TestR35ExtraMapPerRequest|TestR35ProxyReconnectFlood|TestR35StopClosesPendingPrompts|TestR35StopNoSessionLeak',
+}.items():
+    NEW_TESTS[_pkg] = f'{NEW_TESTS[_pkg]}|{_pat}' if _pkg in NEW_TESTS else _pat
+OWNED += [f for f in (
+    'astrobwt/astrobwtv3/r35_endian_branch_test.go',
+    'blockchain/mempool/r35_housekeeping_race_test.go',
+    'blockchain/r35_export_test.go',
+    'blockchain/r35_sim_vs_chain_test.go',
+    'blockchain/r35_storage_pins_test.go',
+    'blockchain/r35_supply_bound_test.go',
+    'blockchain/r35_topo_write_internal_test.go',
+    'cmd/dero-wallet-cli/r35_secrets_signals.go',
+    'cmd/dero-wallet-cli/r35_secrets_signals_test.go',
+    'cmd/dero-wallet-cli/r35_verify_proof.go',
+    'cmd/dero-wallet-cli/r35_verify_proof_test.go',
+    'cmd/derod/endian_guard_r35.go',
+    'cmd/derod/endian_guard_r35_test.go',
+    'cmd/derod/lifecycle_r35.go',
+    'cmd/derod/r35_binary_test.go',
+    'cmd/derod/r35_lifecycle_test.go',
+    'cmd/derod/rpc/r35_getsc_cursor.go',
+    'cmd/derod/rpc/r35_observe.go',
+    'cmd/derod/rpc/r35_observe_test.go',
+    'cmd/derod/rpc/r35_rpc_cost.go',
+    'cmd/derod/rpc/r35_rpc_privacy.go',
+    'cmd/derod/rpc/r35_rpc_test.go',
+    'cmd/explorer/explorerlib/r35_listen_test.go',
+    'cmd/explorer/explorerlib/r35_proof_bounds.go',
+    'cmd/explorer/explorerlib/r35_proof_bounds_test.go',
+    'cmd/simulator/r35_template_backoff_test.go',
+    'dvm/r35_contract_assurance_test.go',
+    'dvm/r35_pool_v5_test.go',
+    'globals/r35_cron_test.go',
+    'glue/emission/r35_install_fail_test.go',
+    'glue/txcanon/r35_observe_registration_test.go',
+    'metrics/r35_observe_test.go',
+    'p2p/never_ban_names_r35.go',
+    'p2p/peer_identity_r35.go',
+    'p2p/r35_p2p_identity_test.go',
+    'tools/storecheck/r35_full_test.go',
+    'tools/storecheck/r35_tipslack_test.go',
+    'transaction/r35_deserialize_panics_test.go',
+    'transaction/r35_gethash_bench_test.go',
+    'walletapi/r35_balance_bound_test.go',
+    'walletapi/r35_callraw_test.go',
+    'walletapi/r35_daemon_client.go',
+    'walletapi/r35_funds_check_test.go',
+    'walletapi/r35_token_bound_test.go',
+    'walletapi/rpcserver/r35_ambiguous_send_test.go',
+    'walletapi/rpcserver/r35_payment_proof_sim_test.go',
+    'walletapi/rpcserver/rpc_verify_payment_proof.go',
+    'walletapi/xswd/r35_xswd_test.go',
+) if f not in OWNED]
 
 # r23c: the round registry. Before r23c every round re-typed its ids into the run command (--new-tests-base) and into
 # this file (ROUND_NEW_METHODS), and the next session had to dig them out of a transcript. harness/round.json now
@@ -2021,7 +2290,87 @@ ROUND_COMMIT_FIELDS = ('new_tests_base', 'merge_commit', 'head_after')
 NO_DATA_BEFORE_RUN = ('merge_commit', 'head_after', 'pipeline_full', 'go_mutations', 'version_suffix')
 
 
-def round_problems(reg, version_suffix, commit_ok):
+# R35 B372 (HT-11): a done round's pipeline_full is judged by its run record, not only by being named. r34 cites
+# pipeline_20261123T115502 (ok False: every stage PASS/PAUSED up to install, project FAIL) and its project-only
+# pipeline_20261123T222248 (PASS); child rft D-GT-83 accepted that pair in prose. The rule as code:
+#   * every stage before S7 is PASS / PAUSED / SKIP and the run reached install (no run that failed early certifies);
+#   * S7 (project) PASSED in the full run, or exemption D-GT-83: pipeline_project names a project-only record (no
+#     build stage) whose project stage PASSED;
+#   * a named pipeline_project must itself be a project-only PASS.
+# Rounds before FULL_RUN_RULE_FROM predate the rule: r28d and r29 closed on full runs whose project stage FAILED and
+# named no project-only record (registry as of 84a3e323); they are listed, not re-judged.
+FULL_RUN_RULE_FROM = 'r30'
+FULL_RUN_EXEMPTIONS = {'D-GT-83': 'project FAIL in the full run, certified by a project-only PASS named in pipeline_project'}
+PRE_S7_OK = ('PASS', 'PAUSED', 'SKIP')
+POST_INSTALL = ('project', 'regen', 'done', 'run', 'round')
+
+
+def run_stages(events):
+    """{stage: its last terminal status} of one run record. Pure."""
+    out = {}
+    for o in events or ():
+        if o.get('status') in ('PASS', 'FAIL', 'SKIP', 'REFUSED', 'PAUSED'):
+            out[o.get('stage')] = o['status']
+    return out
+
+
+def full_run_problems(rid, r, read_run, current=False, warn=None):
+    """[error] of one done round's pipeline_full / pipeline_project against their run records (HT-11 rule above).
+    read_run(name) -> the record's events, or None when it is missing. Pure given read_run. R35 D-50: while `rid` is the
+    CURRENT round, a project FAIL with no project-only PASS named yet is a warning (appended to `warn`), not an error:
+    the certifying project-only run that supplies the PASS is itself refused at BEGIN otherwise, and its own S7 (KAT
+    KH4) re-reads the committed registry. Once the registry's current moves on, it is an error again, so a closed round
+    never stays uncertified. A NAMED pipeline_project is judged as before."""
+    err = []
+    full = read_run(str(r.get('pipeline_full')))
+    if full is None:
+        return [f"{rid}: pipeline_full {r.get('pipeline_full')} has no run record"]
+    st = run_stages(full)
+    bad = sorted(f'{k} {v}' for k, v in st.items() if k not in POST_INSTALL and v not in PRE_S7_OK)
+    if bad:
+        err.append(f"{rid}: pipeline_full {r.get('pipeline_full')} failed before S7: {bad}")
+    if 'install' not in st:
+        err.append(f"{rid}: pipeline_full {r.get('pipeline_full')} never reached install")
+    proj = None
+    if known(r.get('pipeline_project')):
+        pev = read_run(str(r.get('pipeline_project')))
+        pst = run_stages(pev)
+        if pev is None:
+            err.append(f"{rid}: pipeline_project {r.get('pipeline_project')} has no run record")
+        elif 'build' in pst or pst.get('project') != 'PASS':
+            err.append(f"{rid}: pipeline_project {r.get('pipeline_project')} is not a project-only PASS ({pst.get('project')})")
+        else:
+            proj = 'PASS'
+    if st.get('project') != 'PASS' and proj != 'PASS':
+        msg = (f"{rid}: pipeline_full {r.get('pipeline_full')} project {st.get('project')} and no project-only PASS "
+               f"in pipeline_project (exemption D-GT-83 needs one)")
+        if current and not known(r.get('pipeline_project')) and warn is not None:
+            warn.append(msg + ': certify with a project-only run, then name it (D-50)')
+        else:
+            err.append(msg)
+    return err
+
+
+def read_run_record(name, root=None):
+    """the events of harness/loop/runs/<name>.jsonl ('pipeline-<TS>' or 'pipeline_<TS>'), torn lines skipped; None when
+    the record is missing. Reads one file."""
+    p = Path(root or ROOT) / 'harness/loop/runs' / (str(name).replace('pipeline-', 'pipeline_', 1) + '.jsonl')
+    try:
+        text = p.read_text(errors='replace')
+    except OSError:
+        return None
+    out = []
+    for line in text.splitlines():
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(o, dict):
+            out.append(o)
+    return out
+
+
+def round_problems(reg, version_suffix, commit_ok, read_run=None):
     """(errors, warnings) of a registry. version_suffix: the +suffix config/version.go carries; commit_ok(rev) says a
     revision resolves. Pure, so the KAT can feed it forged registries. A planned round may hold no result (a number
     before the round ran is a guess); a shipped one must name its version, merge and pipeline; the current round's
@@ -2039,6 +2388,7 @@ def round_problems(reg, version_suffix, commit_ok):
         err.append('more than one round in-progress')
     if reg.get('upstream_base') != UPSTREAM_BASE:
         err.append(f"upstream_base {reg.get('upstream_base')!r} != pipeline UPSTREAM_BASE {UPSTREAM_BASE!r}")
+    ruled = set(ids[ids.index(FULL_RUN_RULE_FROM):] if FULL_RUN_RULE_FROM in ids else ids)   # R35 B372 (HT-11)
     for r in (x for x in rounds if isinstance(x, dict)):
         rid, st = r.get('id'), r.get('status')
         if st not in ROUND_STATUSES:
@@ -2053,6 +2403,8 @@ def round_problems(reg, version_suffix, commit_ok):
             err += [f'{rid}: planned round carries a result {f}={r.get(f)!r}' for f in NO_DATA_BEFORE_RUN if known(r.get(f))]
         if st in ROUND_DONE:
             err += [f'{rid}: {st} round lacks {f}' for f in ('version_suffix', 'merge_commit', 'pipeline_full') if not known(r.get(f))]
+            if read_run is not None and known(r.get('pipeline_full')) and rid in ruled:
+                err += full_run_problems(rid, r, read_run, current=(rid == reg.get('current')), warn=warn)   # R35 B372 (HT-11), D-50
         gm = r.get('go_mutations')
         if known(gm) and not re.fullmatch(r'\d+/\d+', str(gm)):
             err.append(f'{rid}: go_mutations {gm!r} is not caught/total')
@@ -2109,15 +2461,18 @@ def measured_row_problems(reg, root=None):
     """r34 (the user: "nothing is left open or partial"; harness/kit/roundrows.py): when the registry marks the current
     round measured, every child-rft §7 row is DONE / CLOSED / STANDING / NO-GO (FIXED) or carried by a D-GT decision that
     names it and the round it moves to; otherwise the violations (one per row). [] when the round is not measured, or
-    the tree has no kit/roundrows.py or no child rft (a KAT copy)."""
+    the tree has no kit/roundrows.py or no child rft (a KAT copy).
+    r35 (rft §7 B374, HK-11): BOTH rfts (child §7 / §0.4 and parent dero-rft §7 / §0.12), a carry needs the explicit
+    '<id> -> R<n>' token, a malformed row and a row of no area (harness/areas.json) are violations too; an rft the tree
+    does not hold is not judged."""
     root = Path(root or ROOT)
-    tool, rft = HARNESS / 'kit/roundrows.py', root / 'artifacts/dero-game-theory-rft.md'
-    if not tool.is_file() or not rft.is_file():
+    tool = HARNESS / 'kit/roundrows.py'
+    if not tool.is_file():
         return []
     spec = importlib.util.spec_from_file_location(f'roundrows_for_pipeline_{id(HARNESS)}', tool)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
-    return m.problems(rft.read_text(), reg)[1]
+    return [v for _name, _applied, viol, _j in m.problems_all(root, reg) for v in viol]
 
 
 def _roundtracks():
@@ -2145,6 +2500,35 @@ def _stepbudget():
         return m
     except (OSError, ImportError, SyntaxError):
         return None
+
+
+def _tooling_kpis():
+    """R35 B372 (HT-05): intel/tooling_intel.py, the one definition of the KAT-file and KAT-mutation counts
+    (kat_file_steps, kat_mutations, kat_coupled), or None in a copy without it (the fields then read 'pending')."""
+    try:
+        spec = importlib.util.spec_from_file_location(f'tooling_for_pipeline_{id(HARNESS)}', HARNESS / 'intel/tooling_intel.py')
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+    except (OSError, ImportError, SyntaxError):
+        return None
+
+
+def kat_file_fields(events, tree_kats, T):
+    """R35 B372 (HT-05): the project event's KAT-file fields. 'kats 35/35' was verify_deroarch's own DK suite
+    (KAT_LAST.json) shown as the KAT stage while 235 KAT files ran. Returns {'kat_files': 'passed/run',
+    'kat_mutations': 'proved/total (coupled n)', 'kat_files_missing': [tree KAT files this S7 neither ran nor
+    skipped]}; T = tooling_intel (None: 'pending'). Pure."""
+    if T is None:
+        return {'kat_files': PENDING, 'kat_mutations': PENDING, 'kat_files_missing': []}
+    pr = T.kat_file_steps(events) or (0, 0)
+    seen = {Path(str(o.get('step') or o.get('failed_step') or '')).name for o in events if o.get('stage') == 'project'}
+    lines = [l for o in events if o.get('stage') == 'project' and str(o.get('step', '')).startswith('harness/kat/')
+             for l in (o.get('last') or [])]
+    mp, mt = T.kat_mutations(lines)
+    c = T.kat_coupled(lines)
+    return {'kat_files': f'{pr[0]}/{pr[1]}', 'kat_mutations': f"{mp}/{mt} (coupled {PENDING if c is None else c})",
+            'kat_files_missing': sorted(n for n in tree_kats if n not in seen)}
 
 
 def budget_report(events, root=None):
@@ -2289,6 +2673,25 @@ def race_split(names, sources):
     return [n for n in names if n not in norace], [n for n in names if n in norace]
 
 
+def tag_gated_tests(tests):
+    """R35 (B382): {pkg: [names]} of the new tests defined in a _test.go file whose //go:build needs a tag `go test`
+    never sets by itself (the r35race demonstration): `-run` selects nothing there, so S3a read it broken. One rule:
+    harness/intel/coherence_audit.go_tag_gated (the NT1 KAT holds the same rule; test_w2_merge_r35e M4 pins both)."""
+    ca, out = None, {}
+    for pkg, names in tests.items():
+        for f in sorted((ROOT / pkg).glob('*_test.go')):
+            t = f.read_text(errors='replace')
+            if '//go:build ' not in t:
+                continue
+            if ca is None:        # loaded only when a build line exists (a copied tree of the KATs carries fbv alone)
+                spec = importlib.util.spec_from_file_location('coherence_audit_tags', HARNESS / 'intel/coherence_audit.py')
+                ca = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(ca)
+            if ca.go_tag_gated(t):
+                out.setdefault(pkg, []).extend(n for n in names if re.search(r'^func ' + re.escape(n) + r'\(', t, re.M))
+    return {k: v for k, v in out.items() if v}
+
+
 def s3a_flaky():
     event('flaky', 'START', base=NEW_TESTS_BASE, count=FLAKY_COUNT)
     tests = collect_new_tests(NEW_TESTS_BASE)
@@ -2296,7 +2699,13 @@ def s3a_flaky():
         event('flaky', 'SKIP', why=f'no test added since {NEW_TESTS_BASE}')
         return
     record, flaky, broken = {}, {}, {}
+    gated = tag_gated_tests(tests)            # R35 B382: a custom-build-tag demonstration is opt-in, never run here
+    if gated:
+        event('flaky', 'INFO', opt_in_build_tagged=gated)
     for pkg, names in sorted(tests.items()):
+        names = [n for n in names if n not in gated.get(pkg, [])]
+        if not names:
+            continue
         srcs = [f.read_text(errors='replace') for f in sorted((ROOT / pkg).glob('*_test.go'))]
         res, fl, br = {}, [], []
         for subset, race in zip(race_split(names, srcs), (True, False)):
@@ -2412,6 +2821,82 @@ def s3s_soundness():
           norace=sorted(k for k, v in rec['tests'].items() if v['race'] is False))
 
 
+# ───────────────────────────── R35 B370 (HT-01): the S3k KAT pool ─────────────────────────────
+# S3k ran the 235 KAT files one at a time: pipeline_20261123T115502 spent 4,911 s in S3k KAT events (and S7 re-ran
+# them for another 4,825 s). Each KAT is a standalone process that builds its fixtures in temp dirs, so S3k now runs
+# them in a bounded worker pool: the same command, the same hard limit per KAT, one INFO event per KAT as it ends,
+# and a verdict that names failures in the serial (sorted) order, so a pool run and a serial run give the same FAIL /
+# PASS event. KAT_SERIAL lists the KATs that must run alone, after the pool (shared runtime state, MK3->MK7 class);
+# DERO_KAT_JOBS=1 restores the pre-R35 serial order exactly.
+KAT_JOBS_MAX = 6
+KAT_SERIAL = ()
+
+
+def kat_jobs(census, env=None, preflight=None):
+    """R35 B370: the S3k worker count, >= 1. DERO_KAT_JOBS (an int >= 1) sets the plan; else half the cores the census
+    leaves free (ncpu - miner - foreign - node cores), clamped to [1, KAT_JOBS_MAX]; an unknown census plans 1 (serial,
+    never a guess). A plan > 1 then passes heavy_preflight (memory / pressure clamp; injectable)."""
+    env = os.environ if env is None else env
+    planned = None
+    v = str(env.get('DERO_KAT_JOBS') or '').strip()
+    if v:
+        try:
+            planned = max(1, int(v))
+        except ValueError:
+            planned = None
+    if planned is None:
+        try:
+            n = float(census.get('ncpu') or 0)
+            busy = sum(float(census.get(k) or 0) for k in ('miner_cores', 'foreign_cores', 'node_cores'))
+        except (AttributeError, TypeError, ValueError):
+            n, busy = 0.0, 0.0
+        planned = 1 if n <= 0 else int(max(1, min(KAT_JOBS_MAX, (n - busy) // 2)))
+    if planned <= 1:
+        return 1
+    return max(1, int((preflight or heavy_preflight)('kats', planned)))
+
+
+def kat_pool(items, run, jobs, stop, serial=(), weight=None):
+    """R35 B370: yields run(p) for the items, at most `jobs` at a time, in completion order (ties by name). jobs <= 1:
+    the given order, one at a time (the pre-R35 loop). Items named in `serial` run after the pool, alone, in the
+    given order. weight(p) orders the pool longest first (a shorter stage wall; ties keep the given order). stop() is
+    read before each start: once it is true no item starts, the running ones are still yielded (bounded by their own
+    limits), so the caller can report every result it collected."""
+    items = list(items)
+    if jobs <= 1:
+        for p in items:
+            if stop():
+                return
+            yield run(p)
+        return
+    from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+    alone = [p for p in items if p.name in serial]
+    pool = [p for p in items if p.name not in serial]
+    if weight is not None:
+        pool.sort(key=lambda p: -float(weight(p)))
+    ex = ThreadPoolExecutor(max_workers=jobs, thread_name_prefix='kat')
+    try:
+        live, todo = {}, iter(pool)
+        while True:
+            while len(live) < jobs and not stop():
+                p = next(todo, None)
+                if p is None:
+                    break
+                live[ex.submit(run, p)] = p
+            if not live:
+                break
+            fin, _ = wait(list(live), return_when=FIRST_COMPLETED)
+            for f in sorted(fin, key=lambda f: live[f].name):
+                del live[f]
+                yield f.result()
+    finally:
+        ex.shutdown(wait=True, cancel_futures=True)
+    for p in alone:
+        if stop():
+            return
+        yield run(p)
+
+
 def s3k_kats():
     event('kats', 'START')
     done, failed, tails = {}, [], {}
@@ -2428,13 +2913,29 @@ def s3k_kats():
     _census = ab_census()                              # r30 post-close (B252f): one census; the limit scales by it
     _cf = contention_factor(_census)
     event('kats', 'INFO', contention_factor=_cf, census={k: _census.get(k) for k in ('ncpu', 'miner_cores', 'foreign_cores', 'node_cores', 'load1')})
-    for p in kats:
+    jobs = kat_jobs(_census)                           # R35 B370: the bounded pool (1 = the serial pre-R35 loop)
+    event('kats', 'INFO', jobs=jobs, n_kats=len(kats), serial=[q.name for q in kats if q.name in KAT_SERIAL])
+    abort, seen = {}, set()
+
+    def one(p):
         limit = step_timeout(str(p.relative_to(ROOT)), _budgets, _HK, _cf)
         t0 = time.monotonic()
         rc, out, err, hung = run_step([sys.executable, '-I', str(p)], limit, sh, _HK)
+        return p, t0, rc, out, err, hung
+
+    for p, t0, rc, out, err, hung in kat_pool(kats, one, jobs, lambda: bool(abort), KAT_SERIAL,
+                                              lambda q: step_timeout(str(q.relative_to(ROOT)), _budgets, _HK)):
+        seen.add(p.name)
         if hung:
-            event('kats', 'FAIL', kat=p.name, why='HUNG' if hung.pop('bound', 'HUNG') == 'HUNG' else 'RSS', **hung)
-            finish(13)
+            # R35 B388 (CR-3): a hang no longer ends the stage on its own name: no KAT starts after it, the running
+            # ones finish, and the one FAIL below names it together with every failure collected before and after
+            hung = dict(kat=p.name, why='HUNG' if hung.pop('bound', 'HUNG') == 'HUNG' else 'RSS', **hung)
+            event('kats', 'INFO', **hung)
+            failed += [p.name]
+            tails[p.name] = str(hung.get('tail') or '')[-800:]
+            if not abort:
+                abort.update(hung)
+            continue
         done[p.name] = (out + err).strip().splitlines()[-1:] if (out + err).strip() else []
         # r31 (B250): one INFO event per KAT, so the record shows the stage's work while it runs (a watchdog judging
         # liveness by the log / record saw nothing for 40-76 min and declared closed-loop run 4 STALLED in S3k)
@@ -2446,14 +2947,20 @@ def s3k_kats():
             failed.append(p.name)
             tails[p.name] = (out + err)[-800:]
         ext = fence_check('kats', p.name)                  # r34 (INF-H4)
-        if ext:
-            event('kats', 'FAIL', kat=p.name, why='external_write', files=ext[:20])
-            finish(13)
+        if ext and not abort:
+            abort.update(kat=p.name, why='external_write', files=ext[:20])
+    rank = {q.name: i for i, q in enumerate(kats)}
+    failed.sort(key=rank.get)                          # R35 B370: the serial order, so a pool run names what a serial run names
+    if abort:
+        # R35 B388 (CR-3): the abort (HUNG / RSS / external_write) names every failure collected, not only its own KAT
+        event('kats', 'FAIL', **abort, failed=failed, n_failed=len(failed), n_kats=len(kats),
+              not_run=[q.name for q in kats if q.name not in seen], tails={k: v[-400:] for k, v in tails.items()})
+        finish(13)
     if failed:
         event('kats', 'FAIL', kat=failed[0], failed=failed, n_failed=len(failed), n_kats=len(kats),
               tail=tails[failed[0]], tails={k: v[-400:] for k, v in tails.items()})
         finish(13)
-    event('kats', 'PASS', results=done)
+    event('kats', 'PASS', results=dict(sorted(done.items())))
 
 
 RESOURCE_INTEL = HARNESS / 'intel/resource_intel.py'     # r27b (B148)
@@ -2553,7 +3060,7 @@ def s4_build():
     want_ver = re.search(r'MustParse\("([^"]+)"\)', (ROOT / 'config/version.go').read_text()).group(1)
     built = {}
     global BUILD_DIRTY
-    rc, st, _ = sh(['git', 'status', '--porcelain', '--untracked-files=all'], timeout=60)
+    rc, st, _ = sh(['git', 'status', '--porcelain', '--untracked-files=all', '-z'], timeout=60)   # r35: -z (B394)
     BUILD_DIRTY = porcelain_paths(st) if rc == 0 else None   # S6's F7 gate judges the tree the binaries came from
     for name, pkg in BINARIES.items():
         rc, out, err = sh(['go', 'build', '-o', str(STAGE / name), pkg], timeout=1800)
@@ -3193,8 +3700,12 @@ def _s5_shadow(seconds, base, live):
     # the live node keeps ONE connection per remote IP (p2p/connection_pool.go Connection_Add keys the map by
     # Address(c)), so two shadows dialling 127.0.0.1 get one slot between them (diagnostic run 2026-10-21: control 1
     # peer, candidate 0). The candidate dials the live node's LAN address instead — the live node binds 0.0.0.0:11011.
-    lan = subprocess.run(['ipconfig', 'getifaddr', 'en0'], capture_output=True, text=True).stdout.strip() or \
-        subprocess.run(['ipconfig', 'getifaddr', 'en1'], capture_output=True, text=True).stdout.strip()
+    def _ifaddr(dev):                                     # R35 (B371, HT-03): bounded; a hung ipconfig is "no address"
+        try:
+            return subprocess.run(['ipconfig', 'getifaddr', dev], capture_output=True, text=True, timeout=30).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            return ''
+    lan = _ifaddr('en0') or _ifaddr('en1')
     if not lan:
         event('shadow', 'FAIL', why='no LAN address for the candidate to reach the live node from a distinct IP')
         finish(9)
@@ -3405,13 +3916,21 @@ def _s5_shadow(seconds, base, live):
 PIPELINE_OUTPUT_PREFIXES = ('harness/loop/', 'harness/runtime/')
 
 
+def _gitporcelain():
+    """r35 (B394): kit/gitporcelain.py, the harness's one `git status --porcelain` parser (go_mutate reads it too)."""
+    if not hasattr(_gitporcelain, 'mod'):
+        spec = importlib.util.spec_from_file_location(f'gitporcelain_for_pipeline_{id(HARNESS)}', HARNESS / 'kit/gitporcelain.py')
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        _gitporcelain.mod = m
+    return _gitporcelain.mod
+
+
 def porcelain_paths(out):
-    """`git status --porcelain` text -> the paths it names (rename targets included). Pure."""
-    paths = []
-    for line in out.splitlines():
-        if len(line) > 3:
-            paths.append(line[3:].split(' -> ')[-1].strip().strip('"'))
-    return paths
+    """`git status --porcelain [-z]` text -> the paths it names, rename/copy SOURCES included. Pure. r35 (B394): the
+    shared kit/gitporcelain parser; the old line parser kept only the target of 'R  old -> new', so a source renamed
+    into a pipeline output path read as 'only pipeline outputs are dirty', and C-quoted names stayed escaped."""
+    return _gitporcelain().paths(out)
 
 
 def build_provenance(version_m, head, dirty_paths=None):
@@ -3518,7 +4037,10 @@ JUDGED = {'datadir_intel': ((0, 6), 'datadir_*.json'), 'miner_intel': ((0, 7), '
           'facts': ((0,), 'forensics_intel.json'),
           # r34 WS1 (step G): exit 0 coherent or 6 sound-but-PENDING, AND a rewritten record; 4 (a check FAILED or a
           # private value) or 3 fails the step
-          'gt_coherence': ((0, 6), 'gt_objectives_mainnet.json')}
+          'gt_coherence': ((0, 6), 'gt_objectives_mainnet.json'),
+          # R35 B372 (HT-10): exit 5 = drift left after the sync (a file refused by the scrub): tooling_intel records
+          # it and the regen gate judges it; 3 (the sync tool failed) or any other code fails the step
+          'mirrorsync': ((0, 5), None)}
 
 
 def judged_step(step, rc, before, after):
@@ -3575,6 +4097,10 @@ def s7_project():
              # r24 (consensus-network): the pseudonymised network-peer observatory (G27); before area_intel, whose
              # 'peers' area reads harness/runtime/peer_intel.json
              [sys.executable, 'harness/intel/peer_intel.py', '--live'],
+             # R35 B372 (HT-10): the memory mirror is synced BEFORE tooling_intel measures mirror_drift: the sync ran only
+             # in regen_round's pre steps, after S7, so the run's own tooling record always carried a drift the same
+             # run then cured (tooling_20261123T222834: mirror_drift 3; commit e1547acc 'drift 0')
+             [sys.executable, 'harness/kit/mirrorsync.py', '--sync'],
              [sys.executable, 'harness/intel/tooling_intel.py', '--scrub-control'],   # r25: area tooling (§0.9), before area_intel
              # r30 (B252, §0.10 pause/resume): the round's due-actions ledger (round_state/<round>_DUE.json) is well-formed and
              # every HANDOFF.md of the round is checked (handoff.py; WARN only); a malformed DUE item exits 4
@@ -3617,6 +4143,12 @@ def s7_project():
              [sys.executable, 'playbooks/gt_sponsor.py', '--check-budget'],
              # WS3 audit integrity: C1 verdicts answered, costly identity, clusters, sentinel responses (V1..V5)
              [sys.executable, 'harness/kit/audit_security_gate.py'],
+             # R35 GT-B128/B129/B130 B368 (wave-1 verifier note: G39 went stale between rounds): node2_check --write every
+             # round (the series G39 reads), then the two-node round record (consensus + live_window compares, peer
+             # overlap, diversity vector, bootstrap provenance per node); read-only RPC on 10102 / 20102. The KIT check
+             # then fails a round without them or without this round's positive-control record (GT-B133)
+             [sys.executable, 'harness/gametheory/twonode_round.py', 's7'],
+             [sys.executable, 'harness/kit/twonode_gate.py'],
              # WS4 supply / lock ledger from the committed records (no RPC), its summary on the status record, the
              # realized boost transfer of every committed epoch audit, then the ledger's own identities
              [sys.executable, 'harness/gametheory/supply_lock.py', '--from-records'],
@@ -3732,8 +4264,14 @@ def s7_project():
         _ev = [json.loads(l) for l in EVENTS.read_text().splitlines() if l.strip()]
     except (OSError, ValueError):
         _ev = []
+    # R35 B372 (HT-05): kats/mutations stay (pages read them) and are named for what they count, verify_deroarch's
+    # DK suite; kat_files / kat_mutations count the KAT files of THIS S7, and a tree KAT file it never ran fails the stage
+    _kf = kat_file_fields(_ev, [p.name for p in sorted((HARNESS / 'kat').glob('test_*.py'))], _tooling_kpis())
+    ok = ok and not _kf['kat_files_missing']
     event('project', 'PASS' if ok else 'FAIL', kats=f"{kat['ok']}/{kat['total']}",
-          mutations=f"{kat['mut_proved']}/{kat['muts']}", gates=f'{passed}/{len(gl)}' + (f' (+{paused} PAUSED, miner)' if paused else ''),
+          mutations=f"{kat['mut_proved']}/{kat['muts']}", deroarch_kats=f"{kat['ok']}/{kat['total']}",
+          deroarch_mutations=f"{kat['mut_proved']}/{kat['muts']}", **_kf,
+          gates=f'{passed}/{len(gl)}' + (f' (+{paused} PAUSED, miner)' if paused else ''),
           failing=failing, over_budget=budget_report(_ev))
     if not ok:
         finish(10)
@@ -3785,7 +4323,7 @@ def s8_regen_close(budgets=None):
     if hung or rc not in (0, 5):                         # 5 = the area feed is stale: named, not a failure of the regen
         event('regen', 'FAIL', rc=rc, secs=secs, last=last, why=(hung or {}).get('bound') or f'regen_round --apply exit {rc}')
         finish(15)
-    st = sh(['git', 'status', '--porcelain', '--untracked-files=all'], timeout=60)
+    st = sh(['git', 'status', '--porcelain', '--untracked-files=all', '-z'], timeout=60)   # r35: -z (B394)
     dirty = porcelain_paths(st[1] or '')
     bad = tree_dirt(dirty)
     if bad:
@@ -3869,7 +4407,8 @@ def main():
     fence_begin()                                                       # r34 (INF-H4)
     if ROUND_REG:                                                       # r23c: a broken registry stops the run
         rerr, rwarn = round_problems(ROUND_REG, version_suffix_of((ROOT / 'config/version.go').read_text()),
-                                     lambda v: sh(['git', 'rev-parse', '--verify', '-q', f'{v}^{{commit}}'], timeout=60)[0] == 0)
+                                     lambda v: sh(['git', 'rev-parse', '--verify', '-q', f'{v}^{{commit}}'], timeout=60)[0] == 0,
+                                     read_run_record)            # R35 B372 (HT-11): pipeline_full judged by its record
         rerr += measured_row_problems(ROUND_REG)       # r34: a measured round owns no open backlog row
         if rerr:
             event('round', 'FAIL', errors=rerr, warnings=rwarn)
@@ -3878,6 +4417,7 @@ def main():
     if a.project_only:
         SUMMARY['mode'] = 'project-only'
         pages_preflight()                     # r30 post-close (B271a): stale committed pages fail in seconds, not at S7
+        records_preflight(project_only=True, regen=not a.no_regen)   # R35 B370 (HT-02)
         KEEP_GOING[0] = bool(a.keep_going)
         s1_guard()
         s7_project()
@@ -3903,6 +4443,7 @@ def main():
         s4b_miner()
         finish(0)
     pages_preflight()                         # r30 post-close (B271a)
+    records_preflight()                       # R35 B370 (HT-02): committed-record verdicts S7 cannot change
     s1_guard()
     s2_format()
     s3a_flaky()

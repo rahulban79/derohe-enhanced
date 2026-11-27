@@ -98,8 +98,15 @@ func (connection *Connection) dispatch_test_handshake() {
 		connection.exit()
 		return
 	}
+	if handshake_reply_is_self(&response) { // r35 (B350): our own id back is a self-connection or an id echo
+		connection.logger.V(2).Info("handshake reply carries our own peer id, disconnecting")
+		connection.exit()
+		return
+	}
 	connection.update(&response.Common) // update common information
-	if !Connection_Add(connection) {    // add connection to pool
+	// r35 (B350): the id is set before Connection_Add, which counts an id another IP already holds
+	connection.Peer_ID = response.Peer_ID
+	if !Connection_Add(connection) { // add connection to pool
 		connection.exit()
 		return
 	}
@@ -124,11 +131,7 @@ func (connection *Connection) dispatch_test_handshake() {
 
 	// parse delivered peer list as grey list
 	connection.logger.V(4).Info("Peer provides peers", "count", len(response.PeerList))
-	for i := range response.PeerList {
-		if i < 13 {
-			peer_add_gossip(response.PeerList[i].Addr, Address(connection))
-		}
-	}
+	gossip_list(response.PeerList, 13, Address(connection)) // r35 (B351): one batch; the handshake's list is not throttled
 
 	connection.State.Store(ACTIVE)
 }
@@ -147,7 +150,9 @@ func (connection *Connection) handshake_accepted(response *Handshake_Struct) {
 		connection.DaemonVersion = response.DaemonVersion
 	}
 	connection.Port = response.Local_Port
-	connection.Peer_ID = response.Peer_ID
+	if connection.Peer_ID != response.Peer_ID { // r35: normally set before Connection_Add already (no second write)
+		connection.Peer_ID = response.Peer_ID
+	}
 	if len(response.Tag) < 128 {
 		connection.Tag = response.Tag
 	}
@@ -184,12 +189,9 @@ func (c *Connection) Handshake(request Handshake_Struct, response *Handshake_Str
 	response.Fill()
 
 	c.update(&request.Common) // update common information
-	if c.State.Load() == ACTIVE {
-		for i := range request.PeerList {
-			if i < 31 {
-				peer_add_gossip(request.PeerList[i].Addr, Address(c))
-			}
-		}
+	// r35 (B351): the PeerList token (diversity.go peerlist_allowed) and one batch
+	if c.State.Load() == ACTIVE && len(request.PeerList) > 0 && c.peerlist_allowed(time.Now()) {
+		gossip_list(request.PeerList, 31, Address(c))
 	}
 	if !c.Incoming {
 		Peer_SetSuccess(c.Addr.String())

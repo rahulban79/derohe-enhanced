@@ -145,7 +145,7 @@ def kats(m):
 
 
 MUTANTS = [
-    ("        ds = [networks[a.network]['daemon']] + ([NODE2_DAEMON] if a.network == 'mainnet' else [])\n",
+    ("        ds = [networks[a.network]['daemon']] + ([second] if second else [])\n",
      "        ds = [networks[a.network]['daemon']]\n", 'no node 2 by default'),
     ("            r = call(u, 'DERO.GetSC', {'scid': scid, 'code': False, 'variables': True, 'topoheight': int(at['topoheight'])}) or {}\n",
      "            r = call(u, 'DERO.GetSC', {'scid': scid, 'code': False, 'variables': True}) or {}\n", 'the GetSC unpinned'),

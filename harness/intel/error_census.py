@@ -29,7 +29,10 @@ websocket_getwork_server.go:629/675, r25 rpc state refusals); a zap "WARN" level
             salted pseudonym of the P2P line's address) and outcome (accepted-later: a later 'Chain extended' of the
             same blid; never), whether logged by the pre-r31 ERROR or the r31 INFO forms
   run       the census covers ONE derod run: from the last start-up line (derod/main.go "DERO HE daemon :") to the end
-            (--run N picks the N-th run from the end, 1 = the last). Timestamps are parsed WITH their UTC offset
+            (--run N picks the N-th run from the end, 1 = the last).
+  cursor    (R35 B343) without --run, every run that has ENDED (a later start-up line exists) and is not yet in the
+            cursor (<snapshot dir>/error_census_cursor.json, or --cursor) is censused once into 'closed_runs' of this
+            snapshot, then the cursor records it: no run's ERROR tail is lost between two captures. Timestamps are parsed WITH their UTC offset
             (the log crosses DST: -0700 before 2026-11-01, -0800 after), and lines keep file order.
 
 Output harness/runtime/error_census_<ts>.json (one record per kind, the class counts, the run) with peer addresses
@@ -50,6 +53,8 @@ import privkit      # noqa: E402  (mask: salt-free peer token)
 import pruneguard   # noqa: E402  (the probe call log)
 
 SCHEMA = 'error-census/1'
+CURSOR_SCHEMA = 'error-census-cursor/1 (r35)'
+CURSOR_NAME = 'error_census_cursor.json'     # R35 B343: the runs already censused closed (next to the snapshots)
 sys.path.insert(0, str(HERE))
 from log_intel import DEFAULT_GLOBS as _LOG_INTEL_GLOBS, write_atomic   # noqa: E402  (same log files as G15)
 DEFAULT_GLOBS = [g for g in _LOG_INTEL_GLOBS if 'dero-data' in g]          # the --log-dir file, not bin/ copies
@@ -149,11 +154,13 @@ SIGNAL_RULES = [
      r'(?:regpool|mempool)_delete_tx  needs a single transaction id as argument|Rewind failed|'
      r'--prune-history should be positive and more than 1|--min-peers should be positive and more than 1|'
      r'--max-peers should be positive and more than --min-peers|'
-     r'Mining is deactivated since daemon is running with --sync-mode, please check program options\.',
+     r'Mining is deactivated since daemon is running with --sync-mode, please check program options\.|'
+     r'pop refused: .+',  # r35 B366: the console pop guard (cmd/derod/lifecycle_r35.go pop_request)
      'operator-input', 'the operator\'s start-up flag or console command was refused (cmd/derod console, flag parsing)'),
     (_MSG, r'Invalid start value|Invalid stop value|err parsing txid|invalid address|'
      r'Skipping block at height due to error(?:\s*\\n)?|Error deserializing block|cannot write the graph|'
-     r'error Parsing --prune-history|not pruning|Error Parsing --(?:min|max)-peers|--(?:p2p|rpc)-bind address is invalid|'
+     r'error Parsing --prune-history|not pruning|Error Parsing --(?:min|max)-peers|--(?:p2p|rpc|getwork)-bind address is invalid|'
+     r'refusing to start|invalid argument|'  # r35 B365: startup_failed (cmd/derod/lifecycle_r35.go)
      r'invalid --p2p-nat \(use auto, pcp, natpmp, upnp, probe or off\); NAT port mapping disabled|'
      r'consensus parameter overridden by the environment: this node will compute a different difficulty than the network|'
      r'refusing to start: the consensus settings could not be checked|cannot check the consensus settings|'
@@ -167,7 +174,9 @@ SIGNAL_RULES = [
      r'err reading(?:/writing)? toporecord|Error pruning blockchain|Error starting blockchain|Could not listen|'
      r'ListenAndServe failed|Err while accepting incoming connection|Unable to marshal ECDSA private key|'
      r'Certificate cannot be (?:created|loaded)\.|Private key cannot be created\.|loading block|'
-     r'Tx could not be loaded from disk|block template error',
+     r'Tx could not be loaded from disk|block template error|'
+     r'RPC server cannot start|GETWORK server cannot start|RPC Serve failed|nbio\.Start failed\.|console history disabled|'
+     r'exiting with failure status',  # r35 B365/B366: fail-closed listeners and console files (cmd/derod)
      'local-io', 'this node\'s own file, store, listener or TLS material failed (also a block template, which is read '
      'from the topo/balance store): an environment fault (disk, permissions, port), read the error text'),
     (_MSG, r'Dial failed|Resolve address failed:|Could not read DNS length prefix|Frame length is too small|'
@@ -193,6 +202,8 @@ SIGNAL_RULES = [
      r'You need to delete existing mainnet folder and resync chain again', 'node-bug',
      'chain store corruption or genesis failure at start-up: derod cannot continue (resync)'),
     (_MSG, r'Mempool House Keeping triggered panic', 'node-bug', 'a recovered panic in mempool house keeping'),
+    (_MSG, r'cron job panicked \(recovered\)', 'node-bug', 'r35 B364: a recovered panic in a globals.Cron job '
+     '(globals.CronRecover; recovered_panics_total{level="cron"})'),
     (_MSG, r'Recovere3?d while sending tx', 'node-bug', 'a recovered panic in the tx broadcast path (connection_pool.go)'),
     (_MSG, r'Recovered', 'node-bug', 'a recovered panic of the operator console loop (readline_loop)'),
 ]
@@ -459,7 +470,49 @@ def census(recs, run_from_end=1, call_log=None, salt=None):
     if not runs:
         return None
     run = runs[-run_from_end] if run_from_end <= len(runs) else runs[0]
+    return census_run(run, len(runs), run_from_end, self_calls(call_log), salt)
+
+
+def run_key(run):
+    """R35 B343: a run's stable identity in the cursor: its start line's T; a head fragment (the log was rotated past
+    its start line) is keyed by its LAST line, which no longer changes once a later run exists. Pure."""
+    return ('start|' + str(run[0].get('T'))) if is_start(run[0]) else ('partial-ending|' + str(run[-1].get('T')))
+
+
+def load_cursor(path):
+    try:
+        d = json.loads(Path(path).read_text())
+        return d if isinstance(d, dict) and isinstance(d.get('closed'), dict) else {'schema': CURSOR_SCHEMA, 'closed': {}}
+    except (OSError, ValueError):
+        return {'schema': CURSOR_SCHEMA, 'closed': {}}
+
+
+def census_since_cursor(recs, cursor, call_log=None, salt=None, captured=None):
+    """R35 B343 (FX35-08): (current-run census, [censuses of the CLOSED runs not yet in the cursor], new cursor). Every
+    run that ended (a later start line exists) is censused exactly once, in the first census that sees it closed, so
+    a run that ends between two captures no longer loses its ERROR tail (the r29 run's 13 ERRORs at tip, 2026-11-11).
+    The current run is censused every time (it is still growing). Pure given calls/salt."""
+    runs = split_runs(list(recs))
+    if not runs:
+        return None, [], cursor
     calls = self_calls(call_log)
+    seen = dict(cursor.get('closed') or {})
+    closed = []
+    for i, run in enumerate(runs[:-1]):
+        key = run_key(run)
+        if key in seen:
+            continue
+        rep = census_run(run, len(runs), len(runs) - i, calls, salt)
+        rep['run'].update(closed=True, end=run[-1].get('T'), key=key, partial=not is_start(run[0]))
+        closed.append(rep)
+        seen[key] = {'start': run[0].get('T'), 'end': run[-1].get('T'), 'lines': len(run), 'censused': captured,
+                     'node_bug_kinds': len(rep['node_bug_kinds'])}
+    cur = census_run(runs[-1], len(runs), 1, calls, salt)
+    cur['run'].update(closed=False, key=run_key(runs[-1]))
+    return cur, closed, {'schema': CURSOR_SCHEMA, 'closed': seen}
+
+
+def census_run(run, runs_in_files, run_from_end, calls, salt=None):
     start = run[0]
     version = next((d.get('Version') for d in run[:40] if d.get('Version')), None)
     kinds = {}
@@ -485,7 +538,7 @@ def census(recs, run_from_end=1, call_log=None, salt=None):
     for k in kinds.values():
         by_class[k['class']] = by_class.get(k['class'], 0) + k['count']
     return {'schema': SCHEMA, 'run': {'start': start.get('T'), 'start_at': f"{start['_f']}:{start['_n']}",
-                                      'version': version, 'lines': len(run), 'runs_in_files': len(runs),
+                                      'version': version, 'lines': len(run), 'runs_in_files': runs_in_files,
                                       'run_from_end': run_from_end},
             'kinds': sorted(kinds.values(), key=lambda k: (-k['count'], k['kind'])), 'by_class': by_class,
             'node_bug_kinds': sorted(k['kind'] for k in kinds.values() if k['class'] == 'node-bug' or k['also_node_bug']),
@@ -504,7 +557,9 @@ def leaks(text):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--files', nargs='*')
-    ap.add_argument('--run', type=int, default=1, help='which run from the end (1 = since the last restart)')
+    ap.add_argument('--run', type=int, default=None, help='which run from the end (1 = since the last restart); given, '
+                    'the census covers that run only and the cursor is neither read nor written (pre-R35 behaviour)')
+    ap.add_argument('--cursor', help=f'R35 B343: the cursor file (default {CURSOR_NAME} next to the snapshot)')
     ap.add_argument('--call-log', help='the probe call log (default: pruneguard.CALL_LOG)')
     ap.add_argument('--out', help='write the snapshot here instead of harness/runtime/error_census_<ts>.json')
     ap.add_argument('--json-only', action='store_true')
@@ -513,18 +568,31 @@ def main():
     if not paths:
         print('error_census: no derod JSON log found', file=sys.stderr)
         return 2
-    rep = census(records(paths), a.run, a.call_log, salt=privkit.load_salt(create=False))
+    captured = datetime.datetime.now().astimezone().isoformat(timespec='seconds')
+    out = Path(a.out) if a.out else HARNESS / f"runtime/error_census_{datetime.datetime.now().strftime('%Y%m%dT%H%M%S')}.json"
+    cpath, newcur = None, None
+    if a.run is None:                    # R35 B343: the cursor mode (default): every closed run censused once
+        cpath = Path(a.cursor) if a.cursor else out.parent / CURSOR_NAME
+        rep, closed, newcur = census_since_cursor(records(paths), load_cursor(cpath), a.call_log,
+                                                  salt=privkit.load_salt(create=False), captured=captured)
+        if rep is not None:
+            rep['closed_runs'] = closed
+            rep['closed_node_bug_kinds'] = sorted({k for c in closed for k in c['node_bug_kinds']})
+            rep['cursor'] = {'file': cpath.name, 'closed_runs_censused_now': len(closed), 'closed_runs_known': len(newcur['closed'])}
+    else:
+        rep = census(records(paths), a.run, a.call_log, salt=privkit.load_salt(create=False))
     if rep is None:
         print('error_census: the log holds no records', file=sys.stderr)
         return 2
-    rep['captured'] = datetime.datetime.now().astimezone().isoformat(timespec='seconds')
+    rep['captured'] = captured
     rep['files'] = [p.name for p in paths]
     text = json.dumps(rep, indent=1, ensure_ascii=False)
     if leaks(text):
         print(f'error_census: refusing to write a snapshot with private identifiers: {leaks(text)[:3]}', file=sys.stderr)
         return 3
-    out = Path(a.out) if a.out else HARNESS / f"runtime/error_census_{datetime.datetime.now().strftime('%Y%m%dT%H%M%S')}.json"
     write_atomic(out, text)   # R22 crash-safe write (log_intel)
+    if cpath is not None:     # R35 B343: the cursor moves only after the snapshot that books the closed runs exists
+        write_atomic(cpath, json.dumps(newcur, indent=1, ensure_ascii=False))
     if not a.json_only:
         r = rep['run']
         print(f"derod run since {r['start']} ({r['version']}), {r['lines']:,} lines: {sum(k['count'] for k in rep['kinds'])} "
@@ -537,8 +605,13 @@ def main():
         if ft['blocks']:                     # r31 d4 (B269 d)
             print(f"  future_timestamp: {ft['blocks']} block(s) refused, {ft['by_outcome']}, by peer "
                   + ', '.join(f"{p} {v['blocks']} ({v['accepted-later']} accepted later)" for p, v in sorted(ft['by_peer'].items())))
+        for c in rep.get('closed_runs') or []:          # R35 B343
+            r = c['run']
+            print(f"  closed run {r['start']} .. {r.get('end')} ({r['version']}): {sum(k['count'] for k in c['kinds'])} ERROR/WARNING "
+                  f"lines {c['by_class']}" + (f", node-bug kinds {c['node_bug_kinds']}" if c['node_bug_kinds'] else '')
+                  + (f", future_timestamp {c['future_timestamp']['blocks']}" if c['future_timestamp']['blocks'] else ''))
         print(f'wrote {out}')
-    return 5 if rep['node_bug_kinds'] else 0
+    return 5 if (rep['node_bug_kinds'] or rep.get('closed_node_bug_kinds')) else 0
 
 
 if __name__ == '__main__':

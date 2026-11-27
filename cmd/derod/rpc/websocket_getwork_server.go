@@ -607,21 +607,18 @@ func Getwork_server() {
 	mux := &http.ServeMux{}
 	mux.HandleFunc("/", onWebsocket) // handle everything
 
-	default_address := fmt.Sprintf("0.0.0.0:%d", globals.Config.GETWORK_Default_Port)
-
-	if _, ok := globals.Arguments["--getwork-bind"]; ok && globals.Arguments["--getwork-bind"] != nil {
-		addr, err := net.ResolveTCPAddr("tcp", globals.Arguments["--getwork-bind"].(string))
-		if err != nil {
-			logger_getwork.Error(err, "--getwork-bind address is invalid")
-			return
-		} else {
-			if addr.Port == 0 {
-				logger_getwork.Info("GETWORK server is disabled, No ports will be opened for miners to get work")
-				return
-			} else {
-				default_address = addr.String()
-			}
-		}
+	default_address, disabled, err := GetworkBindAddress(globals.Arguments, globals.Config.GETWORK_Default_Port)
+	if err != nil { // r35 B365: main refuses this before the chain starts; reaching it here is still a failure
+		logger_getwork.Error(err, "--getwork-bind address is invalid")
+		getwork_failed(err)
+		return
+	}
+	if disabled {
+		logger_getwork.Info("GETWORK server is disabled, No ports will be opened for miners to get work")
+		return
+	}
+	if _, given := globals.Arguments["--getwork-bind"].(string); !given {
+		default_address = getwork_default_bind(globals.IsMainnet(), globals.Config.GETWORK_Default_Port) // R35 GT-B135(d)
 	}
 
 	logger_getwork.Info("GETWORK will listen", "address", default_address)
@@ -679,6 +676,7 @@ func Getwork_server() {
 
 	if err = svr.Start(); err != nil {
 		logger_getwork.Error(err, "nbio.Start failed.")
+		getwork_failed(err) // r35 B365: a getwork port that cannot be bound stops derod (exit 1), it is not just a log line
 		return
 	}
 	logger.Info("GETWORK/Websocket server started")
@@ -765,4 +763,34 @@ func generate_random_tls_cert() tls.Certificate {
 		panic(err)
 	}
 	return tlsCert
+}
+
+// GetworkFailed is called (once per failure) when the getwork server cannot start: an invalid --getwork-bind or a
+// port that cannot be bound. r35 (dero-rft §7 B365, CMD-01): before, both were one log line and derod ran on with no
+// getwork server, so a miner pointed at it saw a refused connection and the node earned nothing; derod's main now
+// sets this to an ordered shutdown with exit status 1. nil (a test, the simulator before r35): only the log line.
+var GetworkFailed func(error)
+
+func getwork_failed(err error) {
+	if f := GetworkFailed; f != nil {
+		f(err)
+	}
+}
+
+// GetworkBindAddress is the address the getwork server listens on: --getwork-bind, else 0.0.0.0:<default_port>
+// (Getwork_server then applies getwork_default_bind when the flag is absent: loopback off mainnet, R35 GT-B135(d)). An
+// address that does not resolve is an error; port 0 disables the server (disabled true).
+func GetworkBindAddress(args map[string]interface{}, default_port int) (address string, disabled bool, err error) {
+	address = fmt.Sprintf("0.0.0.0:%d", default_port)
+	if v, ok := args["--getwork-bind"].(string); ok {
+		addr, rerr := net.ResolveTCPAddr("tcp", v)
+		if rerr != nil {
+			return "", false, fmt.Errorf("--getwork-bind address is invalid: %w", rerr)
+		}
+		if addr.Port == 0 {
+			return "", true, nil
+		}
+		address = addr.String()
+	}
+	return address, false, nil
 }

@@ -102,6 +102,7 @@ type Connection struct {
 	Requested_Objects [][32]byte // currently unused as we sync up with a single peer at a time
 
 	peer_sent_time     time.Time     // contains last time when peerlist was sent
+	peerlist_at        atomic.Int64  // r35 (B351): UnixNano of the last gossiped PeerList processed (diversity.go)
 	update_received_ns atomic.Int64  // last time an update was received, UnixNano; written by concurrent handlers
 	ping_in_progress   atomic.Int32  // contains ping pending against this connection
 	tx_fetch_failures  atomic.Int32  // consecutive transaction-only GetObject failures (see object_errors.go)
@@ -119,6 +120,7 @@ type Connection struct {
 	heavy         chan struct{} // concurrency cap for heavy handlers (call.go)
 	exited        atomic.Int32  // set by exit() before it leaves the pool (Connection_Add checks it)
 	heavy_once    sync.Once
+	light         [light_kinds]atomic.Int32 // r35 (B351): in-flight light handlers per kind (call.go light)
 
 	Mutex sync.Mutex // used only by connection go routine
 }
@@ -174,8 +176,12 @@ func Connection_Pending_Clear() {
 	})
 }
 
-var connection_map sync.Map    // map[string]*Connection{}
-var outbound_add_mu sync.Mutex // serialises the netgroup check with the insert for outgoing connections
+var connection_map sync.Map // map[string]*Connection{}
+
+// conn_add_mu serialises every insert into connection_map with the checks that depend on what the pool holds
+// (r35, B350/B353): the outgoing netgroup cap (before r35 outbound_add_mu guarded only this one), the inbound
+// netgroup cap and Max_Peers re-checked at insert, and the Peer_ID collision check.
+var conn_add_mu sync.Mutex
 
 // check whether an IP is in the map already
 func IsAddressConnected(address string) bool {
@@ -190,9 +196,9 @@ func IsAddressConnected(address string) bool {
 // same ip max 8 ip ( considering NAT)
 // same Peer ID   4
 func Connection_Add(c *Connection) bool {
+	conn_add_mu.Lock()
+	defer conn_add_mu.Unlock()
 	if !c.Incoming && !c.SyncNode { // eclipse resistance: refuse an outgoing connection beyond the netgroup cap (diversity.go)
-		outbound_add_mu.Lock()
-		defer outbound_add_mu.Unlock()
 		if outbound_group_full(Address(c), outbound_group_counts(time.Now(), c)) {
 			metrics.Set.GetOrCreateCounter("p2p_outbound_netgroup_refused_total").Inc()
 			c.logger.V(2).Info("outgoing connection refused: netgroup already has its share", "ip", Address(c), "netgroup", netgroup(Address(c)))
@@ -200,6 +206,16 @@ func Connection_Add(c *Connection) bool {
 			c.exit()
 			return false
 		}
+	}
+	if c.Incoming && !inbound_admissible_at_add(c) { // r35 (B353): admit_inbound ran at accept, before the handshake
+		c.exit()
+		return false
+	}
+	// r35 (B350): counted and admitted, never refused: refusing let a peer that copied an honest peer's id first lock
+	// that peer out of our pool in both directions. UniqueConnections gives the id's broadcasts to the older one.
+	if holder := peer_id_holder(c); holder != nil {
+		peer_id_collisions_duplicate.Inc()
+		c.logger.V(1).Info("peer id already held by another connection; admitted, the older one keeps the broadcasts", "ip", Address(c), "holder", Address(holder))
 	}
 	if dup, ok := connection_map.LoadOrStore(Address(c), c); !ok {
 		if c.exited.Load() == 1 { // it exited before it was added (e.g. during the handshake): do not keep it
@@ -220,12 +236,18 @@ func Connection_Add(c *Connection) bool {
 // since 2 nodes may be connected in both directions, we need to deliver new blocks/tx to only one
 // thereby saving NW/computing costs
 // we find duplicates using peer id
+// r35 (B350): on a collision the OLDEST connection is kept. Upstream kept whichever sync.Map.Range visited last, so a
+// peer that copied an honest peer's (unauthenticated) ID pushed that peer out of block, miniblock and tx broadcasts
+// at random. The oldest now keeps the id's broadcasts; Connection_Add admits and counts the copy (refusing it would
+// let a squatter that came first lock the honest peer out of the pool).
 func UniqueConnections() map[uint64]*Connection {
 	unique_map := map[uint64]*Connection{}
 	connection_map.Range(func(k, value interface{}) bool {
 		v := value.(*Connection)
 		if v.State.Load() != HANDSHAKE_PENDING && GetPeerID() != v.Peer_ID { //and skip ourselves
-			unique_map[v.Peer_ID] = v // map will automatically deduplicate/overwrite previous
+			if prev, ok := unique_map[v.Peer_ID]; !ok || older_connection(v, prev) {
+				unique_map[v.Peer_ID] = v
+			}
 		}
 		return true
 	})
@@ -236,7 +258,7 @@ func UniqueConnections() map[uint64]*Connection {
 func ping_loop() {
 	connection_map.Range(func(k, value interface{}) bool {
 		c := value.(*Connection)
-		if c.State.Load() != HANDSHAKE_PENDING && GetPeerID() != c.Peer_ID /*&& c.ping_in_progress.Load() == 0*/ {
+		if c.State.Load() != HANDSHAKE_PENDING /*&& c.ping_in_progress.Load() == 0*/ { // r35 (B350): no self-ID escape
 			if c.Syncing.Load() >= 1 {
 				return true
 			}
@@ -369,10 +391,12 @@ func Best_Peer_Height() (best_height, best_topo_height int64) {
 }
 
 // this function return peer count which have successful handshake
+// r35 (B350): every handshaken connection counts, whatever Peer_ID it claimed. The self-ID skip let a peer that
+// answered our handshake with OUR id stay outside Max_Peers; such a reply is now refused (dispatch_test_handshake).
 func Peer_Count() (Count uint64) {
 	connection_map.Range(func(k, value interface{}) bool {
 		v := value.(*Connection)
-		if v.State.Load() != HANDSHAKE_PENDING && GetPeerID() != v.Peer_ID {
+		if v.State.Load() != HANDSHAKE_PENDING {
 			Count++
 		}
 		return true
@@ -380,11 +404,11 @@ func Peer_Count() (Count uint64) {
 	return
 }
 
-// this returns count of peers in both directions
+// this returns count of peers in both directions (every handshaken connection: see Peer_Count)
 func Peer_Direction_Count() (Incoming uint64, Outgoing uint64) {
 	connection_map.Range(func(k, value interface{}) bool {
 		v := value.(*Connection)
-		if v.State.Load() != HANDSHAKE_PENDING && GetPeerID() != v.Peer_ID {
+		if v.State.Load() != HANDSHAKE_PENDING {
 			if v.Incoming {
 				Incoming++
 			} else {

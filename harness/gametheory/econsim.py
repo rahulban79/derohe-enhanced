@@ -461,7 +461,8 @@ def m3_draw_frequencies(weights, rounds=20000, seed=32):
 from fractions import Fraction
 
 R34_CHECKS = {}                     # check name -> alternative id (filled by _r34; the names are stable ids)
-W13_MEMBER_SHARE = 0.0123           # child rft §8.2 W13: members' share of normal miniblocks on mainnet (4/324, z +0.01)
+W13_MEMBER_SHARE_R34 = 0.0123       # child rft §8.2 W13 (R34): 4 / 324 member miniblocks in ONE unbiased epoch (19,790);
+                                    # w13.py: its exact 95 % interval is about 0.3 %-3.2 % (underpowered): superseded below
 BLOCK_REWARD_MAINNET = 30750        # base reward at h ~ 7.9 M (blockchain/transaction_execute.go:60-62; nogo-2 F1)
 # r34 WS4 (D-GT-48): ONE measured block time and ONE blocks/day for every consumer (econsim ranking + HR, supply_lock K3,
 # WS2 miner_value, the child rft §4 text). Was 17.54 s (a W13-window figure, 4,925.9 blocks/day) here while §4 used
@@ -470,6 +471,124 @@ BLOCK_REWARD_MAINNET = 30750        # base reward at h ~ 7.9 M (blockchain/trans
 BLOCK_S = 18.568                    # measured mean block time (s), consensus_intel 3,000-block window
 BLOCKS_PER_DAY = round(86400 / BLOCK_S, 1)        # 4653.2 (import this; never re-derive it from another block time)
 EMISSION_PER_DAY = BLOCK_REWARD_MAINNET * BLOCKS_PER_DAY   # atomic/day of formula emission at the measured rate
+# R35 GT-B147 (R35-GT22): w13_earn.phases and time_to_coins took the block time from gt_reward_live.json (59 intervals,
+# 17.874 s) next to this one. BLOCK_TIME_RX finds a block-time read from any other source (block_interval_ms 'mean');
+# block_time_lint() lists the files that still do it (KAT test_gt_stats_r35d.py requires none).
+import re as _re
+BLOCK_TIME_RX = _re.compile(r"""block_interval_ms['"]\s*,\s*\{\}\)\.get\(\s*['"]mean""")
+
+
+def block_time_lint(root=None):
+    """[(file, line)] of harness/gametheory/*.py that read a block time other than econsim.BLOCK_S. Pure apart from reads."""
+    out = []
+    for f in sorted((Path(root or ROOT) / 'harness/gametheory').glob('*.py')):
+        if f.name in ('econsim.py', 'reward_intel.py'):          # the constant itself; the recorder of the sample
+            continue
+        for i, ln in enumerate(f.read_text(errors='replace').splitlines(), 1):
+            if BLOCK_TIME_RX.search(ln):
+                out.append((f.name, i))
+    return out
+
+
+# R35 GT-B147: the member share from the 164.7 h measurement (gt_w13_earn_mainnet.json: K normal miniblocks credited over
+# mining_hours), over the normal slots of the same hours at the ONE block time: K / (mining_s / BLOCK_S x 9), with its
+# exact (Clopper-Pearson) 95 % interval. It is OUR wallets' whole-mainnet share while mining at the record's mean_hs, not
+# a share inside proven pool blocks; consumers that scale it to another hashrate must say so.
+W13_EARN_RECORD = ROOT / 'harness/runtime/gt_w13_earn_mainnet.json'
+MEMBER_SHARE_FALLBACK = W13_MEMBER_SHARE_R34
+
+
+def _beta_ppf(q, a, b, tol=1e-12):
+    """the q-quantile of Beta(a, b) by bisection on the regularized incomplete beta (continued fraction). Pure."""
+    def betacf(x):
+        m_max, eps = 300, 3e-16
+        qab, qap, qam = a + b, a + 1, a - 1
+        c, d = 1.0, 1 - qab * x / qap
+        d = 1 / (d if abs(d) > 1e-300 else 1e-300)
+        h = d
+        for m in range(1, m_max):
+            m2 = 2 * m
+            aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+            d = 1 + aa * d
+            d = 1 / (d if abs(d) > 1e-300 else 1e-300)
+            c = 1 + aa / c if abs(1 + aa / c) > 1e-300 else 1e-300
+            h *= d * c
+            aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+            d = 1 + aa * d
+            d = 1 / (d if abs(d) > 1e-300 else 1e-300)
+            c = 1 + aa / c if abs(1 + aa / c) > 1e-300 else 1e-300
+            de = d * c
+            h *= de
+            if abs(de - 1) < eps:
+                break
+        return h
+
+    def ibeta(x):
+        if x <= 0:
+            return 0.0
+        if x >= 1:
+            return 1.0
+        lb = math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1 - x)
+        if x < (a + 1) / (a + b + 2):
+            return math.exp(lb) * betacf(x) / a
+        a_, b_ = a, b
+        return 1 - math.exp(lb) * _beta_cf_swap(1 - x, b_, a_) / b_
+
+    def _beta_cf_swap(x, a2, b2):
+        nonlocal a, b
+        a, b = a2, b2
+        try:
+            return betacf(x)
+        finally:
+            a, b = b2, a2
+    lo, hi = 0.0, 1.0
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if ibeta(mid) < q:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo < tol:
+            break
+    return (lo + hi) / 2
+
+
+def clopper_pearson(k, n, alpha=0.05):
+    """the exact two-sided (1 - alpha) interval of a binomial share k / n. Pure."""
+    k, n = int(k), int(n)
+    lo = 0.0 if k == 0 else _beta_ppf(alpha / 2, k, n - k + 1)
+    hi = 1.0 if k == n else _beta_ppf(1 - alpha / 2, k + 1, n - k)
+    return lo, hi
+
+
+def member_share_measured(rec=None, block_s=None):
+    """{'share', 'ci95', 'K', 'slots', 'mean_hs', 'source', 'block_s'} from a gt_w13_earn record (dict) or the committed
+    file; None when there is none or it lacks K / mining_hours. Pure given rec."""
+    if rec is None:
+        try:
+            rec = json.loads(W13_EARN_RECORD.read_text())
+        except (OSError, ValueError):
+            return None
+    try:
+        K, hours = int(rec['K']), float(rec['mining_hours'])
+    except (KeyError, TypeError, ValueError):
+        return None
+    bs = float(block_s or BLOCK_S)
+    slots = int(round(hours * 3600 / bs * 9))
+    if slots <= 0 or K < 0 or K > slots:
+        return None
+    lo, hi = clopper_pearson(K, slots)
+    return {'share': round(K / slots, 6), 'ci95': [round(lo, 6), round(hi, 6)], 'K': K, 'slots': slots,
+            'mean_hs': rec.get('mean_hs'), 'block_s': bs, 'source': 'harness/runtime/gt_w13_earn_mainnet.json',
+            'measured_at': rec.get('measured_at')}
+
+
+_MS = member_share_measured()
+W13_MEMBER_SHARE = _MS['share'] if _MS else MEMBER_SHARE_FALLBACK    # R35: measured; the R34 4/324 only as a fallback
+W13_MEMBER_SHARE_SOURCE = _MS or {'share': MEMBER_SHARE_FALLBACK, 'source': 'fallback: child rft §8.2 W13 4/324 (R34)'}
+# R35 GT-B147: the live gt_audit generation the R8 budget and the live plans model (r34e-mainnet-v4 installed
+# gt_audit v3.4, gametheory/contracts/r34/gt_audit_v34.bas lines 165 / 177: efee_r = floor(b / maxn) + efee)
+AUDIT_VER_LIVE = 34
 # measured outside share of gt_pool members (gt_external_mainnet.json / gt_contracts_mainnet.json at height 7,928,401:
 # v3 pool 5 members, 0 external). r34_rank weights the miners column by it; supply_lock --check fails when the chain
 # record disagrees (the constant is stale the moment an outside miner registers).
@@ -1278,16 +1397,17 @@ def n8d_sybil(rng, x, epochs=12, mb_per_epoch=9 * 400, k_ids=64, by_registration
             'credits': sum(credits), 'k_ids': k_ids, 'x': x}
 
 
-# ---- M4 v3.4: fake auditor identities, sized ----
-def m4_fake_identity_sizing(bounty, maxn, efee, bond, fee_per_identity):
-    """gt_audit v3.3 nets per auditor class at nr matching revealers (every class pays efee_r and its call fees):
+# ---- M4: fake auditor identities, sized (the R34 measured cycle ran gt_audit v3.3; the live one is v3.4) ----
+def m4_fake_identity_sizing(bounty, maxn, efee, bond, fee_per_identity, ver=33):
+    """gt_audit nets per auditor class (ver 33: the v3.3 entry fee max(efee, ceil(b / maxn)); ver 34, the LIVE v3.4
+    (R35 GT-B147, AUDIT_VER_LIVE): floor(b / maxn) + efee) at nr matching revealers (every class pays efee_r and its call fees):
       honest   floor(b/nr) - efee_r - fees            (the deterministic answer re-derived)
       fake     the same per identity: an extra identity of one solver is indistinguishable on chain, so its net is
                the honest net; it pays only while floor(b/nr) > efee_r + fees, i.e. in an under-filled round
       junk     -(bond + efee_r + fees)                 (a guess, a copy bound to another address, or silence)
       collude  -(efee_r + fees)                        (a wrong majority disputes the round: no bounty for anyone)
     bound = max over nr in [1, maxn] of floor(b/nr) - efee_r - fees (nr = 1, the empty round). Pure."""
-    e = m4_efee_r(bounty, maxn, efee)
+    e = m4_efee_r(bounty, maxn, efee, ver)
     rows = [{'nr': nr, 'honest': bounty // nr - e - fee_per_identity, 'fake_identity': bounty // nr - e - fee_per_identity}
             for nr in range(1, maxn + 1)]
     return {'efee_r': e, 'fees_per_identity': fee_per_identity, 'rows': rows,
@@ -1894,8 +2014,10 @@ def analyse(seed=32, params=None):
                    veto['claimant'] == 900000 and veto['griefer'] == 900000
                    and res['m1_tie']['reclaim_at_cap'] == (1000000, 0, True)))
 
-    # r34 WS4, M4 v3.4: fake auditor identities sized at the R34 mainnet parameters (bounty 15,000, maxn 8, efee_r 1,875,
-    # fees per identity = 3 calls at the turnstile cycle's mean fee per call)
+    # r34 WS4, M4: fake auditor identities sized at the R34 mainnet parameters of the MEASURED v3.3 turnstile cycle (bounty
+    # 15,000, maxn 8, efee_r 1,875, fees per identity = 3 calls at the turnstile cycle's mean fee per call). R35 GT-B147: the
+    # label said v3.4; the measured cycle is v3.3 (1,875). The LIVE v3.4 (AUDIT_VER_LIVE) is checked next: 1,876 at efee 1,
+    # and the bound moves with efee (efee 1,000: 2,875), which the v3.3 formula never shows
     fpi = round(R34_AUDIT['fees'] / R34_AUDIT['calls'] * R34_AUDIT['calls_per_auditor'])
     fz = m4_fake_identity_sizing(R34_AUDIT['bounty'], R34_AUDIT['maxn'], R34_AUDIT['efee'], R34_AUDIT['bond'], fpi)
     res['m4_v34'] = fz
@@ -1905,6 +2027,13 @@ def analyse(seed=32, params=None):
                    fz['efee_r'] == 1875 and fz['bound_nr'] == 1 and fz['bound'] == R34_AUDIT['bounty'] - 1875 - fpi
                    and fz['full_round_fake_net'] <= 0 and fz['junk'] < fz['collude'] < 0
                    and all(r['honest'] == r['fake_identity'] for r in fz['rows'])))
+    fl = m4_fake_identity_sizing(R34_AUDIT['bounty'], R34_AUDIT['maxn'], R34_AUDIT['efee'], R34_AUDIT['bond'], fpi, AUDIT_VER_LIVE)
+    fk = m4_fake_identity_sizing(R34_AUDIT['bounty'], R34_AUDIT['maxn'], 1000, R34_AUDIT['bond'], fpi, AUDIT_VER_LIVE)
+    res['m4_live'] = {'ver': AUDIT_VER_LIVE, 'efee_r': fl['efee_r'], 'bound': fl['bound'], 'efee_1000_efee_r': fk['efee_r']}
+    checks.append((f'M4 live gt_audit v{AUDIT_VER_LIVE / 10:.1f}: efee_r = floor(15,000 / 8) + efee = 1,876 at efee 1 and 2,875 at '
+                   'efee 1,000 (the v3.3 formula would stay 1,875); the bound is the empty round less efee_r and the fees',
+                   AUDIT_VER_LIVE == 34 and fl['efee_r'] == 1876 and fk['efee_r'] == 2875
+                   and fl['bound'] == R34_AUDIT['bounty'] - 1876 - fpi))
 
     # M3 (r33 W14 / GT-B14): win frequency follows the boosted weights (a boosted 100000 principal weighs 200000)
     wins, chi2 = m3_draw_frequencies([200000, 100000, 100000, 100000, 100000], seed=seed)
@@ -1961,6 +2090,156 @@ def analyse(seed=32, params=None):
     res['seed'] = seed
     res['params'] = {'M1': p1, 'M2': p2, 'M3': p3, 'M5': M5_DEFAULTS, 'mat_value_atomic': mat_value}
     return res
+
+
+# ======================================================================================================================
+# R35 GT-B140 / GT-B141 (child rft D-GT-86): gt_pool v4 against the v5 DESIGN (gametheory/contracts/r35/gt_pool_v5.bas,
+# NOT INSTALLED; spec gametheory/gt_pool_v5.md). One epoch = 400 blocks x 9 normal slots; each slot is a member's with
+# its hashrate share; every block holding a self-prover's miniblocks needs one walk (an Anchor + L proofs, L drawn from
+# the measured mainnet walks, harness/runtime/gt_proof_walks_mainnet.json); the claims and refunds are the contract
+# rules (playbooks/gtlib.pool_claims / prover_refund, shared with the playbook's payout gate). policy 'all' proves every
+# member block (the R34 operator loop); 'rule' makes a walk only while gtlib.proof_payout_ok (marginal claim + refund
+# >= the walk's fees, the claim as it stands when the walk is made: later credits of other members can still dilute it);
+# 'safe' counts no claim (claim_weight 0): a walk only when its refund alone covers its fees, so a walk never loses and
+# the claim is pure upside. All amounts atomic; deterministic per seed.
+# ======================================================================================================================
+R35_WALKS = (3, 6, 5, 1, 3, 4, 8, 5, 10, 4, 11, 3, 5, 13, 4, 12, 3, 20, 1)   # gt_proof_walks_mainnet.json epochs[].walks
+R35_PROOF_FEE_CHUNK = 1425     # median of the 65 ProveBlockC / ProveParentC fees of the v4 records (pool_econ k6 proof_fee_median)
+R35_ANCHOR_FEE = 229           # every v4 Anchor fee (gt_pool_mainnet_* calls)
+R35_CLAIM_FEE = 237            # every v4 Claim fee
+R35_V5_PF = 1700               # the v5 install argument PF: >= one chunk step + one Anchor (1,425 + 229 = 1,654), so a
+                               # refunded walk of any length L >= 1 covers its fees: L x 1,700 >= L x 1,425 + 229
+
+
+def _gtlib():
+    pb = str(ROOT / 'playbooks')
+    if pb not in sys.path:
+        sys.path.insert(0, pb)
+    import gtlib
+    return gtlib
+
+
+def r35_pool_epochs(seed=35, epochs=200, members=(('out', 0.008, True),), inflow=10000, version=5, policy='rule',
+                    pfee=None, cap=30, pcap=50, wmax=8, proof_fee=R35_PROOF_FEE_CHUNK, anchor_fee=R35_ANCHOR_FEE,
+                    claim_fee=R35_CLAIM_FEE, walks=R35_WALKS, blocks=400, base=None):
+    """members = ((name, share of normal slots, self_prover), ...). Returns per member the mean net per epoch (claims +
+    refunds - walk fees - claim fee), the share of epochs with a negative net, the walks made / member blocks, and the
+    pool's mean stranded fraction (pot left after the claims / pot). Pure (seeded)."""
+    g = _gtlib()
+    rng = random.Random(seed)
+    pfee = (R35_V5_PF if version >= 5 else 2000) if pfee is None else int(pfee)
+    base = base or (10000 if version >= 5 else 100)
+    names = [m[0] for m in members]
+    cum, acc = [], 0.0
+    for _, x, _ in members:
+        acc += x
+        cum.append(acc)
+    net = {n: [] for n in names}
+    made = {n: 0 for n in names}
+    need = {n: 0 for n in names}
+    stranded = []
+    for _ in range(epochs):
+        P, W, Fp = int(inflow), {}, 0
+        fees = {n: 0 for n in names}
+        refunds = {n: 0 for n in names}
+        for _b in range(blocks):
+            mb = {}
+            for _s in range(9):
+                u = rng.random()
+                for i, c in enumerate(cum):
+                    if u < c:
+                        mb[names[i]] = mb.get(names[i], 0) + 1
+                        break
+            for n, k in sorted(mb.items(), key=lambda x: -x[1]):
+                if not members[names.index(n)][2]:
+                    continue                                       # not a self-prover: nobody proves its block
+                need[n] += 1
+                L = rng.choice(walks)
+                walk_fee = L * int(proof_fee) + int(anchor_fee)
+                add = {n: base * k}
+                gain = g.marginal_claim(P, W, add, {n}, cap, version)
+                refund = g.prover_refund(1, pfee, inflow, Fp, pcap, P, steps=L if version >= 5 else None, wmax=wmax)
+                ok = True if policy == 'all' else g.proof_payout_ok(walk_fee, gain, refund,
+                                                                     claim_weight=0.0 if policy == 'safe' else 1.0)[0]
+                if not ok:
+                    continue
+                made[n] += 1
+                W[n] = W.get(n, 0) + base * k
+                Fp += refund
+                P -= refund
+                fees[n] += walk_fee
+                refunds[n] += refund
+                break                                              # one walk proves the block for every member in it
+        cl = g.pool_claims(P, W, cap, version)
+        for n in names:
+            c = cl.get(n, 0)
+            net[n].append(c + refunds[n] - fees[n] - (claim_fee if n in W else 0))
+        stranded.append((P - sum(cl.values())) / P if P > 0 else 0.0)
+    out = {'version': version, 'policy': policy, 'inflow_per_epoch': int(inflow), 'epochs': epochs, 'seed': seed, 'pfee': pfee,
+           'proof_fee': int(proof_fee), 'members': {}}
+    for n in names:
+        v = net[n]
+        out['members'][n] = {'share': members[names.index(n)][1], 'self_prover': members[names.index(n)][2],
+                             'mean_net_per_epoch': round(sum(v) / len(v), 1), 'neg_epochs': round(sum(1 for x in v if x < 0) / len(v), 3),
+                             'walks_made': made[n], 'member_blocks': need[n]}
+    out['stranded_fraction_mean'] = round(sum(stranded) / len(stranded), 4)
+    return out
+
+
+R35_SCENARIOS = {
+    'S1 solo outsider at the measured share': (('out', None, True),),
+    'S2 two equal members': (('a', None, True), ('b', None, True)),
+    'S3 outsider next to an operator at 3x its share': (('out', None, True), ('op', 'x3', True)),
+    'S4 a whale at the cap with three small members': (('whale', 0.05, True), ('s1', None, True), ('s2', None, True), ('s3', None, True)),
+}
+
+
+def r35_pool_v5(seed=35, epochs=120, inflows=(10000, 54460), share=None):
+    """the R35 scenario table: every scenario x v4 / v5 x policy all / rule x two inflows (10,000 = a 1 DERO Fund every
+    epoch in steady state, 100,000 x 0.8 / 8; 54,460 = the measured P0 of epoch 19,855). share = W13_MEMBER_SHARE. Pure."""
+    x = float(share or W13_MEMBER_SHARE)
+    rows = []
+    for name, spec in R35_SCENARIOS.items():
+        mem = tuple((n, x if s is None else (3 * x if s == 'x3' else s), sp) for n, s, sp in spec)
+        for inflow in inflows:
+            for version in (4, 5):
+                for policy in ('all', 'rule', 'safe'):
+                    r = r35_pool_epochs(seed, epochs, mem, inflow, version, policy)
+                    rows.append({'scenario': name, **r})
+    return {'share': x, 'rows': rows}
+
+
+def r35_pool_v5_check(tab):
+    """(ok, facts) of the R35 design claims, over r35_pool_v5's table:
+      F1 proving every member block ('all') loses for every member in every scenario, v4 and v5: the walks cost more
+         than the pots (the R34 operator loop's records say the same)
+      F2 with 1-2 members (S1, S2) v5 under the payout rule nets >= 0 for every member at both inflows, and the solo
+         outsider nets more on v5 than on v4
+      F3 'safe' (refund-covered walks only) never nets < 0 for any member in any scenario on v5
+      F4 the 30 % cap: v4 strands >= 60 % of a solo member's pot and >= 30 % with two equal members; v5 strands <= 5 %
+         solo and <= 10 % with two (only the weight above 1 / n of an unequal pair)
+    S3 / S4 under 'rule' are reported, not required: a small member's myopic claim estimate can be diluted later."""
+    by = {(r['scenario'], r['inflow_per_epoch'], r['version'], r['policy']): r for r in tab['rows']}
+    S1, S2 = 'S1 solo outsider at the measured share', 'S2 two equal members'
+    bad = []
+    for (sc, inf, ver, pol), r in by.items():
+        nets = [m['mean_net_per_epoch'] for m in r['members'].values()]
+        if pol == 'all' and not all(x < 0 for x in nets):
+            bad.append(f'F1 {sc} {inf} v{ver}: a non-negative net under all')
+        if pol == 'rule' and ver == 5 and sc in (S1, S2) and min(nets) < 0:
+            bad.append(f'F2 {sc} {inf}: v5 rule net {min(nets)}')
+        if pol == 'safe' and ver == 5 and min(nets) < 0:
+            bad.append(f'F3 {sc} {inf}: v5 safe net {min(nets)}')
+    for inf in sorted({k[1] for k in by}):
+        a5, a4 = by[(S1, inf, 5, 'rule')]['members']['out'], by[(S1, inf, 4, 'rule')]['members']['out']
+        if not a5['mean_net_per_epoch'] > a4['mean_net_per_epoch']:
+            bad.append(f'F2 S1 {inf}: v5 {a5["mean_net_per_epoch"]} <= v4 {a4["mean_net_per_epoch"]}')
+        for pol in ('all', 'rule'):
+            s1v5, s1v4 = by[(S1, inf, 5, pol)]['stranded_fraction_mean'], by[(S1, inf, 4, pol)]['stranded_fraction_mean']
+            s2v5, s2v4 = by[(S2, inf, 5, pol)]['stranded_fraction_mean'], by[(S2, inf, 4, pol)]['stranded_fraction_mean']
+            if not (s1v5 <= 0.05 and s2v5 <= 0.10 and s1v4 >= 0.6 and s2v4 >= 0.3):
+                bad.append(f'F4 {inf} {pol}: stranded S1 v5 {s1v5} v4 {s1v4}, S2 v5 {s2v5} v4 {s2v4}')
+    return not bad, bad
 
 
 def main(argv):

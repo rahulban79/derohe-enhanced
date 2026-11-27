@@ -173,6 +173,7 @@ def cross_attested(sv, other_sv, other_tag):
 
 NODE2_DAEMON = '127.0.0.1:20102'      # R34 GT-B95: node 2's read-only RPC (its own peers: an eclipse of node 1 shows here)
 NODE_ALERTS = ('node-disagreement', 'node-unreadable')
+TESTNET_NODE1_DAEMON = '127.0.0.1:47512'   # R35 GT-B134: the testnet's second node (gtlib.SECOND_DAEMON['testnet'])
 
 
 def daemons_of(a, networks):
@@ -180,7 +181,8 @@ def daemons_of(a, networks):
     (repeatable) when given, else mainnet node 1 + node 2, else the network's daemon. Pure."""
     ds = list(getattr(a, 'daemon', None) or [])
     if not ds:
-        ds = [networks[a.network]['daemon']] + ([NODE2_DAEMON] if a.network == 'mainnet' else [])
+        second = {'mainnet': NODE2_DAEMON, 'testnet': TESTNET_NODE1_DAEMON}.get(a.network)   # R35 GT-B134: testnet node1
+        ds = [networks[a.network]['daemon']] + ([second] if second else [])
     out = []
     for d in ds:
         if d not in out:
@@ -469,7 +471,7 @@ def _poll(a, run, url, scid, ours, labels, prev_checks, sender_box, cross=()):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--network', choices=['mainnet', 'sim'], default='mainnet')
+    ap.add_argument('--network', choices=['mainnet', 'sim', 'testnet'], default='mainnet')   # R35 GT-B134: + testnet
     ap.add_argument('--run-id', default=None)
     ap.add_argument('--scid-run', default=DEFAULT_RUN, help='the run whose state.json names the attest SCID')
     ap.add_argument('--wallets', default='m2,m3', help='the challenger first (a second name for the gt_cycle wallet pair)')

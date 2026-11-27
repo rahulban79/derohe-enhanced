@@ -591,8 +591,9 @@
    "file": "p2p/diversity.go",
    "pkg": "./p2p/",
    "test": "TestGreyTableCaps",
-   "find": "\treturn g == \"\" || in_group < MAX_GREY_PER_NETGROUP\n",
-   "replace": "\treturn true\n"
+   "find": "if total >= MAX_GREY_TOTAL || (g != \"\" && groups[g] >= MAX_GREY_PER_NETGROUP) { // grey_admissible_locked",
+   "replace": "if total >= MAX_GREY_TOTAL { // grey_admissible_locked",
+   "note": "r35 run-7 S4: re-anchored from grey_admissible_locked (no caller since B351 inlined the check into peer_add_gossip_batch) to the inlined per-netgroup cap"
   },
   {
    "id": "gm-outbound-cap",
@@ -1385,8 +1386,9 @@
    "file": "p2p/bans.go",
    "pkg": "./p2p/",
    "test": "TestNonBanListEntryIsNotReportedBanned",
-   "find": "\t\tif address == nonbanlist[i] {\n\t\t\treturn false\n\t\t}",
-   "replace": "\t\tif address == nonbanlist[i] {\n\t\t\treturn true\n\t\t}"
+   "find": "\treturn operator_ban_covers_locked(address)\n}",
+   "replace": "\treturn true\n}",
+   "note": "R35 merge: re-anchored to the B352 never_ban host compare (a never-ban entry reported banned)"
   },
   {
    "id": "gm-obs-rpc-method-label",
@@ -2006,11 +2008,11 @@
   },
   {
    "id": "gm-derod-sigterm",
-   "file": "cmd/derod/main.go",
+   "file": "cmd/derod/lifecycle_r35.go",
    "pkg": "./cmd/derod/",
    "test": "TestExitSignalsIncludeSIGTERM",
-   "find": "var exit_signals = []os.Signal{os.Interrupt, syscall.SIGTERM}",
-   "replace": "var exit_signals = []os.Signal{os.Interrupt}\nvar _ = syscall.SIGTERM"
+   "find": "\tsigs := []os.Signal{os.Interrupt, syscall.SIGTERM}",
+   "replace": "\tsigs := []os.Signal{os.Interrupt}"
   },
   {
    "id": "gm-rpc-known-counted",
@@ -3075,8 +3077,8 @@
    "file": "metrics/metrics.go",
    "pkg": "./metrics/",
    "test": "TestScrapeUsesDiskPathAndFileSizes",
-   "find": "\tusage := new_disk_usage(disk_usage_path()) // r20",
-   "replace": "\tusage := new_disk_usage(\".\") // r20"
+   "find": "\twrite_free_disk(w, new_disk_usage(disk_usage_path())) // r20",
+   "replace": "\twrite_free_disk(w, new_disk_usage(\".\")) // r20"
   },
   {
    "id": "gm-r20-file-sizes-on-page",
@@ -3379,8 +3381,9 @@
    "file": "p2p/diversity.go",
    "pkg": "./p2p/",
    "test": "TestGreyPurgeQuarantinesAgainstRegossip",
-   "find": "\tif !known && grey_quarantined(ParseIPNoError(addr), time.Now()) {",
-   "replace": "\tif false && !known && grey_quarantined(ParseIPNoError(addr), time.Now()) {"
+   "find": "\t\tif grey_quarantined(key, now) { // purged for failures recently",
+   "replace": "\t\tif false && grey_quarantined(key, now) { // purged for failures recently",
+   "note": "R35 wave-2 merge: re-anchored after the refactor"
   },
   {
    "id": "gm-r21-quarantine-clear-on-success",
@@ -3707,8 +3710,9 @@
    "file": "p2p/chain_sync.go",
    "pkg": "./p2p/",
    "test": "TestUnrequestedTxsDroppedAndScored",
-   "find": "\t\t\t\tconnection.penalize(\"malformed_request\")\n\t\t\t}\n\t\t\tcontinue\n",
-   "replace": "\t\t\t}\n\t\t\tcontinue\n"
+   "find": "\"peer answered GetObject with a tx we did not ask for; dropped\", \"txid\", txid.String())\n\t\t\t\tconnection.penalize(\"malformed_request\")\n",
+   "replace": "\"peer answered GetObject with a tx we did not ask for; dropped\", \"txid\", txid.String())\n",
+   "note": "R35 wave-2 merge: re-anchored after the refactor"
   },
   {
    "id": "gm-r21-p2p-stop-after-exit",
@@ -3979,8 +3983,9 @@
    "file": "p2p/diversity.go",
    "pkg": "./p2p/",
    "test": "TestGreyQuarantineNoBypassViaKnownEntry",
-   "find": "\tclean_up()\n\tpeer_mutex.Lock()\n\t_, known := peer_map[ParseIPNoError(addr)]",
-   "replace": "\tpeer_mutex.Lock()\n\t_, known := peer_map[ParseIPNoError(addr)]"
+   "find": "\tclean_up()\n\tnow := time.Now()\n\tpeer_mutex.Lock()\n",
+   "replace": "\tnow := time.Now()\n\tpeer_mutex.Lock()\n",
+   "note": "R35 wave-2 merge: re-anchored after the refactor"
   },
   {
    "id": "gm-r21m-frame-outbound-pool",
@@ -5939,8 +5944,9 @@
    "file": "walletapi/daemon_connectivity.go",
    "pkg": "./walletapi/",
    "test": "TestR23DropClearsConnected",
-   "find": "\t// dereference the cleared client while Connect redials.\n\tConnected = false\n",
-   "replace": "\t// dereference the cleared client while Connect redials.\n"
+   "find": "\tsetConnected(false) // r35 B359: offline before the client is cleared (CallRaw also answers offline on a nil client)\n\trpc_client_mu.Lock()\n\tr, ws := rpc_client.RPC, rpc_client.WS\n\trpc_client.RPC, rpc_client.WS = nil, nil\n\trpc_client_mu.Unlock()\n\t// r23 merge: no client means offline. Callers gated only on Connected (xswd's DERO.* proxy) would otherwise\n\t// dereference the cleared client while Connect redials.\n\tsetConnected(false)\n",
+   "replace": "\trpc_client_mu.Lock()\n\tr, ws := rpc_client.RPC, rpc_client.WS\n\trpc_client.RPC, rpc_client.WS = nil, nil\n\trpc_client_mu.Unlock()\n",
+   "note": "R35 merge: B359 sets offline twice (before and after the clear); the mutant drops both"
   },
   {
    "id": "gm-r23sp-stuck-fast-flag",
@@ -6618,9 +6624,19 @@
    "id": "gm-r23bsec-http-reserved-guardoff",
    "file": "cmd/derod/rpc/ws_hardening.go",
    "pkg": "./cmd/derod/rpc/",
-   "test": "TestR23bRemoteHTTPNoServerInfoGuardOff",
+   "test": "TestR35GuardOffReservedRefusedBeforeBridge",
    "find": "err == nil && any_reserved(methods) {",
-   "replace": "err == nil && false && any_reserved(methods) {"
+   "replace": "err == nil && false && any_reserved(methods) {",
+   "note": "r35 run-7 S4: TestR23bRemoteHTTPNoServerInfoGuardOff is end-to-end and remote_bridge DisableBuiltin (B355) masks this layer; the new test swaps in a built-in bridge so this guard is observed alone"
+  },
+  {
+   "id": "gm-r35-remote-bridge-builtin",
+   "file": "cmd/derod/rpc/r35_rpc_cost.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35RemoteBridgeHasNoBuiltins",
+   "find": "\tc.DisableBuiltin = true\n\tc.DecodeContext = decode_remote_caller\n",
+   "replace": "\tc.DisableBuiltin = false\n\tc.DecodeContext = decode_remote_caller\n",
+   "note": "r35 run-7 S4: the second remote built-in layer (B355), pinned on its own"
   },
   {
    "id": "gm-r23bsec-surge-factor",
@@ -6691,7 +6707,7 @@
    "file": "glue/txcanon/txcanon.go",
    "pkg": "./glue/txcanon/",
    "test": "TestR23bRegistrationCanonical",
-   "find": "\tif !bytes.Equal(u.EncodeCompressed(), tx.MinerAddress[:]) {\n\t\treturn false\n\t}\n",
+   "find": "\tif enc := u.EncodeCompressed(); !bytes.Equal(enc, tx.MinerAddress[:]) {\n\t\tif bytes.Equal(enc, identityEncoding) {\n\t\t\treturn RegIdentity\n\t\t}\n\t\treturn RegAliasFlag\n\t}\n",
    "replace": "\n"
   },
   {
@@ -6699,8 +6715,8 @@
    "file": "glue/txcanon/txcanon.go",
    "pkg": "./glue/txcanon/",
    "test": "TestR23bRegistrationCanonical",
-   "find": "return new(big.Int).SetBytes(tx.S[:]).Cmp(bn256.Order) < 0 && ",
-   "replace": "return "
+   "find": "\tif new(big.Int).SetBytes(tx.S[:]).Cmp(bn256.Order) >= 0 {\n\t\treturn RegSUnreduced\n\t}\n",
+   "replace": ""
   },
   {
    "id": "gm-r23b-getwork-serial",
@@ -6994,8 +7010,8 @@
    "file": "tools/storecheck/main.go",
    "pkg": "./tools/storecheck/",
    "id": "gm-r23c-storecheck-torn",
-   "find": "\t\tif err := bl.Deserialize(body); err != nil {\n",
-   "replace": "\t\tif err := bl.Deserialize(body); false && err != nil { // r23c mutation\n",
+   "find": "\t\tbl, err := decode_block(body)\n\t\tif err != nil {\n",
+   "replace": "\t\tbl, err := decode_block(body)\n\t\tif false && err != nil { // r23c mutation\n",
    "test": "TestR23cStorecheckTornBlock"
   },
   {
@@ -9636,19 +9652,21 @@
   },
   {
    "id": "gm-r25-secpool-fresh-burst-cap",
-   "file": "cmd/derod/rpc/rpc_abuse.go",
+   "file": "cmd/derod/rpc/r35_rpc_cost.go",
    "pkg": "./cmd/derod/rpc/",
    "test": "TestR25FreshKeyBurstQuarter",
-   "find": "\t} else if !trusted { // r25 (B48): a fresh key holds a quarter of the burst until it is trusted\n\t\tburst *= ABUSE_FRESH_BURST_FRAC",
-   "replace": "\t} else if !trusted { // r25 (B48): a fresh key holds a quarter of the burst until it is trusted\n\t\tburst *= 1"
+   "find": "\tif !trusted {\n\t\tburst *= ABUSE_FRESH_BURST_FRAC\n\t}\n\treturn rate, burst",
+   "replace": "\tif !trusted {\n\t\tburst *= 1\n\t}\n\treturn rate, burst",
+   "note": "R35 merge: the burst rule moved to bucket_locked (B355)"
   },
   {
    "id": "gm-r25-secpool-fresh-burst-trusted-full",
-   "file": "cmd/derod/rpc/rpc_abuse.go",
+   "file": "cmd/derod/rpc/r35_rpc_cost.go",
    "pkg": "./cmd/derod/rpc/",
    "test": "TestR25FreshKeyBurstQuarter",
-   "find": "\t} else if !trusted { // r25 (B48)",
-   "replace": "\t} else if true { // r25 (B48)"
+   "find": "\tif !trusted {\n\t\tburst *= ABUSE_FRESH_BURST_FRAC\n",
+   "replace": "\tif true {\n\t\tburst *= ABUSE_FRESH_BURST_FRAC\n",
+   "note": "R35 merge: the burst rule moved to bucket_locked (B355)"
   },
   {
    "id": "gm-r25-secpool-scalar-tail-start",
@@ -9703,7 +9721,7 @@
    "file": "tools/launchd-derod/preflight.go",
    "pkg": "./tools/launchd-derod/",
    "test": "TestR25PreflightRunningDerodSameStore",
-   "find": "\t\t\t\t\tdiffs = append(diffs, \"plist drops \"+n)\n",
+   "find": "\t\t\tdiffs = append(diffs, \"plist drops \"+n+times(len(r)))\n",
    "replace": ""
   },
   {
@@ -10167,8 +10185,9 @@
    "file": "p2p/bans.go",
    "pkg": "./p2p/",
    "test": "TestR25BanMetaLifetimeAndLoad",
-   "find": "\tdelete(ban_meta, address) // r25\n",
-   "replace": "\t// r25 mutated: unban keeps meta\n"
+   "find": "\tdelete(ban_meta, removed) // r25\n",
+   "replace": "\t// r25 mutated: unban keeps meta\n",
+   "note": "R35 wave-2 merge: re-anchored after the refactor"
   },
   {
    "id": "gm-r25-verify-peers-short-logged-error",
@@ -10279,8 +10298,8 @@
    "file": "tools/forensics/classstats/main.go",
    "pkg": "./tools/forensics/classstats/",
    "test": "TestR26CensusRefusesAnUnnamedStore",
-   "find": "\tif os.Getenv(\"FORENSICS_STORE_COPY_OK\") != abs {\n",
-   "replace": "\tif false && os.Getenv(\"FORENSICS_STORE_COPY_OK\") != abs { // r26 mutated\n"
+   "find": "\tif _, err := storeguard.CheckCopy(abs, \"FORENSICS_STORE_COPY_OK\"); err != nil {\n",
+   "replace": "\tif _, err := storeguard.CheckCopy(abs, \"FORENSICS_STORE_COPY_OK\"); false && err != nil { // r26 mutated (R35: shared guard)\n"
   },
   {
    "id": "gm-r26-classes-sc-count",
@@ -11687,8 +11706,9 @@
    "file": "p2p/chunk_server.go",
    "pkg": "./p2p/",
    "test": "TestR28ChunkLoopbackScenario",
-   "find": "\t\tif !chunk_pow_valid(bl.MiniBlocks, chain.MiniBlocks.IsCollision, func(mbl block.MiniBlock) bool { return chain.VerifyMiniblockPoW(&bl, mbl) },\n\t\t\ttime.Now) {\n\t\t\tconnection.penalize(\"invalid_pow\")\n\t\t\treturn errormsg.ErrInvalidPoW\n\t\t}",
-   "replace": "\t\tfor _, mbl := range bl.MiniBlocks {\n\t\t\tif !chain.VerifyMiniblockPoW(&bl, mbl) {\n\t\t\t\tconnection.penalize(\"invalid_pow\")\n\t\t\t\treturn errormsg.ErrInvalidPoW\n\t\t\t}\n\t\t}"
+   "find": "\t\tif !chunk_pow_valid(bl.MiniBlocks, chain.MiniBlocks.IsCollision, func(mbl block.MiniBlock) bool { return chain.VerifyMiniblockPoW(&bl, mbl) },\n\t\t\ttime.Now) {\n\t\t\tdrop()\n\t\t\tconnection.penalize(\"invalid_pow\")\n\t\t\treturn errormsg.ErrInvalidPoW\n\t\t}",
+   "replace": "\t\tfor _, mbl := range bl.MiniBlocks {\n\t\t\tif !chain.VerifyMiniblockPoW(&bl, mbl) {\n\t\t\t\tdrop()\n\t\t\t\tconnection.penalize(\"invalid_pow\")\n\t\t\t\treturn errormsg.ErrInvalidPoW\n\t\t\t}\n\t\t}",
+   "note": "R35 wave-2 merge: re-anchored after the refactor"
   },
   {
    "id": "gm-r28-p2pcfg-b57-chunk-attrib",
@@ -11783,8 +11803,9 @@
    "file": "p2p/connection_pool.go",
    "pkg": "./p2p/",
    "test": "TestR28ConnectionPoolCounts",
-   "find": "if v.State.Load() != HANDSHAKE_PENDING && GetPeerID() != v.Peer_ID {\n\t\t\tCount++",
-   "replace": "if v.State.Load() != HANDSHAKE_PENDING {\n\t\t\tCount++"
+   "find": "func Peer_Count() (Count uint64) {\n\tconnection_map.Range(func(k, value interface{}) bool {\n\t\tv := value.(*Connection)\n\t\tif v.State.Load() != HANDSHAKE_PENDING {\n\t\t\tCount++",
+   "replace": "func Peer_Count() (Count uint64) {\n\tconnection_map.Range(func(k, value interface{}) bool {\n\t\tv := value.(*Connection)\n\t\tif v != nil {\n\t\t\tCount++",
+   "note": "R35 merge: B350 removed the self-ID skip on purpose (a self-ID reply is refused at handshake); the mutant now drops the remaining rule, pending connections are not counted"
   },
   {
    "id": "gm-r28-p2pcfg-cov-backoff-expiry",
@@ -11927,16 +11948,16 @@
    "file": "metrics/metrics.go",
    "pkg": "./metrics/",
    "test": "TestR28DumpMetricsLoop",
-   "find": "\t\t\tdump_posts_err.Inc()\n",
-   "replace": "\t\t\t// r28 mutated\n"
+   "find": "\t\tdump_posts_err.Inc()\n",
+   "replace": "\t\t// r28 mutated\n"
   },
   {
    "id": "gm-r28-rpcmetrics-dump-okcount",
    "file": "metrics/metrics.go",
    "pkg": "./metrics/",
    "test": "TestR28DumpMetricsLoop",
-   "find": "\t\t\tdump_posts_ok.Inc()\n",
-   "replace": "\t\t\t// r28 mutated\n"
+   "find": "\t\tdump_posts_ok.Inc()\n",
+   "replace": "\t\t// r28 mutated\n"
   },
   {
    "id": "gm-r28-rpcmetrics-dump-stop",
@@ -12767,7 +12788,7 @@
    "file": "cmd/derod/main.go",
    "pkg": "./cmd/derod/",
    "test": "TestR29RefuseToStartOnConsensusEnvOverride",
-   "find": "\trefuse_on_consensus_env_overrides(os.Exit)\n",
+   "find": "\trefuse_on_consensus_env_overrides(os.Exit, globals.IsMainnet())\n",
    "replace": "\t// r29 mutated: refusal not wired (B141)\n"
   },
   {
@@ -12919,8 +12940,9 @@
    "file": "walletapi/rpcserver/rpc_transfer.go",
    "pkg": "./walletapi/rpcserver/",
    "test": "TestR29ScInvokeFeesReachThePoolOnASimulatorChain",
-   "find": "\t\ttx, berr := w.wallet.TransferPayload0(p.Transfers, p.Ringsize, false, p.SC_RPC, p.Fees, false)",
-   "replace": "\t\ttx, berr := w.wallet.TransferPayload0(p.Transfers, p.Ringsize, false, p.SC_RPC, 0, false) // r29 mutated: Transfer drops Fees (B178)"
+   "find": "\treturn w.wallet.TransferPayload0(p.Transfers, p.Ringsize, false, p.SC_RPC, p.Fees, false)",
+   "replace": "\treturn w.wallet.TransferPayload0(p.Transfers, p.Ringsize, false, p.SC_RPC, 0, false) // r29 mutated: Transfer drops Fees (B178)",
+   "note": "R35 wave-2 merge: re-anchored after the refactor"
   },
   {
    "id": "gm-r29-fx-sc-export-all-blocks",
@@ -14007,8 +14029,8 @@
    "file": "tools/forensics/keydiff/main.go",
    "pkg": "./tools/forensics/keydiff/",
    "test": "TestR31KeyDiffReadsRegkeysAndRefusesALiveStore",
-   "find": "\tif os.Getenv(\"FORENSICS_STORE_COPY_OK\") != abs {",
-   "replace": "\tif false && os.Getenv(\"FORENSICS_STORE_COPY_OK\") != abs {"
+   "find": "\tif _, err := storeguard.CheckCopy(abs, \"FORENSICS_STORE_COPY_OK\"); err != nil {",
+   "replace": "\tif _, err := storeguard.CheckCopy(abs, \"FORENSICS_STORE_COPY_OK\"); false && err != nil {"
   },
   {
    "id": "gm-r31-d6-keydiff-sidecar-len",
@@ -14069,8 +14091,8 @@
   {
    "id": "gm-r31-d6-keydiff-datadir-guard",
    "file": "tools/forensics/keydiff/main.go",
-   "find": "\tif underLiveDatadir(abs) {",
-   "replace": "\tif false && underLiveDatadir(abs) { // r31 mutated",
+   "find": "storeguard.CheckCopy(abs, \"FORENSICS_STORE_COPY_OK\")",
+   "replace": "(storeguard.Probes{Home: func() (string, error) { return \"/nonexistent-home\", nil }, Procs: func() ([]storeguard.Proc, error) { return nil, nil }, Getenv: os.Getenv}).CheckCopy(abs, \"FORENSICS_STORE_COPY_OK\") /* r31 mutated (R35: guard blind to live stores) */",
    "test": "TestR31KeydiffRefusesLiveDatadir",
    "pkg": "./tools/forensics/keydiff/"
   },
@@ -14114,6 +14136,1597 @@
    "find": "\t\tcopy(work[game_tag_offset:game_tag_offset+game_tag_len], game_tag[:])",
    "replace": "\t\t_ = game_tag",
    "note": "r33 GT-B25/B32: the tag is not written into the work blob"
+  },
+  {
+   "id": "gm-r35-storeguard-node2-dropped",
+   "file": "tools/internal/storeguard/storeguard.go",
+   "pkg": "./tools/internal/storeguard/",
+   "test": "TestR35StoreguardNode2PathRefused",
+   "find": "roots := []string{filepath.Join(home, \"dero-data\"), filepath.Join(home, \"derohe-persist\", \"node2\", \"data\")}",
+   "replace": "roots := []string{filepath.Join(home, \"dero-data\")}"
+  },
+  {
+   "id": "gm-r35-storeguard-running-derod-ignored",
+   "file": "tools/internal/storeguard/storeguard.go",
+   "pkg": "./tools/internal/storeguard/",
+   "test": "TestR35StoreguardRunningDerodDataDir",
+   "find": "\t\troots = append(roots, d)\n\t}\n\treturn roots, nil",
+   "replace": "\t\t_ = d\n\t}\n\treturn roots, nil"
+  },
+  {
+   "id": "gm-r35-emission-audit-state-unguarded",
+   "file": "tools/emission-audit/main.go",
+   "pkg": "./tools/emission-audit/",
+   "test": "TestR35OpenStateRefusesLiveStores",
+   "find": "\tif err := storeguard.Refuse(dir); err != nil {",
+   "replace": "\tif err := storeguard.Refuse(dir); err != nil && false {"
+  },
+  {
+   "id": "gm-r35-emission-audit-zero-audited-exit0",
+   "file": "tools/emission-audit/modes.go",
+   "pkg": "./tools/emission-audit/",
+   "test": "TestR35ArchiveExitRules",
+   "find": "\tif sum.Audited == 0 {",
+   "replace": "\tif false {"
+  },
+  {
+   "id": "gm-r35-emission-audit-range-exit0",
+   "file": "tools/emission-audit/modes.go",
+   "pkg": "./tools/emission-audit/",
+   "test": "TestR35RangeExitRules",
+   "find": "[emission.VerdictSCUnexplained]; n > 0 {",
+   "replace": "[emission.VerdictSCUnexplained]; n > 1000 {"
+  },
+  {
+   "id": "gm-r35-extract-opencopy-unguarded",
+   "file": "tools/forensics/r35_storeguard.go",
+   "pkg": "./tools/forensics/",
+   "test": "TestR35ExtractOpenCopyGuard|TestR35ExtractInitRefusesLiveConfirmation",
+   "find": "\tif err := confirmGuard(); err != nil {\n",
+   "replace": "\tif err := confirmGuard(); err != nil && false {\n"
+  },
+  {
+   "id": "gm-r35-preflight-flag-last-wins",
+   "file": "tools/launchd-derod/preflight.go",
+   "pkg": "./tools/launchd-derod/",
+   "test": "TestR35FlagParityRepeatedFlags",
+   "find": "\t\t\tm[n] = append(m[n], v)",
+   "replace": "\t\t\tm[n] = []string{v}"
+  },
+  {
+   "id": "gm-r35-extract-confirm-guard-off",
+   "file": "tools/forensics/r35_storeguard.go",
+   "pkg": "./tools/forensics/",
+   "test": "TestR35ExtractOpenCopyGuard",
+   "find": "func confirmGuard() error { return storeguard.GuardConfirmation(\"FORENSICS_STORE_COPY_OK\") }",
+   "replace": "func confirmGuard() error { _ = storeguard.GuardConfirmation; return nil }"
+  },
+  {
+   "id": "gm-r35-a2-confirm-guard-off",
+   "file": "tools/forensics/a2/r35_storeguard.go",
+   "pkg": "./tools/forensics/a2/",
+   "test": "TestR35A2ConfirmationGuard",
+   "find": "func confirmGuard() error { return storeguard.GuardConfirmation(\"FORENSICS_A2_DATADIR_OK\") }",
+   "replace": "func confirmGuard() error { _ = storeguard.GuardConfirmation; return nil }"
+  },
+  {
+   "id": "gm-r35-b152-sync-total-lazy",
+   "file": "p2p/sync_preregister_r35.go",
+   "pkg": "./p2p/",
+   "test": "TestR35UnlabelledP2PFamiliesVisibleAtZero",
+   "find": "\tmetrics.Set.GetOrCreateCounter(\"blockchain_sync_total\")\n",
+   "replace": "\n"
+  },
+  {
+   "id": "gm-r35-b152-sync-wait-lazy",
+   "file": "p2p/sync_preregister_r35.go",
+   "pkg": "./p2p/",
+   "test": "TestR35UnlabelledP2PFamiliesVisibleAtZero",
+   "find": "\tmetrics.Set.GetOrCreateFloatCounter(\"p2p_sync_wait_seconds_total\")\n",
+   "replace": "\n"
+  },
+  {
+   "id": "gm-r35-installfail-not-a-call",
+   "file": "glue/emission/emission.go",
+   "pkg": "./glue/emission/",
+   "test": "TestR35AuditInstallFailDepositDestroyed",
+   "find": "isCall := tx.TransactionType == transaction.SC_TX && len(tx.SCDATA) > 0 && tx.SCDATA.Has(rpc.SCACTION, rpc.DataUint64)",
+   "replace": "isCall := tx.TransactionType == transaction.SC_TX && len(tx.SCDATA) > 0 && tx.SCDATA.Has(rpc.SCID, rpc.DataHash)"
+  },
+  {
+   "id": "gm-r35-install-credit-over-deposit",
+   "file": "glue/emission/emission.go",
+   "pkg": "./glue/emission/",
+   "test": "TestR35AuditInstallCreditOverDepositAlerts",
+   "find": "\tif scDelta.Cmp(new(big.Int).SetUint64(depositTotal)) > 0 {",
+   "replace": "\tif false && scDelta.Cmp(new(big.Int).SetUint64(depositTotal)) > 0 {"
+  },
+  {
+   "id": "gm-r35-payout-attribution-off",
+   "file": "glue/emission/emission.go",
+   "pkg": "./glue/emission/",
+   "test": "TestR35AuditPayeeWithSCPayoutExplained",
+   "find": "if _, ok := splitPayout(payoutRes, r.SCPayout); ok {",
+   "replace": "if _, ok := splitPayout(payoutRes, r.SCPayout); false && ok {"
+  },
+  {
+   "id": "gm-r35-splitpayout-sum",
+   "file": "glue/emission/emission.go",
+   "pkg": "./glue/emission/",
+   "test": "TestR35SplitPayoutSolves",
+   "find": "\treturn out, sum == P\n",
+   "replace": "\treturn out, true\n"
+  },
+  {
+   "id": "gm-r35-splitpayout-zero-part",
+   "file": "glue/emission/emission.go",
+   "pkg": "./glue/emission/",
+   "test": "TestR35SplitPayoutSolves",
+   "find": "\t\t\t\tif v == 0 || v > P {",
+   "replace": "\t\t\t\tif v > P {"
+  },
+  {
+   "id": "gm-r35-dvmscreen-s1-empty-target",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenClasses",
+   "find": "if tl, ok := f.Lines[t]; ok && len(tl) == 0 {",
+   "replace": "if tl, ok := f.Lines[t]; ok && len(tl) == 1 {"
+  },
+  {
+   "id": "gm-r35-dvmscreen-hex-depth",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenClasses",
+   "find": "d = clamp(1 + a)",
+   "replace": "d = clamp(a)"
+  },
+  {
+   "id": "gm-r35-dvmscreen-hex-threshold",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenClasses",
+   "find": "if 1+a >= HEX_CHAIN_MIN {",
+   "replace": "if 1+a > depthCap {"
+  },
+  {
+   "id": "gm-r35-dvmscreen-hash-breaks-chain",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenClasses",
+   "find": "case strings.EqualFold(t, \"HEXDECODE\"), strings.EqualFold(t, \"SUBSTR\"):",
+   "replace": "case strings.EqualFold(t, \"HEXDECODE\"), strings.EqualFold(t, \"SUBSTR\"), strings.EqualFold(t, \"SHA256\"):"
+  },
+  {
+   "id": "gm-r35-dvmscreen-cycles",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenClasses",
+   "find": "\t\t\t\tif len(st)-k > 1 {\n",
+   "replace": "\t\t\t\tif len(st)-k > 1 && false {\n"
+  },
+  {
+   "id": "gm-r35-dvmscreen-nested-skip",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenClasses",
+   "find": "\t\tcase \"(\":\n\t\t\tj = match[j]\n\t\tcase \",\":",
+   "replace": "\t\tcase \"(\":\n\t\t\tj = j + 0\n\t\tcase \",\":"
+  },
+  {
+   "id": "gm-r35-dvmscreen-match-per-level",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenCostBound",
+   "find": "\t\t\tds[k] = h.depthRange(w, toks, match, a[0], a[1], n)\n",
+   "replace": "\t\t\tds[k] = h.depth(w, toks[a[0]:a[1]], n)\n"
+  },
+  {
+   "id": "gm-r35-dvmscreen-mapstore",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenClasses",
+   "find": "h.mapKey[lit] = maxi(h.mapKey[lit], ds[1])",
+   "replace": "h.mapKey[lit] = 0"
+  },
+  {
+   "id": "gm-r35-dvmscreen-param-flow",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenClasses",
+   "find": "h.param[t][p] = maxi(h.param[t][p], ds[k])",
+   "replace": "h.param[t][p] = 0"
+  },
+  {
+   "id": "gm-r35-dvmscreen-truncation",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenClasses",
+   "find": "if l, ok := fun.Lines[num]; ok && len(l) == 0 {",
+   "replace": "if l, ok := fun.Lines[num]; ok && len(l) == 0 && len(f) > 99 {"
+  },
+  {
+   "id": "gm-r35-dvmscreen-detached-passthrough",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenMempoolPolicy",
+   "find": "if !on || tx == nil ||",
+   "replace": "if !on && false || tx == nil ||"
+  },
+  {
+   "id": "gm-r35-dvmscreen-call-screen",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenMempoolPolicy",
+   "find": "return Refusal(\"call\", analyzeCached(code).ForEntry(entry))",
+   "replace": "return Refusal(\"call\", Report{ParseErr: code + entry[:0]})"
+  },
+  {
+   "id": "gm-r35-dvmscreen-call-entry-filter",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenCallEntrypoint",
+   "find": "\t\treturn Refusal(\"call\", analyzeCached(code).ForEntry(entry))\n",
+   "replace": "\t\treturn Refusal(\"call\", analyzeCached(code+entry[:0]))\n"
+  },
+  {
+   "id": "gm-r35-dvmscreen-call-entry-transitive",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenCallEntrypoint",
+   "find": "\t\t\t\t\tr.Calls[fn] = append(r.Calls[fn], t)\n",
+   "replace": "\t\t\t\t\t_, _ = t, fn\n"
+  },
+  {
+   "id": "gm-r35-dvmscreen-hex-counter",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR35DvmscreenMempoolPolicy",
+   "find": "\t\tm_refused_h.Inc()\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35-txcanon-admit-screen",
+   "file": "glue/txcanon/txcanon.go",
+   "pkg": "./glue/txcanon/",
+   "test": "TestR35AdmitRunsDvmscreen",
+   "find": "\tif err := dvmscreen.Screen(tx); err != nil {\n\t\treturn err\n\t}\n",
+   "replace": "\t_ = dvmscreen.Screen\n"
+  },
+  {
+   "id": "gm-r35-derod-attach-dvmscreen",
+   "file": "cmd/derod/main.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35DvmscreenInstalledCode",
+   "find": "dvmscreen.Attach(sc_code_lookup(chain))",
+   "replace": "dvmscreen.Attach(nil); _ = sc_code_lookup"
+  },
+  {
+   "id": "gm-r35-derod-code-type",
+   "file": "cmd/derod/dvmscreen_r35.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35DvmscreenInstalledCode",
+   "find": "if err = v.UnmarshalBinary(b); err != nil || v.Type != dvm.String {",
+   "replace": "if err = v.UnmarshalBinary(b); err != nil {"
+  },
+  {
+   "id": "gm-r35-estimate-hexchain-install",
+   "file": "cmd/derod/rpc/r34_estimate_guard.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35EstimateHexChainRefused",
+   "find": "\tif h := hex_chain_hazards(sc); len(h) > 0 { // r35 B346\n\t\treturn refuse_hexchain(\"sc_code\", h)\n\t}\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35-estimate-hexchain-installed",
+   "file": "cmd/derod/rpc/r34_estimate_guard.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35EstimateHexChainRefused",
+   "find": "\tif h := hex_chain_hazards(sc); len(h) > 0 { // r35 B346\n\t\treturn refuse_hexchain(\"scid\", h)\n\t}\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35-estimate-size-bound-encoded",
+   "file": "cmd/derod/rpc/rpc_dero_estimategas.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35EstimateInputBounds",
+   "find": "if len(p.SC_Code) > base64.StdEncoding.EncodedLen(config.STARGATE_HE_MAX_TX_SIZE) {",
+   "replace": "if false {"
+  },
+  {
+   "id": "gm-r35-estimate-size-bound-decoded",
+   "file": "cmd/derod/rpc/rpc_dero_estimategas.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35EstimateInputBounds",
+   "find": "if len(p.SC_Code) > config.STARGATE_HE_MAX_TX_SIZE { // r35 (GT-B149): the decoded or plain code",
+   "replace": "if false {"
+  },
+  {
+   "id": "gm-r35-estimate-code-scid-exclusive",
+   "file": "cmd/derod/rpc/rpc_dero_estimategas.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35EstimateInputBounds",
+   "find": "if len(p.SC_Code) >= 1 && p.SC_ID != \"\" {",
+   "replace": "if false {"
+  },
+  {
+   "id": "gm-r35-estimate-reserve-limit",
+   "file": "cmd/derod/rpc/r34_estimate_guard.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35EstimateActiveReservation",
+   "find": "\t\tif n >= limit {\n\t\t\treturn false\n\t\t}\n",
+   "replace": "\t\tif false && n >= limit {\n\t\t\treturn false\n\t\t}\n",
+   "note": "R35 merge: re-anchored to the shared RPC35-05 cas_reserve"
+  },
+  {
+   "id": "gm-r35-estimate-reserve-release",
+   "file": "cmd/derod/rpc/r34_estimate_guard.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35EstimateActiveReservation",
+   "find": "\t\t\tatomic.AddInt64(&estimate_reserved, -1)\n",
+   "replace": "\t\t\t_ = 0\n",
+   "note": "R35 merge: re-anchored to the RPC35-05 release func"
+  },
+  {
+   "id": "gm-r35-census-key-448",
+   "file": "tools/forensics/dvmcensus/main.go",
+   "pkg": "./tools/forensics/dvmcensus/",
+   "test": "TestR35DvmCensus",
+   "find": "if len(k) > keyDeclared {",
+   "replace": "if len(k) > keyLeafBuffer+1000 {"
+  },
+  {
+   "id": "gm-r35-census-byte-rule",
+   "file": "tools/forensics/dvmcensus/main.go",
+   "pkg": "./tools/forensics/dvmcensus/",
+   "test": "TestR35DvmCensus",
+   "find": "if len(scid) == 32 && (scid[0] < 0x80 || scid[31] < 0x80) {",
+   "replace": "if false {"
+  },
+  {
+   "id": "gm-r35-census-floor",
+   "file": "tools/forensics/dvmcensus/main.go",
+   "pkg": "./tools/forensics/dvmcensus/",
+   "test": "TestR35DvmCensus",
+   "find": "if c.Topoheight < minTopoVar {",
+   "replace": "if false {"
+  },
+  {
+   "id": "gm-r35-census-guard-copy",
+   "file": "tools/forensics/dvmcensus/main.go",
+   "pkg": "./tools/forensics/dvmcensus/",
+   "test": "TestR35DvmCensus",
+   "find": "if _, err = checkCopy(balances, \"FORENSICS_STORE_COPY_OK\"); err != nil {",
+   "replace": "if false {"
+  },
+  {
+   "id": "gm-r35-census-guard-datadir",
+   "file": "tools/forensics/dvmcensus/main.go",
+   "pkg": "./tools/forensics/dvmcensus/",
+   "test": "TestR35DvmCensus",
+   "find": "if _, err = checkCopy(abs, \"\"); err != nil { // the datadir itself must not be a live store either",
+   "replace": "if false {"
+  },
+  {
+   "id": "gm-r35-rpc-debit-refuse",
+   "file": "cmd/derod/rpc/r34c_response_cost.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35OverBucketDebit",
+   "find": "v, took := rpc_abuse.debit(key, c, now)",
+   "replace": "v, _ := rpc_abuse.charge(key, c, now)\n\ttook := 0"
+  },
+  {
+   "id": "gm-r35-rpc-debit-count-due",
+   "file": "cmd/derod/rpc/r34c_response_cost.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35DebitFloorAndCountOnce",
+   "find": "response_tokens_charged.Add(took)",
+   "replace": "response_tokens_charged.Add(c)"
+  },
+  {
+   "id": "gm-r35-rpc-debit-floor",
+   "file": "cmd/derod/rpc/r35_rpc_cost.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35DebitFloorAndCountOnce",
+   "find": "\tif cost > room {",
+   "replace": "\tif false && cost > room {"
+  },
+  {
+   "id": "gm-r35-rpc-one-table",
+   "file": "cmd/derod/rpc/r35_rpc_cost.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35OneWeightTable",
+   "find": "if r, ok := remote_method_cost[method]; ok && r > n {",
+   "replace": "if r, ok := remote_method_cost[method]; false && ok && r > n {"
+  },
+  {
+   "id": "gm-r35-rpc-foreign-bytes",
+   "file": "cmd/derod/rpc/rpc_abuse.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35ForeignAnswerBytesDebited",
+   "find": "charge_foreign_response(c, len(resp.ResultString()), time.Now())",
+   "replace": "_ = resp"
+  },
+  {
+   "id": "gm-r35-rpc-limiter-chunks",
+   "file": "cmd/derod/rpc/r35_rpc_cost.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35ForeignAnswerBytesDebited",
+   "find": "\t\tif piece > burst {",
+   "replace": "\t\tif false && piece > burst {"
+  },
+  {
+   "id": "gm-r35-rpc-ws-ctx",
+   "file": "cmd/derod/rpc/ws_foreign_rate.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35RemoteWSObserved",
+   "find": "if c, ok := ctx.Value(ws_client_ctx{}).(*ws_client); ok && c != nil {",
+   "replace": "if c, ok := ctx.Value(ws_client_ctx{}).(*ws_client); false && ok && c != nil {"
+  },
+  {
+   "id": "gm-r35-rpc-syncinfo-redact",
+   "file": "cmd/derod/rpc/rpc_dero_getsyncinfo.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35SyncInfoCallerClass",
+   "find": "syncinfo_for_caller(ctx, &result)",
+   "replace": "_ = syncinfo_for_caller"
+  },
+  {
+   "id": "gm-r35-rpc-remote-bridge-class",
+   "file": "cmd/derod/rpc/r35_rpc_cost.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35SyncInfoCallerClass",
+   "find": "caller{class: caller_remote, key: env.K}",
+   "replace": "caller{class: caller_local, key: env.K}"
+  },
+  {
+   "id": "gm-r35-rpc-sanitize-wrap",
+   "file": "cmd/derod/rpc/r35_rpc_cost.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35RemoteErrorSanitized",
+   "find": "jhttp.NewBridge(sanitizing_assigner{d},",
+   "replace": "jhttp.NewBridge(d,"
+  },
+  {
+   "id": "gm-r35-rpc-path-re",
+   "file": "cmd/derod/rpc/r35_rpc_privacy.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35SanitizeRemoteText",
+   "find": "\t\t\treturn m[:1] + \"<path>\"",
+   "replace": "\t\t\treturn m"
+  },
+  {
+   "id": "gm-r35-rpc-stack-cut",
+   "file": "cmd/derod/rpc/r35_rpc_privacy.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35SendRawStackCut",
+   "find": "\tout, cut := cut_stack(msg)\n\tif cut {",
+   "replace": "\tout, cut := msg, false\n\tif cut {"
+  },
+  {
+   "id": "gm-r35-rpc-estimate-cas",
+   "file": "cmd/derod/rpc/r34_estimate_guard.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35EstimateRunawayCapAtomic",
+   "find": "if !cas_reserve(&estimate_reserved, limit) {",
+   "replace": "if false && !cas_reserve(&estimate_reserved, limit) {"
+  },
+  {
+   "id": "gm-r35-rpc-estimate-nonlocal",
+   "file": "cmd/derod/rpc/r34_estimate_guard.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35EstimateNonlocalBusy",
+   "find": "if !cas_reserve(&estimate_reserved_nonlocal, lim) {",
+   "replace": "if false && !cas_reserve(&estimate_reserved_nonlocal, lim) {"
+  },
+  {
+   "id": "gm-r35-rpc-estimate-last-local",
+   "file": "cmd/derod/rpc/r34_estimate_guard.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35EstimateNonlocalBusy",
+   "find": "limit = max - 1 // the last reservation is a local caller's",
+   "replace": "limit = max"
+  },
+  {
+   "id": "gm-r35-rpc-getsc-cache",
+   "file": "cmd/derod/rpc/r34_getsc_paging.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35GetSCCursorCacheSameAnswer",
+   "find": "if skipping && page.cache_tag != \"\" {",
+   "replace": "if false && skipping && page.cache_tag != \"\" {"
+  },
+  {
+   "id": "gm-r35-rpc-getsc-cachekey-prefix",
+   "file": "cmd/derod/rpc/r35_getsc_cursor.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35GetSCCursorCacheSameAnswer",
+   "find": "return page.cache_tag + \"|\" + f + \"|\" + hex.EncodeToString(after)",
+   "replace": "_ = f\n\treturn page.cache_tag + \"|\" + hex.EncodeToString(after)"
+  },
+  {
+   "id": "gm-r35-rpc-getsc-scan-charge",
+   "file": "cmd/derod/rpc/rpc_dero_getsc.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35GetSCScanCharged",
+   "find": "charge_caller_debt(ctx, getsc_scan_cost(page.scanned))",
+   "replace": "charge_caller_debt(ctx, 0)"
+  },
+  {
+   "id": "gm-r35w2-xswd-conn-bound",
+   "file": "walletapi/xswd/xswd.go",
+   "pkg": "./walletapi/xswd/",
+   "test": "TestR35ConnBoundAuthorization",
+   "find": "\tapp, ok := x.applications[conn]\n\treturn app, ok",
+   "replace": "\tfor _, a := range x.applications {\n\t\treturn a, true\n\t}\n\treturn nil, false"
+  },
+  {
+   "id": "gm-r35w2-xswd-sanitize-at-entry",
+   "file": "walletapi/xswd/xswd.go",
+   "pkg": "./walletapi/xswd/",
+   "test": "TestR35EarlyRefusalSanitizesPermissions",
+   "find": "\trequested := app.Permissions\n\tapp.Permissions = map[string]Permission{}\n",
+   "replace": "\trequested := app.Permissions\n"
+  },
+  {
+   "id": "gm-r35w2-xswd-extra-per-request",
+   "file": "walletapi/xswd/xswd.go",
+   "pkg": "./walletapi/xswd/",
+   "test": "TestR35ExtraMapPerRequest",
+   "find": "\t\twallet_context.Extra = make(map[string]interface{}, len(x.context.Extra)+1)\n\t\tfor k, v := range x.context.Extra {\n\t\t\twallet_context.Extra[k] = v\n\t\t}\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35w2-xswd-dispatch-recover",
+   "file": "walletapi/xswd/xswd.go",
+   "pkg": "./walletapi/xswd/",
+   "test": "TestR35DispatchRecoversPanic",
+   "find": "\t\tif r := recover(); r != nil {\n\t\t\terr := rpcserver.HandlerPanic(",
+   "replace": "\t\tif r := (interface{})(nil); r != nil {\n\t\t\terr := rpcserver.HandlerPanic("
+  },
+  {
+   "id": "gm-r35w2-xswd-stop-closes-prompts",
+   "file": "walletapi/xswd/xswd.go",
+   "pkg": "./walletapi/xswd/",
+   "test": "TestR35StopClosesPendingPrompts",
+   "find": "\tfor conn, app := range x.pending { // r35 B359 (WA-03): open connection prompts end too\n\t\tapp.notifyClose()\n\t\tconn.Close()\n\t}\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35w2-xswd-register-async",
+   "file": "walletapi/xswd/xswd.go",
+   "pkg": "./walletapi/xswd/",
+   "test": "TestR35StopNoSessionLeak",
+   "find": "\t\t\tgo x.register(msg)",
+   "replace": "\t\t\tx.register(msg)"
+  },
+  {
+   "id": "gm-r35w2-callraw-nil-client",
+   "file": "walletapi/r35_daemon_client.go",
+   "pkg": "./walletapi/",
+   "test": "TestR35CallRawNilClientOffline",
+   "find": "\tr := rpc_client.rpc()\n\tif r == nil {\n\t\treturn nil, errDaemonOffline\n\t}\n\tctx, cancel := context.WithTimeout(context.Background(), daemon_call_timeout)\n\tdefer cancel()\n\treturn r.Call(ctx, method, params)",
+   "replace": "\tr := rpc_client.rpc()\n\tctx, cancel := context.WithTimeout(context.Background(), daemon_call_timeout)\n\tdefer cancel()\n\treturn r.Call(ctx, method, params)"
+  },
+  {
+   "id": "gm-r35w2-send-ambiguous-classified",
+   "file": "walletapi/daemon_communication.go",
+   "pkg": "./walletapi/",
+   "test": "TestR35SendAcceptAndDropIsAmbiguous",
+   "find": "return classify_send_error(tx.GetHash().String(), err)",
+   "replace": "return err"
+  },
+  {
+   "id": "gm-r35w2-send-rejection-definite",
+   "file": "walletapi/r35_daemon_client.go",
+   "pkg": "./walletapi/",
+   "test": "TestR35SendAcceptAndDropIsAmbiguous",
+   "find": "\t\treturn je.Code == code.SystemError",
+   "replace": "\t\treturn je.Code == code.SystemError && false"
+  },
+  {
+   "id": "gm-r35w2-no-rebuild-after-ambiguous",
+   "file": "walletapi/rpcserver/rpc_transfer.go",
+   "pkg": "./walletapi/rpcserver/",
+   "test": "TestR35BuildAndSendStopsOnAmbiguous",
+   "find": "\t\tif errors.As(err, &amb) { // r35 B360: the daemon may hold this tx; a rebuild would be a second payment\n\t\t\treturn amb.TXID, err\n\t\t}",
+   "replace": "\t\t_ = amb"
+  },
+  {
+   "id": "gm-r35w2-pending-recorded",
+   "file": "walletapi/rpcserver/rpc_transfer.go",
+   "pkg": "./walletapi/rpcserver/",
+   "test": "TestR35AmbiguousSendKeyedRetryOneTx",
+   "find": "\t\t\tidempotent.record_pending(opt, amb.TXID)\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35w2-pending-resolved-not-rebuilt",
+   "file": "walletapi/rpcserver/rpc_transfer.go",
+   "pkg": "./walletapi/rpcserver/",
+   "test": "TestR35AmbiguousSendKeyedRetryOneTx",
+   "find": "\t\tif ierr == nil && pending { // r35 B360",
+   "replace": "\t\tif ierr == nil && pending && false { // r35 B360"
+  },
+  {
+   "id": "gm-r35w2-scinvoke-lookup-first",
+   "file": "walletapi/rpcserver/rpc_scinvoke.go",
+   "pkg": "./walletapi/rpcserver/",
+   "test": "TestR35ScInvokeLookupBeforeRing",
+   "find": "\ttp := func() (rpc.Transfer_Params, error) { return scinvoke_transfer_params(p, scinvoke_ring(w)) }",
+   "replace": "\ttp0, terr := scinvoke_transfer_params(p, scinvoke_ring(w))\n\tif terr != nil {\n\t\treturn result, terr\n\t}\n\ttp := func() (rpc.Transfer_Params, error) { return tp0, nil }"
+  },
+  {
+   "id": "gm-r35w2-verify-proof-rpc",
+   "file": "walletapi/rpcserver/rpc_websocket_server.go",
+   "pkg": "./walletapi/rpcserver/",
+   "test": "TestR35VerifyPaymentProofRegistered",
+   "find": "\t\"VerifyPaymentProof\":       handler.New(VerifyPaymentProof), // r35 B361: receiver-side amount authentication\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35w2-funds-at-build-topo",
+   "file": "walletapi/wallet_transfer.go",
+   "pkg": "./walletapi/",
+   "test": "TestR35TransferPayload0BuildTopoPin",
+   "find": "\tif err = funds_sufficient(total_amount_required, topoheight, balance_at); err != nil {\n\t\treturn\n\t}\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35w2-explorer-ring-shape",
+   "file": "cmd/explorer/explorerlib/r35_proof_bounds.go",
+   "pkg": "./cmd/explorer/explorerlib/",
+   "test": "TestR35ProveBounded",
+   "find": "\tif len(ring) != len(tx.Payloads) {",
+   "replace": "\tif false {"
+  },
+  {
+   "id": "gm-r35w2-explorer-disclaimer",
+   "file": "cmd/explorer/explorerlib/templates/tx.tmpl",
+   "pkg": "./cmd/explorer/explorerlib/",
+   "test": "TestR35ProofDisclaimerRenders",
+   "find": "<div id=\"proof-amount-disclaimer\"",
+   "replace": "<div id=\"proof-amount-note\""
+  },
+  {
+   "id": "gm-r35w2-cli-env-secrets",
+   "file": "cmd/dero-wallet-cli/r35_secrets_signals.go",
+   "pkg": "./cmd/dero-wallet-cli/",
+   "test": "TestR35EnvSecretsPrecedence",
+   "find": "\t\t\targs[s.option] = e\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35w2-cli-signal-close",
+   "file": "cmd/dero-wallet-cli/r35_secrets_signals.go",
+   "pkg": "./cmd/dero-wallet-cli/",
+   "test": "TestR35SignalSavesAndClosesWallet",
+   "find": "\t\tclose_hook()\n\t\texit_func(code)",
+   "replace": "\t\texit_func(code)"
+  },
+  {
+   "id": "gm-r35w2-decoder-bound",
+   "file": "walletapi/balance_decoder.go",
+   "pkg": "./walletapi/",
+   "test": "TestR35LookupBounded",
+   "find": "\tmax_steps := max_balance/balance_per_loop + 1",
+   "replace": "\tmax_steps := ^uint64(0) - max_balance/balance_per_loop"
+  },
+  {
+   "id": "gm-r35w2v-token-not-supply-bound",
+   "file": "walletapi/balance_decoder.go",
+   "pkg": "./walletapi/",
+   "test": "TestR35TokenBalanceNotSupplyBound",
+   "find": "\tif scid.IsZero() {\n\t\treturn MAX_DECODABLE_BALANCE\n\t}\n\treturn ^uint64(0)",
+   "replace": "\t_ = scid\n\treturn MAX_DECODABLE_BALANCE"
+  },
+  {
+   "id": "gm-r35w2v-decode-uses-scid-bound",
+   "file": "walletapi/daemon_communication.go",
+   "pkg": "./walletapi/",
+   "test": "TestR35TokenBalanceNotSupplyBound",
+   "find": "LookupCheckedMax(&balance_point, hint, decode_bound(scid))",
+   "replace": "LookupCheckedMax(&balance_point, hint, MAX_DECODABLE_BALANCE)"
+  },
+  {
+   "id": "gm-r35-p2p-self-id-reply-kept",
+   "file": "p2p/rpc_handshake.go",
+   "pkg": "./p2p/",
+   "test": "TestR35SelfIDHandshakeReplyRefused",
+   "find": "if handshake_reply_is_self(&response) {",
+   "replace": "if false && handshake_reply_is_self(&response) {"
+  },
+  {
+   "id": "gm-r35-p2p-dup-id-uncounted",
+   "file": "p2p/connection_pool.go",
+   "pkg": "./p2p/",
+   "test": "TestR35DuplicatePeerIDKeepsOlder",
+   "find": "if holder := peer_id_holder(c); holder != nil {",
+   "replace": "if holder := peer_id_holder(c); false && holder != nil {"
+  },
+  {
+   "id": "gm-r35-p2p-seed-dialler-before-nonbanlist",
+   "file": "p2p/controller.go",
+   "pkg": "./p2p/",
+   "test": "TestR35NonbanlistBuiltBeforeGoroutines",
+   "find": "\t\t\tglobals.Arguments[\"--add-priority-node\"] = []string{\"0.0.0.0:0\"}\n",
+   "replace": "\t\t\tglobals.Arguments[\"--add-priority-node\"] = []string{\"0.0.0.0:0\"}\n\t\t\tgo maintain_seed_node_connection()\n"
+  },
+  {
+   "id": "gm-r35-p2p-dup-id-refused",
+   "file": "p2p/connection_pool.go",
+   "pkg": "./p2p/",
+   "test": "TestR35DuplicatePeerIDKeepsOlder",
+   "find": "\t\tpeer_id_collisions_duplicate.Inc()\n",
+   "replace": "\t\tpeer_id_collisions_duplicate.Inc()\n\t\tc.exit()\n\t\treturn false\n"
+  },
+  {
+   "id": "gm-r35-p2p-unique-last-wins",
+   "file": "p2p/connection_pool.go",
+   "pkg": "./p2p/",
+   "test": "TestR35UniqueConnectionsKeepsOldest",
+   "find": "if prev, ok := unique_map[v.Peer_ID]; !ok || older_connection(v, prev) {",
+   "replace": "if prev, ok := unique_map[v.Peer_ID]; !ok || prev != nil {"
+  },
+  {
+   "id": "gm-r35-p2p-self-id-uncounted",
+   "file": "p2p/connection_pool.go",
+   "pkg": "./p2p/",
+   "test": "TestR28ConnectionPoolCounts",
+   "find": "\t\tif v.State.Load() != HANDSHAKE_PENDING {\n\t\t\tCount++",
+   "replace": "\t\tif v.State.Load() != HANDSHAKE_PENDING && GetPeerID() != v.Peer_ID {\n\t\t\tCount++"
+  },
+  {
+   "id": "gm-r35-p2p-inbound-cap-not-rechecked",
+   "file": "p2p/connection_pool.go",
+   "pkg": "./p2p/",
+   "test": "TestR35InboundNetgroupCapAtAdd",
+   "find": "if c.Incoming && !inbound_admissible_at_add(c) {",
+   "replace": "if false && c.Incoming && !inbound_admissible_at_add(c) {"
+  },
+  {
+   "id": "gm-r35-p2p-peerlist-untokened",
+   "file": "p2p/common.go",
+   "pkg": "./p2p/",
+   "test": "TestR35PeerListThrottled",
+   "find": "if len(common.PeerList) > 1 && connection.peerlist_allowed(time.Now()) {",
+   "replace": "if len(common.PeerList) > 1 {"
+  },
+  {
+   "id": "gm-r35-p2p-gossip-batch-group-uncounted",
+   "file": "p2p/diversity.go",
+   "pkg": "./p2p/",
+   "test": "TestR35GossipBatchCaps",
+   "find": "\t\tif g != \"\" {\n\t\t\tgroups[g]++\n\t\t}\n\t\taccepted++",
+   "replace": "\t\tif false {\n\t\t\tgroups[g]++\n\t\t}\n\t\taccepted++"
+  },
+  {
+   "id": "gm-r35-p2p-unrequested-chunk-fed",
+   "file": "p2p/chain_sync.go",
+   "pkg": "./p2p/",
+   "test": "TestR35UnrequestedChunkDropped",
+   "find": "if !want.take_chunk(&response.Chunks[i]) {",
+   "replace": "if false && !want.take_chunk(&response.Chunks[i]) {"
+  },
+  {
+   "id": "gm-r35-p2p-notifyinv-chunk-want-dropped",
+   "file": "p2p/rpc_notifications.go",
+   "pkg": "./p2p/",
+   "test": "TestNotifyINVPassesTxWant",
+   "find": "want := new_object_want(need) // r35 (B351): the asked-for chunk ids too",
+   "replace": "want := new_tx_want(need.Tx_list) // r35 (B351): the asked-for chunk ids too"
+  },
+  {
+   "id": "gm-r35-p2p-chunk-reject-entry-kept",
+   "file": "p2p/chunk_server.go",
+   "pkg": "./p2p/",
+   "test": "TestR35UnrequestedChunkDropped",
+   "find": "\t\t\tdrop()\n\t\t\t// r35: HHash binds",
+   "replace": "\t\t\t// r35: HHash binds"
+  },
+  {
+   "id": "gm-r35-p2p-chunk-undecodable-unscored",
+   "file": "p2p/chunk_server.go",
+   "pkg": "./p2p/",
+   "test": "TestR35UnrequestedChunkDropped",
+   "find": "\t\t\tconnection.penalize(\"undecodable\")\n\t\t\treturn nil",
+   "replace": "\t\t\treturn nil"
+  },
+  {
+   "id": "gm-r35-p2p-heavy-netgroup-cap-off",
+   "file": "p2p/call.go",
+   "pkg": "./p2p/",
+   "test": "TestR35HeavyNetgroupCapAndReserve",
+   "find": "if heavy_groups.m[g] >= MAX_HEAVY_PER_NETGROUP {",
+   "replace": "if false && heavy_groups.m[g] >= MAX_HEAVY_PER_NETGROUP {"
+  },
+  {
+   "id": "gm-r35-p2p-heavy-outbound-reserve-off",
+   "file": "p2p/call.go",
+   "pkg": "./p2p/",
+   "test": "TestR35HeavyNetgroupCapAndReserve",
+   "find": "\tinbound := c.Incoming\n",
+   "replace": "\tinbound := false\n"
+  },
+  {
+   "id": "gm-r35-p2p-light-cap-off",
+   "file": "p2p/call.go",
+   "pkg": "./p2p/",
+   "test": "TestR35LightHandlerCap",
+   "find": "if c.light[k].Add(1) > LIGHT_CAPS[k] {",
+   "replace": "if c.light[k].Add(1) > LIGHT_CAPS[k]+1<<20 {"
+  },
+  {
+   "id": "gm-r35-p2p-getobject-reply-budget-off",
+   "file": "p2p/rpc_object_request.go",
+   "pkg": "./p2p/",
+   "test": "TestR35GetObjectReplyBudget",
+   "find": "if b.used += uint64(n); b.used > b.max {",
+   "replace": "if b.used += uint64(n); false && b.used > b.max {"
+  },
+  {
+   "id": "gm-r35-p2p-neverban-exemption-off",
+   "file": "p2p/bans.go",
+   "pkg": "./p2p/",
+   "test": "TestR35BanTruthTable",
+   "find": "\tif !never_ban(address) {\n\t\treturn true\n\t}\n\treturn operator_ban_covers_locked(address)\n}",
+   "replace": "\tif true {\n\t\treturn true\n\t}\n\treturn operator_ban_covers_locked(address)\n}"
+  },
+  {
+   "id": "gm-r35-p2p-auto-ban-of-seed-placed",
+   "file": "p2p/bans.go",
+   "pkg": "./p2p/",
+   "test": "TestR35BanTruthTable",
+   "find": "\t\tif source != BAN_SOURCE_OPERATOR {\n\t\t\tbans_refused_never_ban.Inc()",
+   "replace": "\t\tif false {\n\t\t\tbans_refused_never_ban.Inc()"
+  },
+  {
+   "id": "gm-r35-p2p-operator-ban-of-seed-ignored",
+   "file": "p2p/bans.go",
+   "pkg": "./p2p/",
+   "test": "TestR35BanTruthTable",
+   "find": "\treturn operator_ban_covers_locked(address)\n}",
+   "replace": "\treturn false && operator_ban_covers_locked(address)\n}"
+  },
+  {
+   "id": "gm-r35-p2p-unban-subnet-silent",
+   "file": "p2p/bans.go",
+   "pkg": "./p2p/",
+   "test": "TestR35UnbanTruth",
+   "find": "if covering := ban_covering_keys_locked(address); len(covering) > 0 {",
+   "replace": "if covering := ban_covering_keys_locked(address); false && len(covering) > 0 {"
+  },
+  {
+   "id": "gm-r35-p2p-unban-uncanonical",
+   "file": "p2p/bans.go",
+   "pkg": "./p2p/",
+   "test": "TestR35UnbanTruth",
+   "find": "} else if _, canon, perr := ParseAddress(address); perr == nil {",
+   "replace": "} else if _, canon, perr := ParseAddress(address); false && perr == nil {"
+  },
+  {
+   "id": "gm-r35-p2p-neverban-failure-cached",
+   "file": "p2p/never_ban_names_r35.go",
+   "pkg": "./p2p/",
+   "test": "TestR35NeverBanNoDNSUnderLocks",
+   "find": "if err != nil || len(addrs) == 0 {",
+   "replace": "if false && (err != nil || len(addrs) == 0) {"
+  },
+  {
+   "id": "gm-r35-p2p-neverban-last-good-dropped",
+   "file": "p2p/never_ban_names_r35.go",
+   "pkg": "./p2p/",
+   "test": "TestR35NeverBanNoDNSUnderLocks",
+   "find": "if prev, ok := old[n]; ok {",
+   "replace": "if prev, ok := old[n]; false && ok {"
+  },
+  {
+   "id": "gm-r35-p2p-nonbanlist-built-late",
+   "file": "p2p/controller.go",
+   "pkg": "./p2p/",
+   "test": "TestR35NonbanlistBuiltBeforeGoroutines",
+   "find": "\tnonbanlist = build_nonbanlist(globals.IsMainnet(), globals.Arguments)\n\tif len(never_ban_hostnames()) > 0 {",
+   "replace": "\tif len(never_ban_hostnames()) > 0 {"
+  },
+  {
+   "id": "gm-r35-p2p-cblock-reply-len-unchecked",
+   "file": "p2p/chain_sync.go",
+   "pkg": "./p2p/",
+   "test": "TestR35CblockFromReply",
+   "find": "if len(o.CBlocks) != 1 {",
+   "replace": "if false && len(o.CBlocks) != 1 {"
+  },
+  {
+   "id": "gm-r35-p2p-cblock-reply-undecodable-unscored",
+   "file": "p2p/chain_sync.go",
+   "pkg": "./p2p/",
+   "test": "TestR35CblockFromReply",
+   "find": "\t\tconnection.penalize(\"undecodable\")\n\t\tconnection.exit()\n\t}\n\treturn\n}",
+   "replace": "\t\tconnection.exit()\n\t}\n\treturn\n}"
+  },
+  {
+   "id": "gm-r35-derod-sighup-dropped",
+   "file": "cmd/derod/lifecycle_r35.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35DerodExitSignalsSIGHUP",
+   "find": "\tif !ignored(syscall.SIGHUP) {",
+   "replace": "\tif false && !ignored(syscall.SIGHUP) {"
+  },
+  {
+   "id": "gm-r35-derod-sighup-dropped-binary",
+   "file": "cmd/derod/lifecycle_r35.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35BinarySIGHUPOrderedShutdown",
+   "find": "\tif !ignored(syscall.SIGHUP) {",
+   "replace": "\tif false && !ignored(syscall.SIGHUP) {"
+  },
+  {
+   "id": "gm-r35-pop-negative-accepted",
+   "file": "cmd/derod/lifecycle_r35.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35PopRequest",
+   "find": "\tif n <= 0 {\n\t\treturn 0, fmt.Errorf(\"pop refused: n must be",
+   "replace": "\tif n == 0 {\n\t\treturn 0, fmt.Errorf(\"pop refused: n must be"
+  },
+  {
+   "id": "gm-r35-pop-fresh-tip-allowed",
+   "file": "cmd/derod/lifecycle_r35.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35PopRequest",
+   "find": "\tif tip_age < POP_FRESH_TIP && !override {",
+   "replace": "\tif false && tip_age < POP_FRESH_TIP && !override {"
+  },
+  {
+   "id": "gm-r35-env-mainnet-allows-testnet-vars",
+   "file": "cmd/derod/config_env_r29.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35ConsensusEnvRefusalPerNetwork",
+   "find": "\t\tif !mainnet && strings.HasPrefix(o.Env, TESTNET_SETTING_PREFIX) {",
+   "replace": "\t\tif strings.HasPrefix(o.Env, TESTNET_SETTING_PREFIX) {"
+  },
+  {
+   "id": "gm-r35-env-testnet-refuses-testnet-vars",
+   "file": "cmd/derod/config_env_r29.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35ConsensusEnvRefusalPerNetwork",
+   "find": "\t\tif !mainnet && strings.HasPrefix(o.Env, TESTNET_SETTING_PREFIX) {",
+   "replace": "\t\tif false && !mainnet && strings.HasPrefix(o.Env, TESTNET_SETTING_PREFIX) {"
+  },
+  {
+   "id": "gm-r35-rpc-bind-fallback",
+   "file": "cmd/derod/rpc/websocket_server.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35BindAddressesFailClosed",
+   "find": "\t\t\treturn \"\", false, fmt.Errorf(\"--rpc-bind address is invalid: %w\", rerr)",
+   "replace": "\t\t\treturn address, false, nil"
+  },
+  {
+   "id": "gm-r35-rpc-bind-fallback-binary",
+   "file": "cmd/derod/rpc/websocket_server.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35BinaryStartupFailuresExitNonZero",
+   "find": "\t\t\treturn \"\", false, fmt.Errorf(\"--rpc-bind address is invalid: %w\", rerr)",
+   "replace": "\t\t\treturn address, false, nil"
+  },
+  {
+   "id": "gm-r35-rpc-start-failure-exit0",
+   "file": "cmd/derod/main.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35BinaryStartupFailuresExitNonZero",
+   "find": "\t\tchain.Shutdown()\n\t\texit_process(1)\n\t\treturn\n\t}\n\n\tderodrpc.GetworkFailed",
+   "replace": "\t\tchain.Shutdown()\n\t\texit_process(0)\n\t\treturn\n\t}\n\n\tderodrpc.GetworkFailed"
+  },
+  {
+   "id": "gm-r35-getwork-start-failure-ignored",
+   "file": "cmd/derod/rpc/websocket_getwork_server.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35BinaryStartupFailuresExitNonZero",
+   "find": "\t\tgetwork_failed(err) // r35 B365: a getwork port",
+   "replace": "\t\t// getwork_failed dropped // r35 B365: a getwork port"
+  },
+  {
+   "id": "gm-r35-ctrlc-no-request-exit",
+   "file": "cmd/derod/main.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35CtrlCRequestsExit",
+   "find": "\t\t\t\trequest_exit() // r35 (B366, CMD-12)",
+   "replace": "\t\t\t\t// request_exit dropped // r35 (B366, CMD-12)"
+  },
+  {
+   "id": "gm-r35-startup-failed-exit0",
+   "file": "cmd/derod/lifecycle_r35.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35StartupFailuresExitNonZero",
+   "find": "\tfmt.Fprintf(os.Stderr, \"derod: %s: %v\\n\", msg, err)\n\texit_process(1)\n}",
+   "replace": "\tfmt.Fprintf(os.Stderr, \"derod: %s: %v\\n\", msg, err)\n\texit_process(0)\n}"
+  },
+  {
+   "id": "gm-r35-sum-recovered-fixed-levels",
+   "file": "cmd/derod/rpc/rpc_dero_getsyncinfo.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35SumRecoveredEveryLevel",
+   "find": "\tfor _, name := range metrics.Set.ListMetricNames() {\n\t\tif strings.HasPrefix(name, RECOVERED_PANICS_SERIES) {\n\t\t\tn += metrics.Set.GetOrCreateCounter(name).Get()\n\t\t}\n\t}",
+   "replace": "\tfor level := 0; level <= 4; level++ {\n\t\tn += metrics.Set.GetOrCreateCounter(fmt.Sprintf(`recovered_panics_total{level=\"%d\"}`, level)).Get()\n\t}"
+  },
+  {
+   "id": "gm-r35-pow-recovered-not-exported",
+   "file": "cmd/derod/rpc/r35_observe.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35PowRecoveredPanicsExported",
+   "find": "func init() { metrics.Set.RegisterMetricsWriter(write_pow_recovered) }",
+   "replace": "func init() { _, _ = metrics.Set, write_pow_recovered }"
+  },
+  {
+   "id": "gm-r35-cron-panic-uncounted",
+   "file": "globals/globals.go",
+   "pkg": "./globals/",
+   "test": "TestR35CronRecoverCountsAndLogs",
+   "find": "\t\t\t\tmetrics.Set.GetOrCreateCounter(CRON_PANIC_SERIES).Inc()\n",
+   "replace": "\t\t\t\t_ = CRON_PANIC_SERIES\n"
+  },
+  {
+   "id": "gm-r35-cron-recover-discard-logger",
+   "file": "globals/globals.go",
+   "pkg": "./globals/",
+   "test": "TestR35CronRecoverCountsAndLogs",
+   "find": "var Cron = cron.New(cron.WithChain(\n\tCronRecover,",
+   "replace": "var Cron = cron.New(cron.WithChain(\n\tcron.Recover(Logger),"
+  },
+  {
+   "id": "gm-r35-free-disk-zero-on-error",
+   "file": "metrics/metrics.go",
+   "pkg": "./metrics/",
+   "test": "TestR35FreeDiskAbsentOnStatfsError",
+   "find": "\tif usage.Err() != nil {\n\t\tdisk_usage_errors.Inc()\n\t\treturn\n\t}",
+   "replace": "\tif false {\n\t\tdisk_usage_errors.Inc()\n\t\treturn\n\t}"
+  },
+  {
+   "id": "gm-r35-statfs-error-discarded",
+   "file": "metrics/diskusage.go",
+   "pkg": "./metrics/",
+   "test": "TestR35FreeDiskAbsentOnStatfsError",
+   "find": "\terr := syscall.Statfs(volumePath, &stat)\n\treturn &DiskUsage{&stat, err}",
+   "replace": "\tsyscall.Statfs(volumePath, &stat)\n\treturn &DiskUsage{&stat, nil}"
+  },
+  {
+   "id": "gm-r35-dump-post-http-error-ok",
+   "file": "metrics/metrics.go",
+   "pkg": "./metrics/",
+   "test": "TestR35DumpPostCountsHTTPErrors",
+   "find": "\tcase resp.StatusCode >= 200 && resp.StatusCode < 300:",
+   "replace": "\tcase true:"
+  },
+  {
+   "id": "gm-r35-explorer-listen-fallback",
+   "file": "cmd/explorer/explorerlib/explorerlib.go",
+   "pkg": "./cmd/explorer/explorerlib/",
+   "test": "TestR35ExplorerListenFailsClosed",
+   "find": "\tln, err := net.Listen(\"tcp\", addr)",
+   "replace": "\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")"
+  },
+  {
+   "id": "gm-r35-explorer-exit0",
+   "file": "cmd/explorer/explorer.go",
+   "pkg": "./cmd/explorer/explorerlib/",
+   "test": "TestR35ExplorerListenFailsClosed",
+   "find": "\t\tfmt.Fprintf(os.Stderr, \"explorer: cannot start: %v\\n\", err)\n\t\tos.Exit(1)",
+   "replace": "\t\tfmt.Fprintf(os.Stderr, \"explorer: cannot start: %v\\n\", err)\n\t\tos.Exit(0)"
+  },
+  {
+   "id": "gm-r35-simulator-template-spin",
+   "file": "cmd/simulator/simulator.go",
+   "pkg": "./cmd/simulator/",
+   "test": "TestR35TemplateFailuresBackoff",
+   "find": "\t\t\ttime.Sleep(wait) // r35 (TN-12)",
+   "replace": "\t\t\t_ = wait // r35 (TN-12)"
+  },
+  {
+   "id": "gm-r35-simulator-never-gives-up",
+   "file": "cmd/simulator/simulator.go",
+   "pkg": "./cmd/simulator/",
+   "test": "TestR35TemplateFailuresBackoff",
+   "find": "\tif f.n >= TEMPLATE_FAIL_LIMIT {",
+   "replace": "\tif false {"
+  },
+  {
+   "id": "gm-r35w2-hf3-tx-mismatch-off",
+   "file": "blockchain/blockchain.go",
+   "pkg": "./blockchain/",
+   "test": "TestR35TornTxReincludeRejected",
+   "find": "if !bytes.Equal(tx_data, cbl.Txs[i].Serialize()) {",
+   "replace": "if false && !bytes.Equal(tx_data, cbl.Txs[i].Serialize()) {",
+   "note": "R35 w2 storage: BC-01 pin: dropping the HF3 stored-bytes comparison lets a block re-include a tx whose stored copy is torn"
+  },
+  {
+   "id": "gm-r35w2-rewind-floor-off",
+   "file": "blockchain/blockchain.go",
+   "pkg": "./blockchain/",
+   "test": "TestR35RewindAtPruneFloorIsNoop",
+   "find": "if chain.Load_TOPO_HEIGHT()-int64(rewind_count) <= pruned_till {",
+   "replace": "if false && chain.Load_TOPO_HEIGHT()-int64(rewind_count) <= pruned_till {",
+   "note": "R35 w2 storage: BC-03 pin: the prune-floor refusal of Rewind_Chain"
+  },
+  {
+   "id": "gm-r35w2-rewind-floor-unpruned-off",
+   "file": "blockchain/blockchain.go",
+   "pkg": "./blockchain/",
+   "test": "TestR35RewindAtFloorIsNoop",
+   "find": "if chain.Load_TOPO_HEIGHT()-int64(rewind_count) <= pruned_till {",
+   "replace": "if chain.Load_TOPO_HEIGHT()-int64(rewind_count) < pruned_till-100 {",
+   "note": "R35 w2 storage: BC-03 pin (unpruned chain): a rewind below the floor is refused"
+  },
+  {
+   "id": "gm-r35w2-rewind-height1-break",
+   "file": "blockchain/blockchain.go",
+   "pkg": "./blockchain/",
+   "test": "TestR35RewindAtFloorIsNoop",
+   "find": "\t\tif r.Height == 1 {\n\t\t\tbreak\n\t\t}\n\t\trewinded++",
+   "replace": "\t\tif r.Height == 0 {\n\t\t\tbreak\n\t\t}\n\t\trewinded++",
+   "note": "R35 w2 storage: BC-03 pin: the height-1 stop that makes Rewind_Chain(1) at topo 1 a true-but-nothing no-op"
+  },
+  {
+   "id": "gm-r35w2-topo-write-propagate",
+   "file": "blockchain/blockchain.go",
+   "pkg": "./blockchain/",
+   "test": "TestR35TopoWriteFailureIgnored",
+   "find": "\t\t\t\tchain.Store.Topo_store.Write(int64(fix_bl.Height), fix_bl.GetHash(), fix_commit_version, int64(fix_bl.Height))\n",
+   "replace": "\t\t\t\tif werr := chain.Store.Topo_store.Write(int64(fix_bl.Height), fix_bl.GetHash(), fix_commit_version, int64(fix_bl.Height)); werr != nil {\n\t\t\t\t\tpanic(werr)\n\t\t\t\t}\n",
+   "note": "R35 w2 storage: BC-04 pin: the proposed fix (propagate the topo Write error) flips the pin; until it lands through the guard the ignored error is pinned"
+  },
+  {
+   "id": "gm-r35w2-reglag-24",
+   "file": "blockchain/miner_block.go",
+   "pkg": "./blockchain/",
+   "test": "TestR35RegistrationLagPin",
+   "find": "\t\tmax_topo -= 25",
+   "replace": "\t\tmax_topo -= 24",
+   "note": "R35 w2 storage: BC-05 / GT-B160 pin: the registration lag is exactly 25 topo"
+  },
+  {
+   "id": "gm-r35w2-reg-cache-off",
+   "file": "blockchain/miner_block.go",
+   "pkg": "./blockchain/",
+   "test": "TestR35RegistrationLagPin",
+   "find": "chain.cache_IsAddressHashValid.Add(fmt.Sprintf(\"%s\", hash), true) // set in cache",
+   "replace": "_ = hash // r35 mutation: no cache add",
+   "note": "R35 w2 storage: BC-05 pin: the positive-answer cache answers after a rewind below the registration"
+  },
+  {
+   "id": "gm-r35w2-template-reg-cap100",
+   "file": "blockchain/miner_block.go",
+   "pkg": "./blockchain/",
+   "test": "TestR35TemplateRegistrationsUncapped",
+   "find": "tx_hash_list_sorted := chain.Regpool.Regpool_List_TX() // hash of all tx expected to be included within this block , sorted by fees",
+   "replace": "tx_hash_list_sorted := chain.Regpool.Regpool_List_TX(); if len(tx_hash_list_sorted) > 100 { tx_hash_list_sorted = tx_hash_list_sorted[:100] }",
+   "note": "R35 w2 storage: BC-11 pin: the proposed 100 cap flips the pin (templates take every pending registration today)"
+  },
+  {
+   "id": "gm-r35w2-storecheck-full-guard-off",
+   "file": "tools/storecheck/main.go",
+   "pkg": "./tools/storecheck/",
+   "test": "TestR35StorecheckFullStoreGuard",
+   "find": "if gerr := refuse_live(*dir); gerr != nil {",
+   "replace": "if gerr := refuse_live(*dir); false && gerr != nil {",
+   "note": "R35 w2 storage: B344: --full must refuse a live store through the shared store guard"
+  },
+  {
+   "id": "gm-r35w2-storecheck-txwalk-torn-off",
+   "file": "tools/storecheck/main.go",
+   "pkg": "./tools/storecheck/",
+   "test": "TestR35StorecheckFullTornTxOutsideAnyBlock",
+   "find": "\t\t\tif len(raw) == 0 || derr != nil {\n\t\t\t\tadd(\"tx_file_torn\"",
+   "replace": "\t\t\tif false && (len(raw) == 0 || derr != nil) {\n\t\t\t\tadd(\"tx_file_torn\"",
+   "note": "R35 w2 storage: B344: the file walk reports a torn tx that no topo block lists"
+  },
+  {
+   "id": "gm-r35w2-storecheck-roundtrip-off",
+   "file": "tools/storecheck/main.go",
+   "pkg": "./tools/storecheck/",
+   "test": "TestR35StorecheckProofCutTx",
+   "find": "\treturn bytes.Equal(tx.Serialize(), raw)",
+   "replace": "\treturn len(tx.Serialize()) > 0 || len(raw) >= 0",
+   "note": "R35 w2 storage: B344: a proof-cut tx decodes with its txid; only the re-serialization compare finds it"
+  },
+  {
+   "id": "gm-r35w2-storecheck-hole-off",
+   "file": "tools/storecheck/main.go",
+   "pkg": "./tools/storecheck/",
+   "test": "TestR35StorecheckFullTopoHole",
+   "find": "\t\tif last_clean >= 0 {\n\t\t\tadd(\"topo_hole\"",
+   "replace": "\t\tif false && last_clean >= 0 {\n\t\t\tadd(\"topo_hole\"",
+   "note": "R35 w2 storage: B345 / BC-04: a lost topo write leaves a hole the full gate reports"
+  },
+  {
+   "id": "gm-r35w2-storecheck-placeholder-off",
+   "file": "tools/storecheck/main.go",
+   "pkg": "./tools/storecheck/",
+   "test": "TestR35StorecheckFullPlaceholders",
+   "find": "func (r record) placeholder() bool { return r.version != 0 && r.id == [32]byte{} }",
+   "replace": "func (r record) placeholder() bool { return false }",
+   "note": "R35 w2 storage: fastsync placeholders (zero id over a state version) are not problems"
+  },
+  {
+   "id": "gm-r35w2-storecheck-dup-off",
+   "file": "tools/storecheck/main.go",
+   "pkg": "./tools/storecheck/",
+   "test": "TestR35StorecheckFullTopoOrderRules",
+   "find": "add(\"topo_duplicate_id\", topo, r.id[:], fmt.Sprintf(\"also at topo %d\", t))",
+   "replace": "_ = t",
+   "note": "R35 w2 storage: B345: one block id in two topo records"
+  },
+  {
+   "id": "gm-r35w2-txcanon-observe-reg-off",
+   "file": "glue/txcanon/txcanon.go",
+   "pkg": "./glue/txcanon/",
+   "test": "TestR35ObserveRegistrationClasses",
+   "find": "\tif class := registration_class(tx); class != \"\" { // R35 B380: counted only, never refused\n\t\tblockRegNonCanonical[class].Inc()\n\t}\n",
+   "replace": "",
+   "note": "R35 w2 storage: CPT35-02: Observe counts non-canonical registrations in accepted blocks"
+  },
+  {
+   "id": "gm-r35w2-txcanon-identity-class",
+   "file": "glue/txcanon/txcanon.go",
+   "pkg": "./glue/txcanon/",
+   "test": "TestR35ObserveRegistrationClasses",
+   "find": "\t\tif bytes.Equal(enc, identityEncoding) {\n\t\t\treturn RegIdentity\n\t\t}\n",
+   "replace": "",
+   "note": "R35 w2 storage: CPT35-01/02: the x >= P identity class is attributed, not folded into alias_flag"
+  },
+  {
+   "id": "gm-r35w2-derod-endian-off",
+   "file": "cmd/derod/endian_guard_r35.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35EndianRefusal",
+   "find": "\tif !little {",
+   "replace": "\tif false && !little {",
+   "note": "R35 w2 storage: GL35-05: a big-endian build is refused"
+  },
+  {
+   "id": "gm-r35w2-derod-endian-call-off",
+   "file": "cmd/derod/main.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR35EndianRefusalFirstInMain",
+   "find": "\trefuse_big_endian() // R35 GL35-05: a big-endian build computes a different PoW hash\n",
+   "replace": "",
+   "note": "R35 w2 storage: GL35-05: the refusal runs first in main"
+  },
+  {
+   "id": "gm-r35w2-astrobwt-be-stride-fix",
+   "file": "astrobwt/astrobwtv3/pow.go",
+   "pkg": "./astrobwt/astrobwtv3/",
+   "test": "TestR35AstroBWTv3BigEndianStride",
+   "find": "binary.LittleEndian.PutUint32(s[i<<1:], uint32(c))",
+   "replace": "binary.LittleEndian.PutUint32(s[i<<2:], uint32(c))",
+   "note": "R35 w2 storage: GL35-05 pin: the 2-byte stride source line is pinned until the disclosure's fix lands through the guard"
+  },
+  {
+   "id": "gm-r35-tn-reserved-node2-gone",
+   "file": "testnet/isolate.go",
+   "pkg": "./testnet/",
+   "test": "TestR35ReservedCoversHostServices",
+   "find": "\t20100: \"node 2 getwork\", 20101: \"node 2 reserved\", 20102: \"node 2 RPC\", 21011: \"node 2 p2p\",\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35-tn-wallet-ranges-gone",
+   "file": "testnet/isolate.go",
+   "pkg": "./testnet/",
+   "test": "TestR35ReservedCoversHostServices",
+   "find": "\t\t\tReservedPorts[p] = why + \" (playbook wallet RPC range)\"",
+   "replace": "\t\t\t_ = why"
+  },
+  {
+   "id": "gm-r35-tn-up-no-stop-on-fail",
+   "file": "testnet/gt-testnet/main.go",
+   "pkg": "./testnet/gt-testnet/",
+   "test": "TestR35UpPartialFailureStopsStarted",
+   "find": "\t\tif left := stopStarted(recs, wait, \"failed up\", stdout); left > 0 {",
+   "replace": "\t\tif left := 0; left > 0 {"
+  },
+  {
+   "id": "gm-r35-tn-up-no-incremental-state",
+   "file": "testnet/gt-testnet/main.go",
+   "pkg": "./testnet/gt-testnet/",
+   "test": "TestR35UpPartialFailureStopsStarted",
+   "find": "\t\tif err := saveState(dir, recs); err != nil { // after EVERY start: down can always find what is running\n\t\t\treturn fail(1, err)\n\t\t}\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35-tn-up-notready-keeps-nodes",
+   "file": "testnet/gt-testnet/main.go",
+   "pkg": "./testnet/gt-testnet/",
+   "test": "TestR35UpNotReadyStopsNodes",
+   "find": "\t\t\treturn fail(3, fmt.Errorf(\"not every node answered GetInfo testnet=true in %d s\", wait))",
+   "replace": "\t\t\treturn 3"
+  },
+  {
+   "id": "gm-r35-tn-stock-keeps-nat",
+   "file": "testnet/gt-testnet/main.go",
+   "pkg": "./testnet/gt-testnet/",
+   "test": "TestR35UpNotReadyStopsNodes",
+   "find": "\t\tif a == \"--p2p-nat\" || strings.HasPrefix(a, \"--p2p-nat=\") {\n\t\t\tcontinue\n\t\t}\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35-tn-producer-cpu-uncapped",
+   "file": "testnet/gt-testnet/main.go",
+   "pkg": "./testnet/gt-testnet/",
+   "test": "TestR35Producer",
+   "find": "\tif cpuMax < 1 || cpuMax > MaxProducerCPU {",
+   "replace": "\tif cpuMax < 1 {"
+  },
+  {
+   "id": "gm-r35-tn-producer-threads",
+   "file": "testnet/gt-testnet/main.go",
+   "pkg": "./testnet/gt-testnet/",
+   "test": "TestR35Producer",
+   "find": "\"--mining-threads=1\",\n\t\t\"--cpu-max=\"",
+   "replace": "\"--mining-threads=4\",\n\t\t\"--cpu-max=\""
+  },
+  {
+   "id": "gm-r35-tn-down-skips-producer",
+   "file": "testnet/gt-testnet/main.go",
+   "pkg": "./testnet/gt-testnet/",
+   "test": "TestR35Producer",
+   "find": "\tproduceStop(dir, \"\", wait, stdout, stderr) // the producers first",
+   "replace": "\t// produceStop(dir, \"\", wait, stdout, stderr) // the producers first"
+  },
+  {
+   "id": "gm-r35-tn-difficulty-env-dropped",
+   "file": "testnet/gt-testnet/main.go",
+   "pkg": "./testnet/gt-testnet/",
+   "test": "TestR35DifficultyEnvSameOnEveryNode",
+   "find": "\t\trecs[i].Env = append(recs[i].Env, DifficultyEnv(difficulty)...)\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35-tn-star-hub-not-v6",
+   "file": "testnet/isolate.go",
+   "pkg": "./testnet/",
+   "test": "TestR35PlanStarDistinctRemoteIPs",
+   "find": "\tnodes[1].P2P = hp6(first + Stride + OffP2P)\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35-tn-forbidden-node2-store",
+   "file": "testnet/isolate.go",
+   "pkg": "./testnet/",
+   "test": "TestR35ForbiddenDirNode2Store",
+   "find": "\t\tif part == \"node2\" && i+1 < len(parts) && parts[i+1] == \"data\" {",
+   "replace": "\t\tif part == \"node2\" && i+1 < len(parts) && parts[i+1] == \"no-such-dir\" {"
+  },
+  {
+   "id": "gm-r35-getwork-testnet-default-public",
+   "file": "cmd/derod/rpc/bind_policy.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR35GetworkDefaultBindLoopbackOffMainnet",
+   "find": "\treturn fmt.Sprintf(\"127.0.0.1:%d\", port)\n}",
+   "replace": "\treturn fmt.Sprintf(\"0.0.0.0:%d\", port)\n}"
+  },
+  {
+   "id": "gm-r35-tn-star-leaf-dials-hub",
+   "file": "testnet/isolate.go",
+   "pkg": "./testnet/",
+   "test": "TestR35PlanStarDistinctRemoteIPs",
+   "find": "\t\tnodes[i].Peers = []string{nodes[i].Sink}\n",
+   "replace": "\t\tnodes[i].Peers = []string{nodes[0].P2P}\n"
+  },
+  {
+   "id": "gm-r35-tn-node-start-no-check",
+   "file": "testnet/gt-testnet/main.go",
+   "pkg": "./testnet/gt-testnet/",
+   "test": "TestR35NodeStopStart",
+   "find": "\tif p := testnet.Check(r.Argv, r.Env); len(p) > 0 || r.Derod == \"\" {",
+   "replace": "\tif p := []string{}; r.Derod == \"\" {"
+  },
+  {
+   "id": "gm-r35-tn-node-start-twice",
+   "file": "testnet/gt-testnet/main.go",
+   "pkg": "./testnet/gt-testnet/",
+   "test": "TestR35NodeStopStart",
+   "find": "\tif owns(*r) {\n\t\tfmt.Fprintf(stderr, \"%s is already running (pid %d)\\n\", r.Name, r.Pid)",
+   "replace": "\tif false {\n\t\tfmt.Fprintf(stderr, \"%s is already running (pid %d)\\n\", r.Name, r.Pid)"
+  },
+  {
+   "id": "gm-r35-v5-cap-n-off",
+   "file": "gametheory/contracts/r35/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35PoolV5SoloWalkAndCap",
+   "find": "158 LET cp = 100 / LOAD(\"nc\" + ITOA(e))\n",
+   "replace": "158 LET cp = LOAD(\"cap\")\n"
+  },
+  {
+   "id": "gm-r35-v5-cap-two-off",
+   "file": "gametheory/contracts/r35/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35PoolV5TwoMembersCap",
+   "find": "157 IF 100 / LOAD(\"nc\" + ITOA(e)) <= cp THEN GOTO 160\n",
+   "replace": "157 GOTO 160\n"
+  },
+  {
+   "id": "gm-r35-v5-walk-one-step",
+   "file": "gametheory/contracts/r35/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35PoolV5SoloWalkAndCap",
+   "find": "311 LET pay = ws * LOAD(\"pfee\")\n",
+   "replace": "311 LET pay = LOAD(\"pfee\")\n"
+  },
+  {
+   "id": "gm-r35-v5-wmax-off",
+   "file": "gametheory/contracts/r35/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35PoolV5WmaxAndPcap",
+   "find": "300 LET ws = LOAD(\"wmax\")\n",
+   "replace": "300 LET ws = ws\n"
+  },
+  {
+   "id": "gm-r35-v5-pcap-cut-off",
+   "file": "gametheory/contracts/r35/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35PoolV5WmaxAndPcap",
+   "find": "308 LET ws = (lim - fget(\"Fp\", e)) / LOAD(\"pfee\")\n",
+   "replace": "308 LET ws = ws\n"
+  },
+  {
+   "id": "gm-r35-v5-steps-not-reset",
+   "file": "gametheory/contracts/r35/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35PoolV5SoloWalkAndCap",
+   "find": "304 STORE(wk, 0)\n",
+   "replace": "304 STORE(wk, ws)\n"
+  },
+  {
+   "id": "gm-r35-v5-sunset-dorm-off",
+   "file": "gametheory/contracts/r35/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35PoolV5Sunset",
+   "find": "50 IF LOAD(\"lastc\") + LOAD(\"dorm\") > BLOCK_HEIGHT() / LOAD(\"epochlen\") THEN GOTO 900\n",
+   "replace": "50 IF 0 == 1 THEN GOTO 900\n"
+  },
+  {
+   "id": "gm-r35-v5-sunset-owner-off",
+   "file": "gametheory/contracts/r35/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35PoolV5Sunset",
+   "find": "30 IF LOAD(\"owner\") != SIGNER() THEN GOTO 900\n40 IF BLOCK_HEIGHT() < (e + 5)",
+   "replace": "30 IF 0 == 1 THEN GOTO 900\n40 IF BLOCK_HEIGHT() < (e + 5)"
+  },
+  {
+   "id": "gm-r35-v5-sunset-window-off",
+   "file": "gametheory/contracts/r35/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35PoolV5Sunset",
+   "find": "40 IF BLOCK_HEIGHT() < (e + 5) * LOAD(\"epochlen\") + LOAD(\"grace\") THEN GOTO 900\n50 IF LOAD(\"lastc\")",
+   "replace": "40 IF 0 == 1 THEN GOTO 900\n50 IF LOAD(\"lastc\")"
+  },
+  {
+   "id": "gm-r35-v5-lastc-off",
+   "file": "gametheory/contracts/r35/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35PoolV5Sunset",
+   "find": "194 STORE(\"lastc\", e)\n",
+   "replace": "194 STORE(\"lastc\", LOAD(\"lastc\"))\n"
+  },
+  {
+   "id": "gm-r35-v5-fine-base-off",
+   "file": "gametheory/contracts/r35/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35PoolV5FineWeights",
+   "find": "90 LET s = 10000 * s / LOAD(\"S\")\n",
+   "replace": "90 LET s = 100 * s / LOAD(\"S\")\n"
+  },
+  {
+   "id": "gm-r35-v5-pf-bound-off",
+   "file": "gametheory/contracts/r35/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35PoolV5InstallAndBounds",
+   "find": "17 IF PF < 500 || PF > 20000 THEN GOTO 900\n",
+   "replace": "17 IF PF > 20000 THEN GOTO 900\n"
+  },
+  {
+   "id": "gm-r35-v35-start-anchor-off",
+   "file": "gametheory/contracts/r35/gt_audit_v35.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35AuditV34RA101ShiftedParse",
+   "find": "115 IF q != 112 + hvl(h) THEN GOTO 900\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35-at4-juror-cut-kept",
+   "file": "gametheory/contracts/r34/gt_attest_v4.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35AttestV4Random",
+   "find": "310 STORE(\"st\" + who, st + w - cut)\n",
+   "replace": "310 STORE(\"st\" + who, st + w)\n"
+  },
+  {
+   "id": "gm-r35-at4-treasury-ignores-paid",
+   "file": "gametheory/contracts/r34/gt_attest_v4.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35AttestV4Random",
+   "find": "420 STORE(\"treasury\", LOAD(\"treasury\") + LOAD(p + \"cuts\") - LOAD(p + \"paid\"))\n",
+   "replace": "420 STORE(\"treasury\", LOAD(\"treasury\") + LOAD(p + \"cuts\"))\n"
+  },
+  {
+   "id": "gm-r35-at4-owed-not-debited",
+   "file": "gametheory/contracts/r34/gt_attest_v4.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35AttestV4Exhaustive",
+   "find": "100 STORE(\"owed\", LOAD(\"owed\") - d)\n",
+   "replace": "100 STORE(\"owed\", LOAD(\"owed\"))\n"
+  },
+  {
+   "id": "gm-r35-at4-tie-burn-short",
+   "file": "gametheory/contracts/r34/gt_attest_v4.bas",
+   "pkg": "./dvm/",
+   "test": "TestR35AttestV4Exhaustive",
+   "find": "289 STORE(\"burned\", LOAD(\"burned\") + tx + n * tx)\n",
+   "replace": "289 STORE(\"burned\", LOAD(\"burned\") + tx)\n"
+  },
+  {
+   "id": "gm-r35-persist-init-off",
+   "file": "p2p/controller.go",
+   "pkg": "./p2p/",
+   "test": "TestR35PersistStartedInEveryDialMode",
+   "find": "\tgo persist_loop(PERSIST_EVERY, Exit_Event, persist_state)     // R35 B368 (P2P-06): periodic save in EVERY dial mode\n",
+   "replace": ""
+  },
+  {
+   "id": "gm-r35-persist-loop-nosave",
+   "file": "p2p/controller.go",
+   "pkg": "./p2p/",
+   "test": "TestR35PersistLoopFires",
+   "find": "\t\tcase <-t.C:\n\t\t\tsave()\n",
+   "replace": "\t\tcase <-t.C:\n"
+  },
+  {
+   "id": "gm-r35-storecheck-tipslack-depth",
+   "find": "\t\tif p.Kind == \"block_missing\" && p.Topo >= rep.Records-slack {",
+   "replace": "\t\tif p.Kind == \"block_missing\" {",
+   "file": "tools/storecheck/main.go",
+   "pkg": "./tools/storecheck/",
+   "test": "TestR35StorecheckTipSlackCloneRace"
+  },
+  {
+   "id": "gm-r35-storecheck-tipslack-kind",
+   "find": "\t\tif p.Kind == \"block_missing\" && p.Topo >= rep.Records-slack {",
+   "replace": "\t\tif p.Topo >= rep.Records-slack {",
+   "file": "tools/storecheck/main.go",
+   "pkg": "./tools/storecheck/",
+   "test": "TestR35StorecheckTipSlackCloneRace"
+  },
+  {
+   "id": "gm-r35-storecheck-tipslack-wired",
+   "find": "\tapply_tip_slack(&rep, *slack)\n",
+   "replace": "",
+   "file": "tools/storecheck/main.go",
+   "pkg": "./tools/storecheck/",
+   "test": "TestR35StorecheckTipSlackCloneRace"
+  },
+  {
+   "id": "gm-r35-heavy-refusals-prereg",
+   "file": "p2p/heavy_preregister_r35.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR29LazyFamiliesOnAFreshPage",
+   "find": "\t\tmetrics.Set.GetOrCreateCounter(`p2p_heavy_refusals_total{limit=\"` + limit + `\"}`)\n",
+   "replace": "\t\t_, _ = limit, metrics.Set\n"
+  },
+  {
+   "id": "gm-r35-storeguard-testbin-counted",
+   "file": "tools/internal/storeguard/storeguard.go",
+   "pkg": "./tools/internal/storeguard/",
+   "test": "TestR35StoreguardGoTestBinaryIsNotANode",
+   "find": "\tif isGoTestBinary(b, argv[1:]) {\n\t\treturn false\n\t}\n",
+   "replace": "\tif false && isGoTestBinary(b, argv[1:]) {\n\t\treturn false\n\t}\n",
+   "note": "R35 run 11 D-45: a go test binary (derod.test -test.*) counted as a node makes every guard test fail closed while cmd/derod tests run"
+  },
+  {
+   "id": "gm-r35-storeguard-testbin-noflag",
+   "file": "tools/internal/storeguard/storeguard.go",
+   "pkg": "./tools/internal/storeguard/",
+   "test": "TestR35StoreguardGoTestBinaryIsNotANode",
+   "find": "\t\tif strings.HasPrefix(a, \"-test.\") {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}",
+   "replace": "\t\tif strings.HasPrefix(a, \"-test.\") {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn true\n}",
+   "note": "R35 D-45: the name alone must not exempt a process; a derod.test without -test.* flags stays a node (fail closed)"
   }
  ]
 }

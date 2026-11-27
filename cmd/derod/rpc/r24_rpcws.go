@@ -145,13 +145,11 @@ func (t *abuse_table) charge(key string, tokens int, now time.Time) (abuse_verdi
 		return abuse_banned, e.banned_until.Sub(now)
 	}
 	var g *abuse_entry
-	if !trusted_locked(e, now) {
+	trusted := trusted_locked(e, now)
+	if !trusted {
 		g = t.agg_locked(e, now)
 	}
-	rate, burst := t.rate, t.burst
-	if e.overflow {
-		rate, burst = rate*ABUSE_OVERFLOW_SCALE, burst*ABUSE_OVERFLOW_SCALE
-	}
+	rate, burst := t.bucket_locked(e, trusted) // r35: the fresh-key burst as in admit_items (r35_rpc_cost.go)
 	refill(e, rate, burst, now)
 	cost := float64(tokens)
 	short, short_rate := cost-e.tokens, rate

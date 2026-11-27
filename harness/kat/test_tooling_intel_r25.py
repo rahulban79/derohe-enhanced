@@ -33,7 +33,7 @@
   python3 -I harness/kat/test_tooling_intel_r25.py
 Exit 0 all ok · 3 a KAT failed · 4 a mutation was not caught (or was INVALID: the mutant did not load).
 """
-import hashlib, importlib.util, json, shutil, subprocess, sys, tempfile
+import hashlib, importlib.util, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 HARNESS = Path(__file__).resolve().parent.parent
@@ -223,14 +223,19 @@ def ti10(T, mirror_mod=None):
         (src / 'c.md').write_text(f'a home path {HOME_PLANT} the stand-in scrubber does not remove\n')
         (repo / 'harness' / 'intel').mkdir(parents=True)
         shutil.copy2(SRC, repo / 'harness' / 'intel' / 'tooling_intel.py')
+        # R35 B375: tooling_intel and sync_mirror read the shared recogniser (harness/kit/privkit.py)
+        (repo / 'harness' / 'kit').mkdir(parents=True)
+        shutil.copy2(ROOT / 'harness' / 'kit' / 'privkit.py', repo / 'harness' / 'kit' / 'privkit.py')
         scrub = d / 'scrub.py'
         scrub.write_text(STAND_IN_SCRUB)
         tools = d / 'tools'
         tools.mkdir()
         shutil.copy2(BACKUP_SH, tools / 'backup_memory.sh')
         shutil.copy2(mirror_mod or MIRROR_PY, tools / 'sync_mirror.py')
+        # R35 B375 (FX-11): the stand-in scrubber prints no report line, which now refuses every file unless allowed
         r1 = subprocess.run(['bash', str(tools / 'backup_memory.sh'), '--src', str(src), '--dest', str(dest), '--repo', str(repo),
-                             '--pubscrub', str(scrub)], capture_output=True, text=True, timeout=120)
+                             '--pubscrub', str(scrub)], capture_output=True, text=True, timeout=120,
+                            env=dict(os.environ, DERO_MIRROR_ALLOW_UNMEASURED='1'))
         stamps = sorted(p.name for p in dest.iterdir() if p.is_dir()) if dest.exists() else []
         out['stamp'] = len(stamps) == 1 and (dest / 'LATEST').read_text().strip() == stamps[0] \
             and len((dest / stamps[0] / 'MANIFEST.sha256').read_text().splitlines()) == 5

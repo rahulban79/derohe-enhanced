@@ -20,6 +20,7 @@ NAMES = ['test_a.py', 'test_b.py', 'test_c.py', 'test_d.py']
 
 def run(src, rcs, hang=None):
     fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == 's3k_kats')
+    pool = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == 'kat_pool')   # R35 B370
     events, ran = [], []
     with tempfile.TemporaryDirectory(prefix='s3kall-') as d:
         h = Path(d) / 'harness'
@@ -37,8 +38,9 @@ def run(src, rcs, hang=None):
               'event': lambda stage, status, **k: events.append((stage, status, k)),
               'finish': lambda code: (_ for _ in ()).throw(SystemExit(code)),
               '_hangkit': lambda: None, '_stepbudget': lambda: None, 'ab_census': lambda: {}, 'contention_factor': lambda c: 1.0,
-              'step_timeout': lambda *a: 30, 'sh': None, 'fence_check': lambda *a: [], 'run_step': run_step}
-        exec(compile(ast.Module(body=[fn], type_ignores=[]), str(FBV), 'exec'), ns)   # noqa: S102 — this repo's own code
+              'step_timeout': lambda *a: 30, 'sh': None, 'fence_check': lambda *a: [], 'run_step': run_step,
+              'kat_jobs': lambda *a, **k: 1, 'KAT_SERIAL': ()}   # R35 B370: the serial pool (jobs 1)
+        exec(compile(ast.Module(body=[pool, fn], type_ignores=[]), str(FBV), 'exec'), ns)   # noqa: S102 — this repo's own code
         try:
             ns['s3k_kats']()
             code = 0

@@ -225,8 +225,11 @@ def ik51(base, tmp):
     diff = ('@@ -10,0 +20,3 @@ func old() {\n+\tcpu_throttle(&throttle_start)\n+\t// doc comment of the next func is long\n'
             '+func next_one() {\n@@ -40,0 +60,2 @@\n+func short() {\n+\treturn a_much_longer_line_than_the_declaration\n')
     segs = L.hunk_segments(diff)
-    want_segs = [[(20, 'cpu_throttle(&throttle_start)'), (21, '// doc comment of the next func is long')],
-                 [(22, 'func next_one() {')], [(60, 'func short() {'), (61, 'return a_much_longer_line_than_the_declaration')]]
+    # R35: the next func's doc comment travels with it (left behind, it was the previous func's longest line and
+    # credited a citation past that func's closing brace: G16 lost UnBan_Address after B352)
+    want_segs = [[(20, 'cpu_throttle(&throttle_start)')],
+                 [(21, '// doc comment of the next func is long'), (22, 'func next_one() {')],
+                 [(60, 'func short() {'), (61, 'return a_much_longer_line_than_the_declaration')]]
     f = tmp / 'dup.go'
     body = ['x'] * 70
     body[4] = '\tcpu_throttle(&throttle_start)'          # line 5: the file's FIRST copy
@@ -239,8 +242,10 @@ def ik51(base, tmp):
     seg_dup = [(20, 'cpu_throttle(&throttle_start)')]
     c_dup = L.cite_segment(seg_dup, near, longq)
     c_decl = L.cite_segment(segs[2], near, longq)
-    ok = segs == want_segs and c_dup and c_dup['line'] == 20 and c_decl and c_decl['line'] == 60
-    return ok, f'segs {segs == want_segs} dup {c_dup and c_dup["line"]} decl {c_decl and c_decl["line"]}'
+    c_doc = L.cite_segment(segs[1], near, longq)          # R35: the declaration, not its (longer) doc comment
+    ok = (segs == want_segs and c_dup and c_dup['line'] == 20 and c_decl and c_decl['line'] == 60
+          and c_doc and c_doc['line'] == 22)
+    return ok, f'segs {segs == want_segs} dup {c_dup and c_dup["line"]} decl {c_decl and c_decl["line"]} doc {c_doc and c_doc["line"]}'
 
 
 KATS = [('IK47', ik47), ('IK48', ik48), ('IK49', ik49), ('IK50', ik50), ('IK51', ik51)]
@@ -298,7 +303,9 @@ MUTATIONS = [
     ('IK50', 'gates', "    near = abs(rg['gpu_busy_fraction'] - BIND_GPU_BUSY) <= BIND_MARGIN", "    near = False",
      'a marginal binding label is not named'),
     ('IK51', 'ld', "            if l.startswith('+func ') and cur:", "            if False and cur:", 'hunks are not split at added funcs'),
-    ('IK51', 'ld', "    first = [seg[0]] if seg and seg[0][1].startswith('func ') else []", "    first = []",
+    ('IK51', 'ld', "                while k and (cur[k - 1][1] == '' or cur[k - 1][1].startswith('//')):", "                while False:",
+     'R35: the next func\'s doc comment stays in the previous segment'),
+    ('IK51', 'ld', "    first = [x for x in seg if x[1].startswith('func ')][:1]   # R35: the doc comment may now lead the segment", "    first = []",
      'a func segment cites its longest line instead of its declaration'),
     ('IK51', 'ld', "    return lambda cand, ln: M.anchor_near(f, cand, ln, window=SEG_WINDOW)",
      "    return lambda cand, ln: M.anchor(f, cand, full_line=True)", 'a repeated line is cited at its first copy in the file'),

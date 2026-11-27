@@ -219,7 +219,7 @@ rebuild_tx:
 		}
 
 		// decode sender (our) balance now, it might have been updated
-		balance := w.DecodeEncryptedBalanceNow(ebalances_list[witness_index[0]])
+		balance := w.DecodeEncryptedBalance_SCID(transfers[t].SCID, ebalances_list[witness_index[0]], w.account.Balance_Mature) // r35: a token is not supply-bound
 
 		//fmt.Printf("t %d scid %s  balance %d\n", t, transfers[t].SCID, balance)
 

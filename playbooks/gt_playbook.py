@@ -32,8 +32,35 @@ from gtlib import arg_s, arg_u, banguard, rpc_call  # noqa: E402
 MINERS = ['m1', 'm2', 'm3']
 ROLES = MINERS + ['sponsor', 'chal', 'j1', 'j2', 'j3', 'u1', 'u2']
 CPU_MAX = {'m1': 90, 'm2': 50, 'm3': 20}
+# R35 GT-B134: on the isolated testnet the miners ARE the block producer next to the mainnet node: one thread each at a
+# low duty (a harness function, not miner-performance work; the sim's difficulty is 1, the testnet's floor 10,000)
+CPU_MAX_TESTNET = {'m1': 25, 'm2': 10, 'm3': 10}
 CONTRACTS = {'attest': 'gt_attest.bas', 'service': 'gt_service.bas', 'prize': 'gt_prize.bas'}
 FUND = {'sponsor': 30, 'chal': 30, 'j1': 10, 'j2': 10, 'j3': 10, 'u1': 10, 'u2': 10, 'm2': 0, 'm3': 0}  # DERO
+
+
+def register_pow_args(network, progress=None):
+    """the gt-wallet register flags of network: the registration PoW is ground (one thread, nice 15) off the sim, with
+    the attempt counter in `progress` (liveness = work: a stallwatch counter, not a heartbeat). Pure."""
+    if network != 'testnet':
+        return []
+    return ['--pow-threads', '1'] + (['--progress', str(progress)] if progress else [])
+
+
+# R35 GT-B134 (measured 2026-11-25 on the shared host, load average ~70 on 20 cores): one grinding thread at nice 15
+# made ~2,500-3,000 attempts/s, and the 3-zero-byte txid needs 2^24 = 16.8 M attempts on average (~1.5-1.9 h), so the
+# 300 s gt-wallet limit killed every testnet registration. A testnet register gets 6 h; everything else keeps 300 s.
+REGISTER_TIMEOUT_TESTNET_S = 6 * 3600
+
+
+def gtw_timeout(network, cmd):
+    """the subprocess timeout (s) of one gt-wallet call. Pure."""
+    return REGISTER_TIMEOUT_TESTNET_S if network == 'testnet' and cmd == 'register' else 300
+
+
+def cpu_max(network, n):
+    """the --cpu-max of miner n on network. Pure."""
+    return (CPU_MAX_TESTNET if network == 'testnet' else CPU_MAX)[n]
 
 
 class Playbook:
@@ -83,7 +110,8 @@ class Playbook:
         argv = [str(gtlib.BIN / 'gt-wallet'), *args, '--file', str(self.wdir / f'{name}.db')]
         if self.net['testnet']:
             argv.append('--testnet')
-        r = subprocess.run(['nice', '-n', '15'] + argv, capture_output=True, text=True, env=env, timeout=300)
+        r = subprocess.run(['nice', '-n', '15'] + argv, capture_output=True, text=True, env=env,
+                           timeout=gtw_timeout(self.a.network, args[0]))
         if r.returncode != 0:
             raise RuntimeError(f'gt-wallet {args[0]} {name}: {r.stderr.strip()[-300:]}')
         return json.loads(r.stdout.strip().splitlines()[-1])
@@ -141,18 +169,22 @@ class Playbook:
         if self.a.network == 'mainnet':
             self.run.event('chain_skip', note='mainnet: the user runs derod; read-only use of 127.0.0.1:10102')
             return
-        if self.a.network == 'testnet' and not self.a.dry_run:
-            # r34 INF-P8: this path used to fall through and start gt-simulator under the testnet label (with
-            # --http-address=None, NETWORKS['testnet']['explorer']); GT-B2 is CLOSED (D-GT-26), there is no gt-derod
-            raise SystemExit('--network testnet: the playbook does not start the isolated testnet itself; start it with '
-                             '`gt-testnet up` (testnet/gt-testnet, INF-P10), use --network sim, or --dry-run for the plan')
         if self.a.network == 'testnet':
-            # r34 INF-P10: the isolated testnet is testnet/gt-testnet (node0 RPC = NETWORKS['testnet']['daemon'])
-            cmd = [str(gtlib.BIN / 'gt-testnet'), 'up', f'--dir={gtlib.GT_HOME}/gt-testnet', f'--derod={gtlib.BIN / "derod"}',
-                   '--nodes=2', f"--port={int(self.net['getwork'].rsplit(':', 1)[1])}"]
+            # r34 INF-P8: this path once fell through and started gt-simulator under the testnet label. R35 GT-B134
+            # (GT-B2 reopened, TN-03): the isolated testnet is testnet/gt-testnet, started OUTSIDE the playbook (its
+            # nodes outlive one run); the playbook adopts it only when node0 answers testnet=true, and never starts or
+            # stops a derod. The registration miner mines to the genesis-registered key (testnet_genesis_address).
+            cmd = [str(gtlib.BIN / 'gt-testnet'), 'up', f'--dir={gtlib.GT_HOME}/gt-testnet', f'--derod={gtlib.BIN / "gt-derod"}',
+                   '--nodes=3', '--topology=star', f"--port={int(self.net['getwork'].rsplit(':', 1)[1])}"]
             self.run.event('testnet_plan', cmd=' '.join(cmd), note='isolated testnet (exclusive peering, loopback); stop: gt-testnet down --dir ...')
             if self.a.dry_run:
                 return
+            info = gtlib.require_network(self.net['daemon'], 'testnet')
+            g = gtlib.testnet_genesis_address(self.net['daemon'])
+            banguard.assert_allowed(g, 'genesis')
+            self.run.state['genesis'] = g
+            self.run.mark('chain', height=int(info.get('height', 0)), adopted='gt-testnet')
+            return
         if self.run.done('chain') and self.chain_alive():
             return
         data = self.run.dir / 'chain'
@@ -219,8 +251,10 @@ class Playbook:
         gtlib.start_proc(self.run, 'boot-miner', [str(gtlib.miner_exe(self.a.network)), f"--wallet-address={self.run.state['genesis']}",
                                                   f"--daemon-rpc-address={self.net['getwork']}", '--mining-threads=1', '--testnet',
                                                   '--node-rpc-address=off', '--cpu-max=30'])
+        # R35 GT-B134 (measured on the testnet 2026-11-25: 'TX doesn't solve Pow'): only the simulator accepts an
+        # unground registration; a real derod --testnet pool demands the 3-zero-byte txid (gt-wallet --pow-threads)
         for n in todo:
-            self.gtw('register', '--daemon', self.net['daemon'], name=n)
+            self.gtw('register', '--daemon', self.net['daemon'], *register_pow_args(self.a.network, self.run.dir / f'register-{n}.progress'), name=n)
         t0 = time.time()
         while [n for n in todo if not self.registered(self.addr(n))]:
             if time.time() - t0 > 300:
@@ -252,7 +286,7 @@ class Playbook:
         for n in MINERS:
             argv = [str(gtlib.miner_exe(self.a.network)), f'--wallet-address={self.addr(n) if n in self.run.state["wallets"] else "<" + n + ">"}',
                     f"--daemon-rpc-address={self.net['getwork'] or '<user node getwork>'}", '--mining-threads=1',
-                    f'--cpu-max={CPU_MAX[n]}', '--node-rpc-address=off'] + (['--testnet'] if self.net['testnet'] else [])
+                    f'--cpu-max={cpu_max(self.a.network, n)}', '--node-rpc-address=off'] + (['--testnet'] if self.net['testnet'] else [])
             if n in self.run.state['wallets']:
                 banguard.assert_allowed(self.addr(n), f'miner {n}')
             if self.a.network == 'mainnet':

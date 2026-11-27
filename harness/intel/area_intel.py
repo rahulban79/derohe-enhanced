@@ -324,14 +324,23 @@ def pin_round(reg, rid, recs):
     return ', '.join(made)
 
 
+def _round_info(root):
+    """R35 B372 (HT-13): kit/roundtracks.round_info of `root`'s registry (the one current-round lookup), loaded from
+    `root`'s harness/kit/ or this module's own harness/kit/ (a KAT copy); None when neither has the kit."""
+    import importlib.util
+    for f in (Path(root) / 'harness/kit/roundtracks.py', Path(HARNESS) / 'kit/roundtracks.py'):
+        if f.is_file():
+            spec = importlib.util.spec_from_file_location(f'roundtracks_for_{__name__}_{abs(hash(str(f)))}', f)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            return m.round_info(root=root)
+    return None
+
+
 def current_round(root):
-    try:
-        rr = json.loads(paths(root)['round'].read_text())
-    except (OSError, ValueError):
-        return None, {}
-    cur = rr.get('current')
-    ent = next((r for r in rr.get('rounds', []) if r.get('id') == cur), {})
-    return cur, ent.get('tracks') or {}
+    """(current id, its tracks) or (None, {}). R35 B372 (HT-13): an adapter over kit/roundtracks.round_info."""
+    info = _round_info(root)
+    return (info['id'], info['tracks']) if info and info['id'] else (None, {})
 
 
 def stale_exempt(m, tracks):
@@ -2274,10 +2283,10 @@ def pin_ownership_all(root, rids=None):
     order = round_order(reg)
     todo = rids or (order[:order.index(cur)] if cur in order else [])
     commits = subprocess.run(['git', '-C', str(root), 'log', '--format=%H', '--', 'harness/areas.json'],
-                             capture_output=True, text=True).stdout.split()
+                             capture_output=True, text=True, timeout=300).stdout.split()
     log = []
     for c in commits:
-        b = subprocess.run(['git', '-C', str(root), 'show', f'{c}:harness/areas.json'], capture_output=True, text=True)
+        b = subprocess.run(['git', '-C', str(root), 'show', f'{c}:harness/areas.json'], capture_output=True, text=True, timeout=300)
         if b.returncode == 0:
             log.append((c, json.loads(b.stdout)))
     at = booked_at(log)

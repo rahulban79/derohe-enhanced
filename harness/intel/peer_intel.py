@@ -1302,6 +1302,12 @@ def write_atomic(path, text):
     os.replace(tmp, p)
 
 
+def detector_map(rep):
+    """R35 B341 (FX35-05): {detector id: {'g': grade, 'n': findings}} for the series row, so the history says WHICH
+    detector fired in a capture, not only how many (peer_series kept only the OBSERVED / ANOMALY counts). Pure."""
+    return {d['id']: {'g': d.get('grade'), 'n': len(d.get('findings') or [])} for d in rep.get('detectors') or [] if d.get('id')}
+
+
 def run(cap_dir, priv, log_paths, root=ROOT, out_dir=None):
     out_dir = Path(out_dir or (Path(root) / 'harness' / 'runtime'))
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1337,7 +1343,8 @@ def run(cap_dir, priv, log_paths, root=ROOT, out_dir=None):
                             'latency_median_ms': k['latency_median_ms'], 'versions': k['versions'], 'v2_seen_7d': k['v2_seen_7d'],
                             'bans_listed': k['bans_listed'], 'first_relay_top_share': k['first_relay_top_share'],
                             'netgroups': k['netgroups'], 'observed': k['observed'], 'anomaly': k['anomaly'],
-                            'handshake_failures': k['handshake_failures'], 'active': sorted(p['peer'] for p in rep['peers'])}) + '\n')
+                            'handshake_failures': k['handshake_failures'], 'active': sorted(p['peer'] for p in rep['peers']),
+                            'detectors': detector_map(rep)}) + '\n')
     return rep, capf, logxf
 
 

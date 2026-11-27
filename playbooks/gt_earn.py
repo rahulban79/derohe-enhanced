@@ -181,6 +181,22 @@ def tick_fields(launch, from_height):
     return {'counter': gtlib.EARN_COUNTER, 'launch': launch, 'from_height': int(from_height)}
 
 
+def wallet_mature(rc, stdout):
+    """R35 GT-B154 (R35-GT29): the mature balance of one `gt-wallet balance` run, or None when it is not known: a
+    non-zero exit (since R35 gt-wallet exits 1 when the daemon never connected, the wallet is not registered or the
+    sync failed), no JSON line, a JSON null, or an answer that says connected/synced false. Never 0 for unknown. Pure."""
+    if rc != 0:
+        return None
+    try:
+        d = json.loads((stdout or '').strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        return None
+    if not isinstance(d, dict) or d.get('connected') is False or d.get('synced') is False:
+        return None
+    v = d.get('mature')
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
 def slice_change(prev, nxt):
     """r34 INF-P16: True when the next slice mines another wallet (the miner is restarted only then). Pure."""
     return prev != nxt
@@ -235,7 +251,7 @@ def rotate(a, run, names, addrs, wdir, gw):
             envn = dict(os.environ, GT_WALLET_PASSWORD=(wdir / f'{nn}.pass').read_text().strip())
             r = subprocess.run(['nice', '-n', '15'] + gw + ['balance', '--daemon', daemon, '--file', str(wdir / f'{nn}.db'), '--mainnet-confirm'],
                                capture_output=True, text=True, env=envn, timeout=600)
-            bals[nn] = json.loads(r.stdout.strip().splitlines()[-1])['mature'] if r.returncode == 0 else None
+            bals[nn] = wallet_mature(r.returncode, r.stdout)    # R35 GT-B154: unknown stays None, never 0
         run.event('earn_balances', wallet_balance=bals, chain_credited=credited, **tf)
         if a.max_hours > 0 and all((b or 0) >= int(a.target_dero * 100000) for b in bals.values()):
             break                                       # continuous mode (--max-hours 0) keeps mining past the target
@@ -283,12 +299,6 @@ def main(argv):
     env = dict(os.environ, GT_WALLET_PASSWORD=pf.read_text().strip())
     gw = [str(gtlib.BIN / 'gt-wallet')]
     f = ['--file', str(wdir / f'{a.wallet}.db'), '--mainnet-confirm']
-
-    def gtw(*args):
-        r = subprocess.run(['nice', '-n', '15'] + gw + list(args) + f, capture_output=True, text=True, env=env, timeout=7200)
-        if r.returncode != 0:
-            raise RuntimeError(r.stderr.strip()[-300:])
-        return json.loads(r.stdout.strip().splitlines()[-1])
 
     RUN['run'] = run
     signal.signal(signal.SIGTERM, _term)
@@ -356,10 +366,14 @@ def main(argv):
                     seen = h - 2
                 except ValueError as e:               # r34 INF-P19: a block fee unknown: count these heights next tick
                     run.event('earn_fee_unknown', lo=seen + 1, hi=h - 2, error=str(e)[:160])
-            bal = gtw('balance', '--daemon', daemon)
-            run.event('earn_tick', wallet=a.wallet, height=h, wallet_balance=bal['mature'], chain_credited=credited,
+            # R35 GT-B154: a balance gt-wallet could not read (not connected / sync failed: exit non-zero) is recorded
+            # as None, never 0, and the job keeps mining (gtw raised and ended the job before)
+            r = subprocess.run(['nice', '-n', '15'] + gw + ['balance', '--daemon', daemon] + f, capture_output=True, text=True,
+                               env=env, timeout=7200)
+            mature = wallet_mature(r.returncode, r.stdout)
+            run.event('earn_tick', wallet=a.wallet, height=h, wallet_balance=mature, chain_credited=credited,
                       minutes=round((time.time() - t0) / 60, 1), **tf)
-            if bal['mature'] >= target:
+            if mature is not None and mature >= target:
                 break
         gtlib.stop_proc(run, f'mainnet-miner-{a.wallet}')
         run.event('mainnet_miner_stopped', wallet=a.wallet, chain_credited=credited, minutes=round((time.time() - t0) / 60, 1))

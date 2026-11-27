@@ -52,6 +52,7 @@ type GetSyncInfo_Result struct {
 	PeersOutgoing      uint64     `json:"peers_outgoing"`
 	RecoveredPanics    uint64     `json:"recovered_panics_total"`
 	RPCRecoveredPanics uint64     `json:"rpc_recovered_panics_total"`
+	PowRecoveredPanics uint64     `json:"pow_hash_recovered_panics_total"` // r35 B363: AstroBWTv3 recoveries (r35_observe.go)
 	TxFetchFailures    uint64     `json:"p2p_tx_fetch_failures_total"`
 	Bans               uint64     `json:"p2p_bans_total"`        // bans PLACED since start
 	BansActive         uint64     `json:"p2p_bans_active"`       // r27: running bans now, reloaded ones included
@@ -67,6 +68,9 @@ type GetSyncInfo_Result struct {
 	ChainFingerprint   string     `json:"chain_fingerprint"`      // which side of the HF3 chain split this node is on
 	V2PeersSeen7d      int        `json:"v2_chain_peers_seen_7d"` // distinct IPs dropped for following the v2 remnant
 }
+
+// nat_status is p2p.NAT_Status (a variable so a test can answer a mapping without a gateway).
+var nat_status = p2p.NAT_Status
 
 // thresholds and why:
 //
@@ -90,12 +94,20 @@ func classify_sync(peers uint64, lag int64, tip_age_s float64) (status, reason s
 	return "synced", fmt.Sprintf("within %d block(s) of the peers' median and the tip is %.0f s old", SYNC_LAG_BLOCKS, tip_age_s)
 }
 
+// sum_recovered adds every recovered_panics_total series the process has, whatever its level label. r35 (dero-rft §7
+// B364, GL35-12): it summed levels 0..4 by number, so a Recover(5+) site or the r35 cron label (globals.Cron,
+// level="cron") would have been left out of GetSyncInfo without a word.
 func sum_recovered() (n uint64) {
-	for level := 0; level <= 4; level++ {
-		n += metrics.Set.GetOrCreateCounter(fmt.Sprintf(`recovered_panics_total{level="%d"}`, level)).Get()
+	for _, name := range metrics.Set.ListMetricNames() {
+		if strings.HasPrefix(name, RECOVERED_PANICS_SERIES) {
+			n += metrics.Set.GetOrCreateCounter(name).Get()
+		}
 	}
 	return
 }
+
+// RECOVERED_PANICS_SERIES is the name prefix of every globals.Recover / globals.Cron series.
+const RECOVERED_PANICS_SERIES = `recovered_panics_total{`
 
 func GetSyncInfo(ctx context.Context) (result GetSyncInfo_Result, err error) {
 	defer func() { // safety so if anything wrong happens, we return error
@@ -121,12 +133,14 @@ func GetSyncInfo(ctx context.Context) (result GetSyncInfo_Result, err error) {
 	result.Status, result.Reason = classify_sync(result.PeersIncoming+result.PeersOutgoing, result.LagBlocks, result.TipAgeSeconds)
 	result.RecoveredPanics = sum_recovered()
 	result.RPCRecoveredPanics = metrics.Set.GetOrCreateCounter("rpc_recovered_panics_total").Get()
+	result.PowRecoveredPanics = pow_recovered_panics()
 	result.TxFetchFailures = metrics.Set.GetOrCreateCounter("p2p_tx_fetch_failures_total").Get()
 	result.Bans = metrics.Set.GetOrCreateCounter("p2p_bans_total").Get()
 	result.BansActive, result.BansLoaded = p2p.Ban_Count(), p2p.BansLoaded()
 	result.ChunksUnknownTip = metrics.Set.GetOrCreateCounter("p2p_chunks_unknown_tip_total").Get()
 	result.InboundOpens, result.Inbound = inbound_status()
-	result.NAT = p2p.NAT_Status()
+	result.NAT = nat_status()
+	syncinfo_for_caller(ctx, &result) // r35 RPC35-02: no gateway/external address/probe for remote and foreign callers
 	result.Inbound = nat_hint(result.Inbound, result.NAT)
 	result.JobsHeld, result.JobsHeldReason = jobs_held()
 	result.UptimeSeconds = int64(time.Since(process_start).Seconds())
@@ -145,6 +159,8 @@ func nat_hint(inbound string, st nat.Status) string {
 	switch {
 	case st.Active && st.Warning != "":
 		return inbound + "; NAT mapping is active but " + st.Warning
+	case st.Active && st.ExternalIP == "": // r35: redacted for a remote/foreign caller (r35_rpc_privacy.go)
+		return inbound + fmt.Sprintf("; NAT mapping via %s is active: if peers still cannot connect in, another NAT or a firewall is upstream", st.Protocol)
 	case st.Active:
 		return inbound + fmt.Sprintf("; NAT mapping via %s is active (external %s:%d): if peers still cannot connect in, another NAT or a firewall is upstream", st.Protocol, st.ExternalIP, st.ExternalPort)
 	case st.Mode == nat.ModeProbe && st.Verdict != "": // read-only gateway probe (p2p/nat/probe.go)

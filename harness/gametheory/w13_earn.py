@@ -28,14 +28,19 @@ Exit 0 · 2 no accepted window with a hashrate · 6 an address would be printed.
 """
 import argparse, bisect, datetime, json, math, re, sys, urllib.request
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 import earn_split  # noqa: E402
+import econsim  # noqa: E402  (R35 GT-B147: the ONE block time, D-GT-48)
 import w13  # noqa: E402
 
-ADDR_RX = re.compile(r'de[rt]o1[0-9a-z]{20,}')
+ADDR_RX = privkit.ADDR_RX
 
 
 def _t(ts):
@@ -172,12 +177,50 @@ def hs_at(runs, t0, t1):
     return best if cov >= 0.5 * (t1 - t0) else None
 
 
-def phases(live):
-    """(block_s, t_normal_s, t_final_s) from a gt_reward_live.json aggregate (time_to_coins defaults). Pure."""
+# R35 GT-B147 (R35-GT22): the fixed-model test read block_s from gt_reward_live.json (59 intervals, 7 days before the
+# 164.7 h window) and treated it as exact, so the record's headline said 'inconsistent, p 8.9e-10' from an input error
+# (GT-B97 had already found the residual was the model's phase share). Now block_s is econsim.BLOCK_S (one block time),
+# t_final keeps its gt_reward_live sample, whose size travels with the result; a phase sample below PHASE_MIN_N blocks
+# cannot give the fixed-model test a verdict, and the measured-split test is the headline whenever it exists.
+PHASE_MIN_N = 1000
+
+
+def phases(live, block_s=None):
+    """(block_s, t_normal_s, t_final_s) with block_s = econsim.BLOCK_S (or `block_s`) and t_final from a
+    gt_reward_live.json aggregate (final_phase_ms_mean). Pure."""
     agg = (live or {}).get('aggregate', {})
-    block_ms = agg.get('block_interval_ms', {}).get('mean') or 18000.0
+    bs = float(block_s or econsim.BLOCK_S)
     final_ms = agg.get('final_phase_ms_mean') or 7863.6
-    return block_ms / 1000.0, max((block_ms - final_ms) / 1000.0, 1.0), final_ms / 1000.0
+    return bs, max(bs - final_ms / 1000.0, 1.0), final_ms / 1000.0
+
+
+def phase_sample(live):
+    """{'n', 'source', 'heights', 'measured_at_utc'} of the phase split's sample (its block count). Pure."""
+    agg = (live or {}).get('aggregate', {})
+    n = agg.get('blocks') or (agg.get('block_interval_ms') or {}).get('n')
+    return {'n': int(n) if n else 0, 'source': 'harness/runtime/gt_reward_live.json aggregate final_phase_ms_mean',
+            'heights': [agg.get('height_first'), agg.get('height_last')], 'measured_at_utc': (live or {}).get('measured_at_utc'),
+            'block_s_source': 'econsim.BLOCK_S (consensus_intel 3,000-block window, D-GT-48)'}
+
+
+def headline(res, n_phase, alpha=0.05):
+    """R35 GT-B147: the record's headline verdict. The measured-split test when it ran (its inputs are the run's own
+    measured phase split); else the fixed-model verdict, refused as 'not decidable' when the phase sample is below
+    PHASE_MIN_N blocks. The fixed-model verdict stays under 'model_verdict'. Pure (edits res in place)."""
+    res['model_verdict'] = res.get('verdict')
+    res['phase_n'] = int(n_phase)
+    ms = res.get('measured_split') or {}
+    if ms.get('p_two_sided') is not None:
+        res['verdict'] = ('measured split: ' + ('inconsistent with the hashrate prediction (p < 0.05)'
+                                                if ms['p_two_sided'] < alpha else 'consistent with the hashrate prediction'))
+        res['headline'] = 'measured_split'
+    elif int(n_phase) < PHASE_MIN_N and res.get('model_verdict'):
+        res['verdict'] = (f'not decidable: the fixed model plugs in a phase split of {int(n_phase)} blocks '
+                          f'(< {PHASE_MIN_N}) as exact; run with --miner-log for the measured split')
+        res['headline'] = 'none'
+    else:
+        res['headline'] = 'model'
+    return res
 
 
 def rate_per_s(h, D, block_s, t_normal, t_final):
@@ -318,6 +361,7 @@ def run(events, runs_file, difficulty=None, rpc=None, step=500, unit=None, miner
     except (OSError, ValueError):
         pass
     bs, tn, tf = phases(live)
+    sample = phase_sample(live)
     splits = None
     if miner_logs:                                     # R34 GT-B97: the miner's measured phase split per run
         lines = [ln for f in miner_logs for ln in Path(f).read_text(errors='replace').splitlines()]
@@ -326,8 +370,9 @@ def run(events, runs_file, difficulty=None, rpc=None, step=500, unit=None, miner
     if splits is not None:
         res['measured_split']['runs_with_split'] = len(splits)
     res.update(events=Path(events).name, runs=Path(runs_file).name, difficulty_samples=len(difficulty),
-               heights=[hs[0], hs[-1]] if hs else None, block_s=round(bs, 3), t_normal_s=round(tn, 3), t_final_s=round(tf, 3))
-    return res
+               heights=[hs[0], hs[-1]] if hs else None, block_s=round(bs, 3), t_normal_s=round(tn, 3), t_final_s=round(tf, 3),
+               phase_sample=sample)
+    return headline(res, sample['n'])
 
 
 def main(argv):

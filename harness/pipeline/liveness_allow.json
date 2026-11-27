@@ -1,4 +1,185 @@
 {
  "_doc": "G33 (harness/pipeline/liveness_lint.py) accepts a hang-shape hit only through an entry here: {path, func, rule, reason}. An entry that matches no hit, or has no reason, is itself a finding (stale).",
- "allow": []
+ "allow": [
+  {
+   "path": "harness/forensics/extract.py",
+   "func": "run_helper",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/invariant.py",
+   "func": "show",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/pins.py",
+   "func": "decoder_input_paths",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/pins.py",
+   "func": "compute",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/presence.py",
+   "func": "git",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/replay.py",
+   "func": "run_step",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/replay.py",
+   "func": "replay",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/v2.py",
+   "func": "build_decoder",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/v2.py",
+   "func": "decode",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/v2.py",
+   "func": "cmd_manifest",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/v3.py",
+   "func": "content_pins",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/v3.py",
+   "func": "cmd_manifest",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/v4.py",
+   "func": "content_pins",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/v4.py",
+   "func": "cmd_manifest",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/v5.py",
+   "func": "head_commit",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/v5.py",
+   "func": "content_pins",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/v5.py",
+   "func": "cmd_manifest",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/verify_acquire.py",
+   "func": "decode",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/verify_dataset.py",
+   "func": "committed_ledger",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/write_manifest.py",
+   "func": "main",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/intel/gpu_watch.py",
+   "func": "main",
+   "rule": "L3",
+   "reason": "gpu_watch main -- CMD is a wrapper around a GPU bench the user runs by hand (it reads the miner GPU counter before and after); the bench length is the command itself, bounded by its caller"
+  },
+  {
+   "path": "harness/kat/test_forensics_r25.py",
+   "func": "mf12",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/kit/minerprotect.py",
+   "func": "main",
+   "rule": "L3",
+   "reason": "minerprotect run -- CMD is a wrapper (it adds the miner-protect env to the command); the command length is the command itself, bounded by its caller"
+  },
+  {
+   "path": "harness/pipeline/benchlock.py",
+   "func": "run_child",
+   "rule": "L3",
+   "reason": "R35 B371 (HK-12): a lock wrapper around a bench whose length is the bench itself; the bound belongs to the caller (quiet_window.sh timeout, the pipeline group stop), which TERMs benchlock; benchlock forwards it to the command group, KILLs it after FORWARD_GRACE_S and releases the lock only then (KAT test_hangguards_r35a HG7)"
+  },
+  {
+   "path": "harness/pipeline/fix_build_verify.py",
+   "func": "main",
+   "rule": "L3",
+   "reason": "fix_build_verify main --root re-executes the pipeline of another checkout (r25 B49); that pipeline bounds each of its own steps (hangkit.run_bounded with STEP_BUDGETS) and a bound here would cut a full run mid-install"
+  },
+  {
+   "path": "harness/pipeline/quiet_window.py",
+   "func": "run",
+   "rule": "L3",
+   "reason": "quiet_window run re-executes ITSELF once under benchlock --heavy (one heavy slot for the whole window); every inner step is bounded by Runner.sh(timeout=) with a group stop (R35 HK-12), so the outer wait is the sum of bounded steps"
+  },
+  {
+   "path": "playbooks/gt_earn.py",
+   "func": "register_wallet",
+   "rule": "L3",
+   "reason": "the LIVE mainnet earn job (running under its stallwatch in R35, gt_earn rule: never touched); its liveness guard is that stallwatch (STALL -> diagnose, stop, relaunch); bounding its calls is deferred to a stop point"
+  },
+  {
+   "path": "playbooks/gt_earn.py",
+   "func": "main",
+   "rule": "L3",
+   "reason": "the LIVE mainnet earn job (running under its stallwatch in R35, gt_earn rule: never touched); its liveness guard is that stallwatch (STALL -> diagnose, stop, relaunch); bounding its calls is deferred to a stop point"
+  },
+  {
+   "path": "playbooks/gt_ladder.py",
+   "func": "main",
+   "rule": "L3",
+   "reason": "gt_ladder main drives a MAINNET gt_cycle run (hours, waits on blocks, sends wallet transfers) and its cycle_audit; a timeout would kill a cycle mid-transfer; liveness is the cycle's stallwatch and its progress file"
+  },
+  {
+   "path": "playbooks/gt_trigger.py",
+   "func": "main",
+   "rule": "L3",
+   "reason": "gt_trigger main drives a MAINNET gt_cycle run (hours, waits on blocks, sends wallet transfers); a timeout would kill a cycle mid-transfer; liveness is the cycle's stallwatch and its progress file"
+  }
+ ]
 }

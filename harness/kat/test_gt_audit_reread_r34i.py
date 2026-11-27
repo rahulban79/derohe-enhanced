@@ -147,11 +147,11 @@ MUTANTS = [
     ('st', "        why = AT.refuse(a.lo, a.hi, int(rpc('DERO.GetInfo')['height']), floor=AT.node_floor(rpc))\n",
      "        why = AT.refuse(a.lo, a.hi, int(rpc('DERO.GetInfo')['height']))\n", 'sentinel_tasks with the static floor'),
     ('ac', "    if floor:\n        low = [", "    if False:\n        low = [", "audit_cluster's round floor check dropped"),
-    ('ac', "            floor = 0 if a.network == 'sim' else gtlib.node_floor(", "            floor = 0 if True else gtlib.node_floor(",
+    ('ac', "            floor = 0 if a.network in ('sim', 'testnet') else gtlib.node_floor(", "            floor = 0 if True else gtlib.node_floor(",
      'audit_cluster main with floor 0 on mainnet'),
     ('ai', "        gtlib.floor_check(rpc.url if hasattr(rpc, 'url') else 'node', lo, floor=floor)   # R34 GT-B92: before any header\n",
      "", "auditor_identity's header floor check dropped"),
-    ('ai', "        floor = 0 if a.network == 'sim' else read_floor(rpc, gtlib)\n", "        floor = 0\n",
+    ('ai', "        floor = 0 if a.network in ('sim', 'testnet') else read_floor(rpc, gtlib)   # R35: no pruned floor off mainnet\n", "        floor = 0\n",
      'auditor_identity with floor 0 on mainnet'),
 ]
 

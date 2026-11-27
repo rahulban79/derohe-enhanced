@@ -14,7 +14,8 @@ package main
 
 import "github.com/deroproject/derohe/config"
 
-const testnet_getwork_warning = "WARNING: testnet getwork uses the default 0.0.0.0:10100, the MAINNET getwork port: a mainnet miner on this host aimed at 127.0.0.1:10100 would mine this testnet; pass --getwork-bind=127.0.0.1:<port> (testnet/gt-testnet plans isolated nodes)"
+// R35 GT-B135(d): the default is now loopback (rpc.getwork_default_bind), still on port 10100
+const testnet_getwork_warning = "WARNING: testnet getwork uses the default 127.0.0.1:10100, the MAINNET getwork port: a mainnet miner on this host aimed at 127.0.0.1:10100 would mine this testnet; pass --getwork-bind=127.0.0.1:<port> (testnet/gt-testnet plans isolated nodes)"
 
 // testnet_getwork_default_message is the start-up warning for these arguments ("" when none is due). Pure on args and
 // the chain configs.

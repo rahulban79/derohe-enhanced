@@ -83,9 +83,12 @@ func same_dir(a, b string) bool {
 	return a != "" && b != "" && filepath.Clean(a) == filepath.Clean(b)
 }
 
-// flag_set is argv[1:] as name -> value, without the flags the generator owns (their values legitimately differ).
-func flag_set(argv []string) map[string]string {
-	m := map[string]string{}
+// flag_set is argv[1:] as name -> its values (sorted; a repeated flag such as --add-priority-node or
+// --add-exclusive-node keeps every value), without the flags the generator owns (their values legitimately differ).
+// R35 B377 (FX-05): before R35 it was name -> last value, so a plist that dropped all but one repeated peer flag
+// passed the parity check.
+func flag_set(argv []string) map[string][]string {
+	m := map[string][]string{}
 	for _, a := range argv[1:] {
 		n := flag_name(a)
 		if !strings.HasPrefix(n, "--") {
@@ -98,13 +101,78 @@ func flag_set(argv []string) map[string]string {
 			}
 		}
 		if !skip {
-			m[n] = strings.TrimPrefix(a, n+"=")
+			v := strings.TrimPrefix(a, n+"=")
 			if !strings.Contains(a, "=") {
-				m[n] = ""
+				v = ""
+			}
+			m[n] = append(m[n], v)
+		}
+	}
+	for n := range m {
+		sort_strings(m[n])
+	}
+	return m
+}
+
+// flag_diffs compares two flag_set multisets: "plist drops N" / "plist adds N" for a flag on one side only (with
+// " xK" when it is repeated), "N differs" for a single-valued flag whose value differs, and "plist drops N xD" /
+// "plist adds N xA" for the values of a repeated flag the plist loses or gains. Sorted by flag name. Pure.
+func flag_diffs(run, want map[string][]string) (diffs []string) {
+	times := func(k int) string {
+		if k > 1 {
+			return fmt.Sprintf(" x%d", k)
+		}
+		return ""
+	}
+	names := map[string]bool{}
+	for n := range run {
+		names[n] = true
+	}
+	for n := range want {
+		names[n] = true
+	}
+	var keys []string
+	for n := range names {
+		keys = append(keys, n)
+	}
+	sort_strings(keys)
+	for _, n := range keys {
+		r, inRun := run[n]
+		w, inWant := want[n]
+		switch {
+		case !inWant:
+			diffs = append(diffs, "plist drops "+n+times(len(r)))
+		case !inRun:
+			diffs = append(diffs, "plist adds "+n+times(len(w)))
+		case len(r) == 1 && len(w) == 1:
+			if r[0] != w[0] {
+				diffs = append(diffs, n+" differs")
+			}
+		default:
+			cnt := map[string]int{}
+			for _, v := range r {
+				cnt[v]++
+			}
+			for _, v := range w {
+				cnt[v]--
+			}
+			drop, add := 0, 0
+			for _, c := range cnt {
+				if c > 0 {
+					drop += c
+				} else {
+					add -= c
+				}
+			}
+			if drop > 0 {
+				diffs = append(diffs, fmt.Sprintf("plist drops %s x%d", n, drop))
+			}
+			if add > 0 {
+				diffs = append(diffs, fmt.Sprintf("plist adds %s x%d", n, add))
 			}
 		}
 	}
-	return m
+	return
 }
 
 // preflight runs every check and returns the findings in a fixed order. installed is the path the plist would be
@@ -184,20 +252,7 @@ func preflight(c plist_cfg, p pf_probes, installed string) (out []pf_finding) {
 			add(PF_FAIL, "running-derod", "derod pid %d already runs on this --data-dir: stop it first (type exit at its prompt); "+
 				"derod takes no lock on its store and RunAtLoad would start a second node on it", q.Pid)
 			// flag parity: what the running node has that the plist would drop, or the reverse (same --data-dir only)
-			run, want := flag_set(q.Argv), flag_set(plist_args)
-			var diffs []string
-			for _, n := range sorted_keys(run) {
-				if w, ok := want[n]; !ok {
-					diffs = append(diffs, "plist drops "+n)
-				} else if w != run[n] {
-					diffs = append(diffs, n+" differs")
-				}
-			}
-			for _, n := range sorted_keys(want) {
-				if _, ok := run[n]; !ok {
-					diffs = append(diffs, "plist adds "+n)
-				}
-			}
+			diffs := flag_diffs(flag_set(q.Argv), flag_set(plist_args))
 			if ri, _ := arg_value(q.Argv, "--integrator-address"); ri != c.Integrator {
 				diffs = append(diffs, "--integrator-address differs")
 			}
@@ -254,17 +309,12 @@ func preflight(c plist_cfg, p pf_probes, installed string) (out []pf_finding) {
 	return
 }
 
-func sorted_keys(m map[string]string) []string {
-	var k []string
-	for x := range m {
-		k = append(k, x)
-	}
+func sort_strings(k []string) {
 	for i := 1; i < len(k); i++ { // tiny insertion sort: keeps the import list small
 		for j := i; j > 0 && k[j] < k[j-1]; j-- {
 			k[j], k[j-1] = k[j-1], k[j]
 		}
 	}
-	return k
 }
 
 // pf_report prints the findings and returns the exit code: 0 READY (no FAIL), 1 NOT READY.

@@ -75,11 +75,12 @@ def cp2(m):
     ev = {e['participant']: e for e in pooled['evidence']}
     pool = ev.get('m-pool0001') or {}
     others = [e for p, e in ev.items() if p != 'm-pool0001']
-    ok_a = (pooled['grade'] == 'ANOMALY' and pool.get('explained', '').startswith('pool node:') and pool.get('beyond_miner_only') is True
+    ok_a = (pooled.get('raw_grade', pooled['grade']) == 'ANOMALY' and   # R35 B341: graded EXPECTED, raw ANOMALY
+            pool.get('explained', '').startswith('pool node:') and pool.get('beyond_miner_only') is True
             and others and all(e.get('explained') == 'part of its hashrate mines through another node' for e in others))
     took = G(analyse(m, take_finals(K24.synth(), {'m-aaaa0001', 'm-aaaa0002'})))['D16-final-vs-regular']
     ev2 = {e['participant']: e for e in took['evidence']}
-    ok_b = (took['grade'] == 'ANOMALY' and ev2.get('m-pool0001', {}).get('beyond_miner_only') is False
+    ok_b = (took.get('raw_grade', took['grade']) == 'ANOMALY' and ev2.get('m-pool0001', {}).get('beyond_miner_only') is False
             and all(ev2.get(v, {}).get('explained', '').startswith('pooled miner') for v in ('m-aaaa0001', 'm-aaaa0002')))
     honest = G(analyse(m, K24.synth()))['D16-final-vs-regular']
     ok_c = honest['grade'] == 'NORMAL' and not honest['evidence']

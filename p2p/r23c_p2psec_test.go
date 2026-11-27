@@ -21,11 +21,11 @@ import (
 
 // ban_scan_reference is the pre-r23c IsAddressInBanList, verbatim in effect (the oracle for the index). The tests
 // run single-threaded on ban_map, so it reads the map without the lock.
+// r35 (B352): the never-ban exemption is never_ban (a host comparison, so "ip:port" seeds and an IPv4-mapped form of
+// a never-ban IPv4 match too; no operator entries are planted here), no longer string equality with an entry.
 func ban_scan_reference(address string) bool {
-	for i := range nonbanlist {
-		if address == nonbanlist[i] {
-			return false
-		}
+	if never_ban(address) {
+		return false
 	}
 	if _, ok := ban_map[address]; ok {
 		return true

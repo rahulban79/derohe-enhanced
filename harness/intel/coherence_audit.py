@@ -86,12 +86,35 @@ def go_test_names(text):
     return re.findall(r'(?m)^func\s+((?:Test|Fuzz)\w+)\s*\(', text)
 
 
+# R35 (B382): the same rule as harness/kat/test_new_tests_registered_r24.tag_gated: `go test` builds a file whose
+# //go:build line needs a positive non-standard tag (//go:build r35race) only with -tags, so its tests are opt-in.
+GO_STD_TAGS = {'race', 'cgo', 'gc', 'gccgo', 'unix', 'ignore', 'darwin', 'linux', 'windows', 'freebsd', 'openbsd', 'netbsd',
+               'js', 'wasm', 'wasip1', 'android', 'ios', 'plan9', 'solaris', 'illumos', 'aix', 'dragonfly', 'amd64',
+               'arm64', 'arm', '386', 's390x', 'ppc64', 'ppc64le', 'mips', 'mipsle', 'mips64', 'mips64le', 'riscv64',
+               'loong64'}
+
+
+def go_tag_gated(text):
+    """True when the file's //go:build line needs a tag `go test` never sets by itself. Pure."""
+    for l in text.splitlines():
+        if l.startswith('package '):
+            return False
+        if l.startswith('//go:build '):
+            return any(not neg and t not in GO_STD_TAGS and not t.startswith('go1')
+                       for neg, t in re.findall(r'(!?)([A-Za-z_][\w.]*)', l[len('//go:build '):]))
+    return False
+
+
 def go_opt_in_names(text, lines=4):
     """r34: the tests whose first `lines` lines skip unless an environment variable is set (an opt-in harness, e.g. the
     GT-B45 mainnet replay). The same rule as harness/kat/test_new_tests_registered_r24.opt_in, which FAILS a registered
     opt-in test: such a test is never in NEW_TESTS, so it is not an unregistered KAT. Pure."""
     out = []
+    gated = go_tag_gated(text)       # R35 B382: a file behind a custom build tag is opt-in as a whole
     for m in re.finditer(r'(?m)^func\s+((?:Test|Fuzz)\w+)\s*\([^\n]*\n', text):
+        if gated:
+            out.append(m.group(1))
+            continue
         head = '\n'.join(text[m.end():].split('\n')[:lines])
         if 'os.Getenv(' in head and 't.Skip' in head:
             out.append(m.group(1))
@@ -255,6 +278,10 @@ def literal_figures(root, base, head, gens):
 def audit(root, base, head='HEAD'):
     root = Path(root)
     added = [l for l in git(root, 'diff', '--name-only', '--diff-filter=A', f'{base}..{head}').splitlines() if l]
+    # r35 (run-8 pages): regen runs this gate BEFORE the commit, so a KAT still untracked passed it unregistered and
+    # failed the next pipeline's pages stage; an untracked harness/kat/*.py is audited as added
+    added += [l for l in git(root, 'ls-files', '--others', '--exclude-standard', '--', 'harness/kat/').splitlines()
+              if l.endswith('.py') and l not in added]
     tracked = [l for l in git(root, 'ls-files').splitlines() if l]
     kf, steps = kat_registry(root)
     nt = new_tests_text(root)
@@ -290,7 +317,7 @@ def audit(root, base, head='HEAD'):
             hit = [n for n in names if re.search(r'(?<![\w])' + n + r'(?![\w])', nt)]
             oi = go_opt_in_names(text(f))
             if names and not hit and set(names) <= set(oi):    # r34: an opt-in harness file (env-gated), never registered
-                rows[f] = (c, 'ok', f'opt-in harness ({len(oi)} env-gated test(s); not in NEW_TESTS by design)')
+                rows[f] = (c, 'ok', f'opt-in harness ({len(oi)} env-gated or build-tagged test(s); not in NEW_TESTS by design)')
                 continue
             if not names:      # r33: a _test.go file of helpers only (no Test/Fuzz func) is not a KAT: nothing to register
                 rows[f] = (c, 'ok', 'test helpers only (no Test/Fuzz function)')

@@ -35,7 +35,7 @@ pipeline step after supply_lock).
 exit 0 written, or the node unreachable and the previous record kept (never overwritten with a partial one), or --check
 PASS · 2 node unreachable and no previous record · 3 --check failed · 1 error.
 """
-import argparse, glob, json, os, sys, time, urllib.request
+import argparse, glob, json, os, re, sys, time, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -81,6 +81,25 @@ def iv(v):
         return None
 
 
+CREDIT_KEY = re.compile(r'^w(\d+)_([0-9a-f]{16})$')
+
+
+def credited_miniblocks(sv, e):
+    """R35 GT-B154: the miniblocks the pool credited to members in epoch e: the sum of every w<e>_<16-hex tag>
+    (gt_pool credit() adds 1 per credited miniblock), over all members, not only the tags we know. Pure."""
+    return sum(iv(v) or 0 for k, v in sv.items() if (lambda m: bool(m) and int(m.group(1)) == e)(CREDIT_KEY.match(k)))
+
+
+def wallets_block(tagmap, wb, cc):
+    """(rows, total) of the wallets table. R35 GT-B154: 'unknown' is never encoded as 0: a balance the wallet did not
+    read (None, or absent) stays None and makes the balance total None, with the unknown wallets named. Pure."""
+    rows = [{'wallet': w, 'tag': tagmap[w][:8], 'balance': wb.get(w), 'mined_credited': cc.get(w)} for w in sorted(tagmap)]
+    unk = sorted(w for w in tagmap if wb.get(w) is None)
+    tot = {'balance': None if unk else sum(int(wb[w]) for w in tagmap), 'mined_credited': sum(v for v in cc.values() if v),
+           'balance_unknown': unk}
+    return rows, tot
+
+
 def pool_state(sv, balance, height, tagmap):
     L, grace, lockh = iv(sv.get('epochlen')), iv(sv.get('grace')), iv(sv.get('lockh'))
     ver = iv(sv.get('ver')) or 2
@@ -98,7 +117,12 @@ def pool_state(sv, balance, height, tagmap):
         prov = {x: iv(sv.get(f'{x}{e}')) or 0 for x in ('Ff', 'Fs', 'Fr', 'Fp', 'Fo')} if ver >= 3 else None
         eps.append({'epoch': e, 'start_height': e * L, 'end_height': (e + 1) * L - 1, 'P0': iv(sv.get(f'P0_{e}')), 'left': left,
                     'provenance': prov,
-                    'total_weight': iv(sv.get(f'TW{e}')) or 0, 'member_miniblocks': iv(sv.get(f'km{e}')) or 0,
+                    'total_weight': iv(sv.get(f'TW{e}')) or 0,
+                    # R35 GT-B154 (R35-GT29): km<e> is the TOP key's count (census(): IF c <= km THEN skip, else km = c),
+                    # not the members' miniblocks; the members' count is the credits w<e>_<tag> (credit(): +1 per
+                    # credited miniblock). member_miniblocks keeps its page column and now holds the credited count.
+                    'top_key_miniblocks': iv(sv.get(f'km{e}')) or 0,
+                    'credited_miniblocks': credited_miniblocks(sv, e), 'member_miniblocks': credited_miniblocks(sv, e),
                     'census_miniblocks': iv(sv.get(f'kn{e}')) or 0, 'members': mem,
                     'claim_window': [claim_from, claim_to - 1],
                     'phase': 'claims open' if claim_from <= height < claim_to else (('rollover open' if left else 'closed (nothing left)') if height >= claim_to else 'running'),
@@ -212,8 +236,7 @@ def build(a, get=None, read_at=None):
     if tick.get('ts'):
         age = int(time.time() - time.mktime(time.strptime(tick['ts'][:19], '%Y-%m-%dT%H:%M:%S')))
     wb, cc = bal.get('wallet_balance') or {}, bal.get('chain_credited') or {}
-    rec['wallets'] = [{'wallet': w, 'tag': tagmap[w][:8], 'balance': wb.get(w), 'mined_credited': cc.get(w)} for w in sorted(tagmap)]
-    rec['wallets_total'] = {'balance': sum(v for v in wb.values() if v), 'mined_credited': sum(v for v in cc.values() if v)}
+    rec['wallets'], rec['wallets_total'] = wallets_block(tagmap, wb, cc)
     rec['wallets_measured_at'] = bal.get('ts')
     rec['mining'] = {'earn_job_running': age is not None and age < 600, 'last_tick': tick.get('ts'), 'last_tick_age_s': age,
                      'wallet': tick.get('mining'), 'tag': tagmap.get(tick.get('mining'), '')[:8] or None,

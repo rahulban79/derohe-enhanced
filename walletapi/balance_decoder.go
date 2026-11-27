@@ -28,6 +28,7 @@ import "encoding/binary"
 //import "github.com/mattn/go-isatty"
 //import "github.com/cheggaaa/pb/v3"
 
+import "github.com/deroproject/derohe/config"
 import "github.com/deroproject/derohe/cryptography/crypto"
 import "github.com/deroproject/derohe/cryptography/bn256"
 
@@ -156,7 +157,47 @@ var lookupMaxWorkers = 8
 // a candidate is accepted only after the full point check G*balance == p, and
 // that balance is unique for any value < group order, so batching and
 // splitting the steps across goroutines cannot change the result.
+//
+// r35 B302 (WA-05): the search is bounded by MAX_DECODABLE_BALANCE; Lookup answers 0 past it, LookupChecked an error.
 func (t *LookupTable) Lookup(p *bn256.G1, previous_balance uint64) (balance uint64) {
+	balance, _ = t.LookupChecked(p, previous_balance)
+	return balance
+}
+
+// MAX_DECODABLE_BALANCE bounds the balance search (r35 B302, WA-05): no account can hold more than the whole supply,
+// the premine plus the claim credit plus every block reward the emission schedule can ever pay (the formula of
+// blockchain.CalcSupply in the limit; r35_balance_bound_test.go checks it covers CalcSupply at any height). Before, the
+// search had no upper bound, so a ciphertext that decodes to no reachable balance spun up to lookupMaxWorkers cores
+// for ever. A variable so a test can lower it.
+var MAX_DECODABLE_BALANCE = max_supply_bound()
+
+func max_supply_bound() uint64 {
+	interval := uint64(210000 * 600 / config.BLOCK_TIME)    // blockchain.RewardReductionInterval
+	base := uint64((41 * 100000 * config.BLOCK_TIME) / 600) // blockchain.BaseReward
+	return config.PREMINE + 271739600 + base*interval       // the reward halves every interval: sum < base*interval
+}
+
+// ErrBalanceUndecodable: no balance up to MAX_DECODABLE_BALANCE matches the point.
+var ErrBalanceUndecodable = fmt.Errorf("balance is not decodable: no value up to the maximum supply matches (faulty or hostile daemon data?)")
+
+// LookupChecked is the bounded search (r35 B302) of a DERO balance (bound MAX_DECODABLE_BALANCE).
+func (t *LookupTable) LookupChecked(p *bn256.G1, previous_balance uint64) (balance uint64, err error) {
+	return t.LookupCheckedMax(p, previous_balance, MAX_DECODABLE_BALANCE)
+}
+
+// decode_bound is the search bound of a balance of scid. The supply bound holds for DERO only: a token has no supply
+// bound, its SC can issue any amount of it (dvm/simulator.go SanityCheckExternalTransfers: "an SCID can generate it's
+// token infinitely"), so a token balance above the DERO supply is legitimate and is searched without a bound, as before
+// r35 (r35 verifier fix: the DERO bound applied to every SCID reported such token balances as 0 / undecodable).
+func decode_bound(scid crypto.Hash) uint64 {
+	if scid.IsZero() {
+		return MAX_DECODABLE_BALANCE
+	}
+	return ^uint64(0)
+}
+
+// LookupCheckedMax is LookupChecked with the bound given (decode_bound).
+func (t *LookupTable) LookupCheckedMax(p *bn256.G1, previous_balance uint64, max_balance uint64) (balance uint64, err error) {
 
 	// wait till precompute table is ready
 	// check if previous balance is still sane though it may have mutated
@@ -170,10 +211,11 @@ func (t *LookupTable) Lookup(p *bn256.G1, previous_balance uint64) (balance uint
 	var acc bn256.G1
 	acc.ScalarMult(crypto.G, new(big.Int).SetUint64(previous_balance))
 	if bytes.Equal(acc.Marshal(), target) {
-		return previous_balance
+		return previous_balance, nil
 	}
 
 	balance_per_loop := uint64(len((*t)[0]) * len(*t))
+	max_steps := max_balance/balance_per_loop + 1 // r35 B302: steps past this are above any reachable balance
 
 	step := new(bn256.G1).ScalarMult(crypto.G, new(big.Int).SetUint64(balance_per_loop))
 	step = new(bn256.G1).Neg(step)
@@ -185,11 +227,14 @@ func (t *LookupTable) Lookup(p *bn256.G1, previous_balance uint64) (balance uint
 	// (miner using 90% CPU) one worker beat 6 workers for a 1000 DERO decode
 	// (1.64 ms vs 2.42 ms/op), so goroutines are only used beyond that.
 	if b, ok := t.lookupBatch(p, target, step, balance_per_loop, 0, lookupFirstBatch); ok {
-		return b
+		return b, nil
 	}
 	for i := 0; i < lookupSequentialBatches; i++ {
+		if uint64(lookupFirstBatch+i*lookupBatchSize) >= max_steps {
+			return 0, ErrBalanceUndecodable
+		}
 		if b, ok := t.lookupBatch(p, target, step, balance_per_loop, uint64(lookupFirstBatch+i*lookupBatchSize), lookupBatchSize); ok {
-			return b
+			return b, nil
 		}
 	}
 	const parallel_start = lookupFirstBatch + lookupSequentialBatches*lookupBatchSize
@@ -203,11 +248,12 @@ func (t *LookupTable) Lookup(p *bn256.G1, previous_balance uint64) (balance uint
 	}
 
 	if workers == 1 {
-		for first := uint64(parallel_start); ; first += lookupBatchSize {
+		for first := uint64(parallel_start); first < max_steps; first += lookupBatchSize {
 			if b, ok := t.lookupBatch(p, target, step, balance_per_loop, first, lookupBatchSize); ok {
-				return b
+				return b, nil
 			}
 		}
+		return 0, ErrBalanceUndecodable
 	}
 
 	var next uint64
@@ -219,6 +265,9 @@ func (t *LookupTable) Lookup(p *bn256.G1, previous_balance uint64) (balance uint
 			defer wg.Done()
 			for atomic.LoadUint32(&found) == 0 {
 				batch := atomic.AddUint64(&next, 1) - 1
+				if parallel_start+batch*lookupBatchSize >= max_steps { // r35 B302: past the largest reachable balance
+					return
+				}
 				if b, ok := t.lookupBatch(p, target, step, balance_per_loop, parallel_start+batch*lookupBatchSize, lookupBatchSize); ok {
 					if atomic.CompareAndSwapUint32(&found, 0, 1) {
 						balance = b
@@ -229,7 +278,10 @@ func (t *LookupTable) Lookup(p *bn256.G1, previous_balance uint64) (balance uint
 		}()
 	}
 	wg.Wait()
-	return balance
+	if atomic.LoadUint32(&found) == 0 {
+		return 0, ErrBalanceUndecodable
+	}
+	return balance, nil
 }
 
 // lookupBatch checks search steps [first, first+n) and returns the verified

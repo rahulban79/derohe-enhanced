@@ -130,7 +130,7 @@ def kats(G):
     with tempfile.TemporaryDirectory() as d:
         repo = Path(d) / 'repo'
         (repo / 'pkg').mkdir(parents=True)
-        g = lambda *a: subprocess.run(['git', *a], cwd=repo, capture_output=True, text=True)
+        g = lambda *a: subprocess.run(['git', *a], cwd=repo, capture_output=True, text=True, timeout=300)
         g('init', '-q')
         (repo / 'pkg/a.go').write_text(PRISTINE)
         (repo / 'pkg/b.go').write_text(PRISTINE)

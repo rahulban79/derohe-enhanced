@@ -100,7 +100,7 @@ func (c *Connection) NotifyINV(request ObjectList, response *Dummy) (err error) 
 			c.exit()
 			return
 		} else { // process the response
-			want := new_tx_want(need.Tx_list)
+			want := new_object_want(need) // r35 (B351): the asked-for chunk ids too
 			if err = c.process_object_response_want(oresponse, request.Sent, false, want); err != nil {
 				return
 			}

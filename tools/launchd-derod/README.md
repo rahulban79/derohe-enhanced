@@ -95,6 +95,34 @@ What derod does under launchd (cmd/derod/main.go):
   follows `launchctl kill TERM` (a graceful restart; `bootout` is the stop). **ThrottleInterval** 30 s bounds a crash
   loop. **ProcessType Standard, Nice 0**: `Background` would throttle the node's disk and CPU.
 
+## Node 2 (the second derod on the same Mac, launchd era; R35 GT-B155)
+
+Node 2 (child rft D-GT-58, `harness/gametheory/node2_check.py` R1-R4) runs as the LaunchAgent `io.dero.derod.node2`:
+its plist lives in `~/Library/LaunchAgents/io.dero.derod.node2.plist` (KeepAlive true, RunAtLoad true, stdin
+`/dev/null`, RPC 127.0.0.1:20102, P2P and getwork on port 0, `--fastsync` and its `--add-exclusive-node` peers). It
+has **no console**: `exit` cannot be typed, and a `kill` is undone by KeepAlive. Every line below is a user action.
+
+```sh
+launchctl print gui/$(id -u)/io.dero.derod.node2 | grep -E 'state|pid|last exit'          # read: is it running
+launchctl kickstart -k gui/$(id -u)/io.dero.derod.node2                                    # restart (SIGTERM, wait, start)
+launchctl bootout gui/$(id -u)/io.dero.derod.node2                                         # stop (the R4 undo)
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.dero.derod.node2.plist          # start again
+```
+
+- **Undo of the hand-over (R4)**: `bootout` node 2 as above, then `unban <ip>` in node 1's console for each hand-over
+  peer (node 1 runs in a terminal and has a console). Verify by counts, never by eye: node 1's GetPeerInfo
+  `ban_count` falls by the number unbanned, and `node2_check` A8 `held` reads 0.
+- **Hand-over bans** (A8): node 1's bans on node 2's peers are what keep node 2 independent. `node2_check` prints a
+  `PUSH-NOTIFY` line when the soonest expires in < 48 h (WARN) or none is held (FAIL); the renewal lines are kept in
+  the private renewal file under the persist directory (addresses never enter the repository).
+- **The miner agent** `io.dero.miner` is DISABLED in launchd's override database while the miner track is paused
+  (`launchctl print-disabled gui/$(id -u)` lists `"io.dero.miner" => disabled`), so its plist's `RunAtLoad` does not
+  start it at login. `launchctl enable gui/$(id -u)/io.dero.miner` then `kickstart` resumes it (user action).
+- **Per round** (S7, `harness/gametheory/twonode_round.py s7`): `node2_check --write` (G39 stays fresh), the
+  consensus / live-window compares, peer overlap == 0, the diversity vector and the bootstrap provenance per node;
+  once per round `twonode_round.py positive-control` proves the alarms fire against a lying relay on 127.0.0.1:40102
+  (node 1 and node 2 are only read). `harness/kit/twonode_gate.py` fails a round without these records.
+
 ## Check the node (no miner needed)
 
 ```sh

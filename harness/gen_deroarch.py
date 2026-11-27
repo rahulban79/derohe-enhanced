@@ -1416,14 +1416,24 @@ def page_lint(h):
     return bad
 
 
+def _round_info(root):
+    """R35 B372 (HT-13): kit/roundtracks.round_info of `root`'s registry (the one current-round lookup), loaded from
+    `root`'s harness/kit/ or this module's own harness/kit/ (a KAT copy); None when neither has the kit."""
+    import importlib.util
+    for f in (Path(root) / 'harness/kit/roundtracks.py', Path(HERE) / 'kit/roundtracks.py'):
+        if f.is_file():
+            spec = importlib.util.spec_from_file_location(f'roundtracks_for_{__name__}_{abs(hash(str(f)))}', f)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            return m.round_info(root=root)
+    return None
+
+
 def current_round(root=None):
-    """('r33', 'Round 33') from harness/round.json 'current'; ('', '') when unreadable."""
-    try:
-        cur = str(json.loads(((root or ROOT) / 'harness' / 'round.json').read_text()).get('current') or '')
-    except (OSError, ValueError, AttributeError):
-        return '', ''
-    m = re.fullmatch(r'r(\d+)([a-z]?)', cur)
-    return cur, (f'Round {m.group(1)}{m.group(2)}' if m else cur)
+    """('r33', 'Round 33') from harness/round.json 'current'; ('', '') when unreadable. R35 B372 (HT-13): an adapter
+    over kit/roundtracks.round_info."""
+    info = _round_info(root or ROOT)
+    return (info['id'], info['label']) if info and info['id'] else ('', '')
 
 
 # ───────────────────────────── r33: page parts, chart and diagram helpers ─────────────────────────────
@@ -2503,7 +2513,7 @@ def inputs_time(root=None, env=None):
     v = str(env.get('SOURCE_DATE_EPOCH') or '').strip()
     if v.isdigit():
         return datetime.datetime.fromtimestamp(int(v), tz)
-    r = subprocess.run(['git', '-C', str(root or ROOT), 'log', '-1', '--format=%ct', 'HEAD'], capture_output=True, text=True)
+    r = subprocess.run(['git', '-C', str(root or ROOT), 'log', '-1', '--format=%ct', 'HEAD'], capture_output=True, text=True, timeout=300)
     if r.returncode == 0 and r.stdout.strip().isdigit():
         return datetime.datetime.fromtimestamp(int(r.stdout.strip()), tz)
     return datetime.datetime.now().astimezone()
@@ -2589,7 +2599,7 @@ def build(strict=False):
     # hashed the PREVIOUS build's manifest.json (its root, the runtime files added since) and a second build of the same
     # tree printed another fingerprint. The manifest reads no output of this build (SKILL.md is hashed without its AUTO
     # block), so the refresh after sync_skill below writes the same bytes again.
-    subprocess.run([sys.executable, str(HERE / 'prep_corpus.py')], capture_output=True)
+    subprocess.run([sys.executable, str(HERE / 'prep_corpus.py')], capture_output=True, timeout=1800)
     src = sources(rows)
     fp = fingerprint(src)
     h = render(rows, rejected, unverified, stats, fp)
@@ -2605,7 +2615,7 @@ def build(strict=False):
     # the skill reports is the final one. The corpus manifest indexes the same inputs, so refresh it and
     # re-hash the two derived index files the build itself just rewrote.
     sync_skill(st)
-    subprocess.run([sys.executable, str(HERE / 'prep_corpus.py')], capture_output=True)
+    subprocess.run([sys.executable, str(HERE / 'prep_corpus.py')], capture_output=True, timeout=1800)
     for own in (CORPUS / 'manifest.json', CORPUS / 'pkgindex.json'):
         if str(own) in st['sources']:
             st['sources'][str(own)] = sha(own)

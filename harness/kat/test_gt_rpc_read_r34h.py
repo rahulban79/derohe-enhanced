@@ -40,7 +40,7 @@ def nodes(down=()):
         calls.append((hp, method))
         if hp in down:
             raise RuntimeError(f'{method} at {hp}: connection refused')
-        return {'from': hp, 'method': method}
+        return {'from': hp, 'method': method, 'testnet': False, 'network': ''}   # R35 GT-B132: a mainnet identity
     return rpc, calls
 
 

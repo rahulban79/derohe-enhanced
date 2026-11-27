@@ -47,7 +47,7 @@ HARNESS = HERE.parent
 ROOT = HARNESS.parent
 RPC_URL = 'http://127.0.0.1:10102/json_rpc'
 METRICS_URL = 'http://127.0.0.1:10102/metrics'
-LOG_GLOBS = [os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '/logs/derod*.log']
+LOG_GLOBS = [str(Path.home() / 'dero-data/logs/derod*.log')]   # R35 w2: no home path in the tree
 PRIVATE = Path(os.environ.get('DERO_CONSENSUS_PRIVATE') or (Path.home() / 'derohe-persist' / 'consensus_private'))
 PRIVATE_KEEP = int(os.environ.get('DERO_PRIVATE_KEEP') or 8)                 # r24: private raw runs kept
 PRIVATE_MAX_BYTES = int(os.environ.get('DERO_PRIVATE_MAX_BYTES') or 120 * 1024 * 1024)
@@ -62,7 +62,13 @@ ALPHA = 0.001               # family-wise significance for every statistical det
 LIVE_LAG_MAX_MS = 60_000    # a block first seen more than 60 s after its timestamp was synced, not received live
 LOW_DECILE = 0.10
 MIN_N = 20                  # participants with fewer blocks are not tested (too few for a tail test)
-GRADES = ('OBSERVED', 'ANOMALY', 'NORMAL', 'NO-DATA')
+GRADES = ('OBSERVED', 'ANOMALY', 'NORMAL', 'NO-DATA', 'EXPECTED')   # R35 B341: EXPECTED last (the summary regex reads the first 3)
+# R35 B341 (FX35-05): a detector whose ANOMALY is by design (D16: the final pays the template builder, so pooling makes it
+# fire on every healthy capture) is graded EXPECTED when an entry of EXPECTED_FILE names it with a reason AND the
+# entry's predicate (EXPECTED_PREDICATES, code, not prose) holds on this capture; the raw grade is kept in 'raw_grade'.
+# Only an ANOMALY can become EXPECTED (an OBSERVED rule violation never can); an entry without a reason or with an unknown
+# predicate is an allow problem: g26 fails (as detector_allow.json / liveness_allow.json).
+EXPECTED_FILE = 'harness/intel/consensus_expected.json'
 FORK_HEIGHT_Q = ('config/config.go', None)   # placeholder: the HF3 height is read from globals (see RULES['hf3'])
 
 # ─────────────────────────── consensus rules: the lines that declare them ───────────────────────────
@@ -97,6 +103,8 @@ RULES = {
     'block_rejected_series': ('p2p/consensus_obs_r25.go', 'var block_rejected = new_reason_counter("blockchain_block_rejected_total")', None),
     'miniblock_refused_series': ('p2p/consensus_obs_r25.go', 'var miniblock_refused = new_reason_counter("p2p_miniblock_refused_total")', None),
     'alt_settle': ('p2p/consensus_obs_r25.go', 'if !e.settled && tip_height-e.height > config.STABLE_LIMIT {', None),  # r25 verify: settle reads outside the lock
+    # R35 B338 / FX35-04: D21 (emission auditor advancing) cites the per-verdict counter every audited block increments
+    'emission_blocks': ('cmd/derod/rpc/emission_audit.go', 'metrics.Set.GetOrCreateCounter(fmt.Sprintf(`dero_emission_audit_blocks_total{verdict=%q}`, r.Verdict)).Inc()', None),
 }
 # r25 (B72): rejection reasons that are a consensus VALIDITY rule refusing an object (D11 OBSERVED); the others
 # (past_missing, advance/previous block, panic, stale or final miniblocks) are relay or ordering refusals, reported only
@@ -284,7 +292,9 @@ METRIC_NAMES = ('rpc_reorgs_observed_total', 'rpc_reorg_replaced_topoheights_tot
                 'p2p_penalty_bans_total', 'p2p_bans_total', 'p2p_hf3_table_blocks_total', 'p2p_compact_block_rejects_total',
                 'blockchain_sync_total', 'mempool_count', 'tx_policy_known_invalid_total', 'tx_precheck_refused_total',
                 'tx_policy_pool_full_refused_total', 'dero_emission_audit_blocks_total',
-                'blockchain_block_rejected_total', 'p2p_miniblock_refused_total', 'p2p_block_offer_duplicate_total')   # r25
+                'blockchain_block_rejected_total', 'p2p_miniblock_refused_total', 'p2p_block_offer_duplicate_total',   # r25
+                # R35 FX35-04: the emission auditor's denominators (a bare alerts_total 0 cannot tell a stuck auditor)
+                'dero_emission_audit_verified_heights', 'dero_emission_audit_errors_total', 'dero_emission_audit_alerts_total')
 
 
 def read_metrics(url=METRICS_URL):
@@ -321,7 +331,21 @@ def own_integrator_from_logs(paths):
     return addr
 
 
-def capture_live(window, salt, own_addr, log_paths, url=RPC_URL, murl=METRICS_URL, sleep_s=SLEEP_S):
+def capture_range(gi, window, start=None, end=None, floor=None):
+    """R35 B342: the [first, last] topoheights a capture reads: the window ending at the tip (default), or the range
+    --start/--end (backfill of a coverage gap; end is clamped to the tip). Raises ValueError below the node floor
+    (gtlib.node_floor: never read state below the prune floor) or on an empty range. Pure."""
+    top = int(gi['topoheight'])
+    last = min(top, int(end)) if end is not None else top
+    first = int(start) if start is not None else max(0, last - int(window) + 1)
+    if floor is not None and first < int(floor):
+        raise ValueError(f'refused: topoheight {first} is below the node floor {floor}')
+    if last < first:
+        raise ValueError(f'empty range [{first}, {last}]')
+    return first, last
+
+
+def capture_live(window, salt, own_addr, log_paths, url=RPC_URL, murl=METRICS_URL, sleep_s=SLEEP_S, start_topo=None, end_topo=None):
     """A pseudonymised raw capture. Every miner address is replaced as soon as it is read."""
     pmap = {}
 
@@ -337,8 +361,10 @@ def capture_live(window, salt, own_addr, log_paths, url=RPC_URL, murl=METRICS_UR
     t0 = time.time()
     gi = rpc('DERO.GetInfo', url=url)
     si = rpc('DERO.GetSyncInfo', url=url)
-    top = int(gi['topoheight'])
-    start = max(0, top - window + 1)
+    floor = None
+    if start_topo is not None or end_topo is not None:         # R35 B342: a range capture is refused below the node floor
+        floor = _gtlib().node_floor(url, rpc=lambda hp, m, p=None: gi)
+    start, top = capture_range(gi, window, start_topo, end_topo, floor)
     heads = []
     for s in range(start, top + 1, CHUNK):
         e = min(top, s + CHUNK - 1)
@@ -442,6 +468,7 @@ def capture_live(window, salt, own_addr, log_paths, url=RPC_URL, murl=METRICS_UR
             si_keep[k] = '(redacted)'
     return {'schema': SCHEMA, 'source': 'live', 'captured': now_utc().isoformat(timespec='seconds'),
             'capture_seconds': round(time.time() - t0, 1), 'window_requested': window, 'getinfo': gi_keep, 'syncinfo': si_keep,
+            'range_requested': [start_topo, end_topo] if (start_topo is not None or end_topo is not None) else None,
             'headers': heads, 'miniblocks': mbls, 'fork': fork, 'finality': fin, 'peerinfo': pinfo, 'metrics': met,
             'alts': alts, 'own_known': bool(own_addr), 'participants_named': len(pmap), 'consensus_stats': cstats,
             'log': {'files': [Path(p).name for p in log_paths], 'census': logs['census'], 'by_day': logs['by_day'],
@@ -664,6 +691,7 @@ def analyze(cap, R, root=ROOT):
     ver = gi.get('version') or si.get('version') or ''
     m = re.search(r'\+\d{8}\.(r\d+[a-z]?)', ver)
     out['version'] = ver
+    out['capture_mode'] = 'range' if cap.get('range_requested') else 'tip'     # R35 B342: a backfill row says so
     out['binary_round'] = m.group(1) if m else 'pending'
     if not n:
         out['error'] = 'no headers in the capture'
@@ -855,6 +883,7 @@ def analyze(cap, R, root=ROOT):
     k['peers_connected'] = pi_.get('peers', 'pending') if 'error' not in pi_ else 'pending'
     k['peers_below_v3'] = pi_.get('peers_below_v3', 'pending') if 'error' not in pi_ else 'pending'
     k['peer_versions'] = pi_.get('top_versions', 'pending') if 'error' not in pi_ else 'pending'
+    k.update(emission_kpis(met))                                                            # R35 FX35-04 (D21)
     out['kpis'] = k
     # series for the page: per-100-block bins
     bins = []
@@ -864,6 +893,8 @@ def analyze(cap, R, root=ROOT):
         bins.append([seg[0]['height'], round(statistics.fmean(sdt) / 1000, 2) if sdt else None, round(statistics.fmean([s['diff'] for s in seg]))])
     out['series_bins'] = bins
     out['detectors'] = detectors(cap, R, H, k, parts, seq_final, lags, dts, mism_ev, alpha_p, tested, regular, per_block)
+    _exp, out['expected_problems'] = load_expected(root)                    # R35 B341: by-design grades
+    apply_expected(out['detectors'], _exp)
     out['log_census'] = log_census(cap, root)
     out['proposals'] = proposals(cap, R, k, root)
     out['rules'] = {nm: {'file': e['file'], 'line': e['line'], 'quote': e['quote'], **({'value': e['value']} if 'value' in e else {})} for nm, e in R.items()}
@@ -871,6 +902,51 @@ def analyze(cap, R, root=ROOT):
     for g in GRADES:                     # r24: the grade counts as KPIs too (area 'consensus' metrics read kpis)
         k['detectors_' + g.lower().replace('-', '_')] = out['summary'][g]
     return out
+
+
+# R35 B341: the predicates an EXPECTED entry may name. Each reads only facts the detector itself recorded.
+EXPECTED_PREDICATES = {
+    # D16: every deviator carries a pooling pattern and the attribution is complete (zero-sum shares), i.e. the
+    # deviation is the structure of getwork pooling (miner_block.go pays the template builder's integrator); the
+    # concentration that pooling may hide is graded separately by D15 (one participant) and D19 (the coalition)
+    'pooling-zero-sum': lambda d: d.get('explained_all') is True and d.get('zero_sum') is True,
+}
+
+
+def load_expected(root=ROOT):
+    """([entry], [problem]) of EXPECTED_FILE: an entry {detector, predicate, reason} is usable only with a reason, a
+    known predicate and a registered detector id; anything else is a problem (g26 fails). An absent file = no entry."""
+    f = Path(root) / EXPECTED_FILE
+    try:
+        doc = json.loads(f.read_text())
+    except OSError:
+        return [], []
+    except ValueError as e:
+        return [], [f'{EXPECTED_FILE} unreadable: {e}']
+    ok, bad = [], []
+    for e in (doc.get('expected') if isinstance(doc, dict) else None) or []:
+        did = e.get('detector') if isinstance(e, dict) else None
+        if not isinstance(e, dict) or not str(e.get('reason') or '').strip():
+            bad.append(f'{did}: an EXPECTED entry without a reason')
+        elif e.get('predicate') not in EXPECTED_PREDICATES:
+            bad.append(f"{did}: unknown predicate {e.get('predicate')!r}")
+        elif did not in DETECTOR_IDS:
+            bad.append(f'{did}: not a registered detector')
+        else:
+            ok.append(e)
+    return ok, bad
+
+
+def apply_expected(dets, entries):
+    """R35 B341: an ANOMALY whose detector has an entry whose predicate holds becomes EXPECTED (raw_grade kept). Pure."""
+    by = {e['detector']: e for e in entries}
+    for d in dets:
+        e = by.get(d['id'])
+        if e and d['grade'] == 'ANOMALY' and EXPECTED_PREDICATES[e['predicate']](d):
+            d['raw_grade'] = d['grade']
+            d['grade'] = 'EXPECTED'
+            d['expected'] = {'predicate': e['predicate'], 'reason': e['reason'], 'file': EXPECTED_FILE}
+    return dets
 
 
 def A(R, name):
@@ -964,11 +1040,15 @@ def detectors(cap, R, H, k, parts, seq_final, lags, dts, mism_ev, alpha_p, teste
                  f'headers with != {per_block} miner slots ({n} blocks) + sampled blocks whose GetMiniBlocks list has != {per_block} entries, != 1 final or the final not last ({len(ms)} sampled)',
                  [{'height': a, 'hash': b, 'slots': c} for a, b, c in wrong[:3]] + [{'topo': m['topo'], 'n': m['n'], 'finals': m['finals']} for m in bad_m[:3]]))
     # D08 selfish / withheld mining indicator 1: bursts of consecutive finals by one integrator
-    hits = [p for p in parts if p['run_p'] is not None and p['final'] >= 5 and p['run_p'] < alpha_p]
+    # R35 B385 (FX-PR-12): the Bonferroni family is the set D08 TESTS (run_p known and >= 5 finals), not the MIN_N set
+    # the other detectors test: a participant with 5..19 finals was tested here but not counted in the divisor
+    t08 = [p for p in parts if p['run_p'] is not None and p['final'] >= 5]
+    alpha_08 = ALPHA / max(1, len(t08))
+    hits = [p for p in t08 if p['run_p'] < alpha_08]
     top = max(parts, key=lambda p: p['longest_final_run'], default=None)
     D.append(det('D08-final-bursts', 'No integrator wins improbably long runs of consecutive blocks', 'ANOMALY' if hits else ('NORMAL' if parts else 'NO-DATA'),
                  len(hits), None, f'longest run L of consecutive finals per integrator; P(run >= L | n, own final share) = '
-                 f'1-exp(-(n-L+1)(1-p)p^L) < {alpha_p:.2e} (alpha {ALPHA} / {max(1, len(tested))} tested)',
+                 f'1-exp(-(n-L+1)(1-p)p^L) < {alpha_08:.2e} (alpha {ALPHA} / {max(1, len(t08))} tested: integrators with >= 5 finals)',
                  [{'participant': p['id'], 'run': p['longest_final_run'], 'ends_at_height': p['run_end_height'], 'final_share': p['final_share'], 'p': p['run_p']}
                   for p in (hits or ([top] if top else []))[:5]],
                  'an ANOMALY is a statistical signal, not proof of withholding'))
@@ -1096,13 +1176,23 @@ def detectors(cap, R, H, k, parts, seq_final, lags, dts, mism_ev, alpha_p, teste
              'p': p['final_vs_regular_p'], 'explained': explained(p),
              'beyond_miner_only': bool(tf_ and p['final_share'] > p['regular_share']
                                        and binom_upper(p['final'], tf_, min(1.0, p['regular_share'] + mo)) < alpha_p)} for p in dev]
-    D.append(det('D16-final-vs-regular', 'Each integrator wins finals in proportion to its regular miniblock share', 'ANOMALY' if dev else ('NORMAL' if tested else 'NO-DATA'),
+    d16 = det('D16-final-vs-regular', 'Each integrator wins finals in proportion to its regular miniblock share', 'ANOMALY' if dev else ('NORMAL' if tested else 'NO-DATA'),
                  len(dev), A(R, 'header_integrator'), f'final count ~ Binomial(n, regular share); two-sided exact p < {alpha_p:.2e}',
                  ev16[:8],
                  'the final pays the integrator of the node that built the template (miner_block.go), so a node serving getwork to other '
                  'miners collects finals beyond its own regular share by design: a signal of pooling, not of a rule broken; '
                  f"by pattern: {dict(collections.Counter(e['explained'] for e in ev16))}; miner-only regular share {round(mo, 4)}; "
-                 f"beyond the miner-only hashrate: {sum(e['beyond_miner_only'] for e in ev16)}"))
+                 f"beyond the miner-only hashrate: {sum(e['beyond_miner_only'] for e in ev16)}")
+    # R35 B341: the facts the EXPECTED predicate 'pooling-zero-sum' reads, over EVERY deviator (the evidence keeps 8):
+    # each deviator carries a pooling pattern, and the attribution is complete (final shares and regular shares both
+    # sum to 1, so every excess is matched by others' deficits: the zero-sum structure the r29 note above describes).
+    # R35 wave-2 verify (D-GT decision, honest scope): explained() names a pattern on every branch, so explained_all is
+    # True whenever there is a deviator; it is a recorded fact, not a test. The predicate's only discriminating part is
+    # zero_sum (attribution complete: K2 shows unattributed finals keep D16 ANOMALY). beyond_miner_only cannot be a
+    # refusal either: when every miner also integrates, the miner-only share is 0 and an honest pool node is 'beyond'.
+    d16['explained_all'] = bool(dev) and all(bool(explained(p)) for p in dev)
+    d16['zero_sum'] = (abs(sum(p['final_share'] for p in parts) - 1) < 1e-3 and abs(sum(p['regular_share'] for p in parts) - 1) < 1e-3)
+    D.append(d16)
     # D17 this node's share
     tn_r, tn_f = k['this_node_regular'], k['this_node_final']
     paused = (cap.get('getinfo') or {}).get('connected_miners') == 0
@@ -1123,7 +1213,62 @@ def detectors(cap, R, H, k, parts, seq_final, lags, dts, mism_ev, alpha_p, teste
                    'averageblocktime50_s': k['averageblocktime50_s']}]))
     D.append(collective_final(parts, k))                                   # r25 (CO24-C8, B62)
     D.append(alt_reconcile(cap, R, H, k))                                   # r25 (CO24-C4, B58)
+    D.append(auditor_advancing(cap, R, k))                                  # R35 B338 (FX35-04)
     return D
+
+
+def emission_kpis(met):
+    """R35 FX35-04: the emission auditor's /metrics as KPIs. blocks_total is the sum over its verdict labels; a series the
+    node does not export is 'pending', never 0 (an auditor that audited nothing exports no blocks_total label). Pure."""
+    met = met if isinstance(met, dict) else {}
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    bl = [v for kk, v in met.items() if kk.startswith('dero_emission_audit_blocks_total') and num(v)]
+    one = lambda n: int(met[n]) if num(met.get(n)) else 'pending'
+    return {'emission_blocks_audited': int(sum(bl)) if bl else 'pending',
+            'emission_verified_heights': one('dero_emission_audit_verified_heights'),
+            'emission_alerts_total': one('dero_emission_audit_alerts_total'),
+            'emission_errors_total': one('dero_emission_audit_errors_total')}
+
+
+def auditor_advancing(cap, R, k):
+    """D21 (R35 B338, FX35-04): the live emission auditor advances with the chain, and its zero carries a denominator.
+    Before R35 the only emission series captured were alerts_total 0 and consistent 1 (184 of 184 area_prom snapshots),
+    which read the same for a healthy auditor and one that audited nothing. Compared with the previous capture
+    (cap['_prev_series'], the last consensus_series.jsonl row): ANOMALY when the tip advanced and blocks_total did not, or
+    a derod restart reset the counter and it is still 0, or alerts_total > 0; NO-DATA without the counter or without a
+    previous capture that has it (the first R35 capture). Sets kpis emission_blocks_audited_delta / emission_tip_delta."""
+    title = 'The emission auditor advances with the tip (alerts 0 of N audited)'
+    rule = A(R, 'emission_blocks')
+    test = ('window tip advanced since the previous capture > 0 => dero_emission_audit_blocks_total advanced > 0; '
+            'alerts_total > 0 = ANOMALY; a counter below the previous one (derod restart) must be > 0 again')
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    B, V = k.get('emission_blocks_audited'), k.get('emission_verified_heights')
+    Al, E = k.get('emission_alerts_total'), k.get('emission_errors_total')
+    if not num(B):
+        k['emission_blocks_audited_delta'] = k['emission_tip_delta'] = 'pending'
+        return det('D21-emission-auditor', title, 'NO-DATA', 'pending', rule, test, [],
+                   'no dero_emission_audit_blocks_total series (auditor disabled, nothing audited yet, or /metrics unread)')
+    value = f'alerts {Al} of {B} audited (verified_heights {V}, errors {E})'
+    prev = cap.get('_prev_series') if isinstance(cap.get('_prev_series'), dict) else {}
+    pB, pT, T = prev.get('emission_blocks_audited'), prev.get('window_height_last'), k.get('window_height_last')
+    ev = {'blocks_audited': B, 'verified_heights': V, 'alerts_total': Al, 'errors_total': E,
+          'prev_blocks_audited': pB, 'prev_tip': pT, 'tip': T, 'prev_capture': prev.get('ts')}
+    if num(Al) and Al > 0:
+        k['emission_blocks_audited_delta'] = (B - pB) if num(pB) else 'pending'
+        k['emission_tip_delta'] = (T - pT) if num(pT) and num(T) else 'pending'
+        return det('D21-emission-auditor', title, 'ANOMALY', value, rule, test, [ev], 'the auditor raised an alert')
+    if not (num(pB) and num(pT) and num(T)):
+        k['emission_blocks_audited_delta'] = k['emission_tip_delta'] = 'pending'
+        return det('D21-emission-auditor', title, 'NO-DATA', value + '; no previous capture with the counter', rule, test, [ev])
+    dB, dT = int(B - pB), int(T - pT)
+    k['emission_blocks_audited_delta'], k['emission_tip_delta'] = dB, dT
+    ev.update(delta=dB, tip_delta=dT)
+    if dB < 0:
+        bad, note = B <= 0, 'counter below the previous capture: derod restarted (counters reset)'
+    else:
+        bad, note = dT > 0 and dB == 0, ''
+    return det('D21-emission-auditor', title, 'ANOMALY' if bad else 'NORMAL', value + f'; +{dB} audited while the tip moved +{dT}'
+               if dB >= 0 else value + f'; restarted, tip moved +{dT}', rule, test, [ev], note)
 
 
 def collective_final(parts, k):
@@ -1405,7 +1550,9 @@ def text_capture(doc, ts):
                  f"longest_final_run {p['longest_final_run']} run_p {p['run_p']} final_vs_regular_p {p['final_vs_regular_p']}")
     for d in doc.get('detectors') or []:
         r = d.get('rule') or {}
-        L.append(f"detector {d['id']} {d['grade']} value={json.dumps(d['value'])} rule={r.get('file')}:{r.get('line')} test={d['test'][:160]}")
+        L.append(f"detector {d['id']} {d['grade']} value={json.dumps(d['value'])}"
+                 + (f" raw_grade={d['raw_grade']}" if d.get('raw_grade') else '')
+                 + f" rule={r.get('file')}:{r.get('line')} test={d['test'][:160]}")
     for r in (doc.get('log_census') or {}).get('kinds') or []:
         pb = r.get('printed_by') or {}
         L.append(f"log kind={r['kind']} lines={r['lines']} first={r.get('first')} last={r.get('last')} printed_by={pb.get('file')}:{pb.get('line')}")
@@ -1417,16 +1564,194 @@ def text_capture(doc, ts):
     return '\n'.join(L) + '\n'
 
 
+# R35 B341 (FX35-06): every series field declares its scope, so a since-start counter is never read as a window metric.
+#   window       computed over the captured block window [window_height_first, window_height_last]
+#   since-start  a node counter that resets when derod restarts (GetMonetaryIntegrity finality monitor, GetConsensusStats)
+#   lifetime     a node counter persisted across restarts (CO24-C6)
+#   point        the node's state at the capture instant (peers, GetInfo)
+#   meta         about the capture itself
+SERIES_SCOPE = {
+    'window_blocks': 'window', 'window_height_first': 'window', 'window_height_last': 'window', 'window_topo_first': 'window',
+    'window_topo_last': 'window', 'block_time_mean_s': 'window', 'block_time_median_s': 'window', 'block_time_p95_s': 'window',
+    'difficulty_mean': 'window', 'difficulty_rule_mismatches': 'window', 'participants': 'window', 'top1_regular_share': 'window',
+    'top1_final_share': 'window', 'hhi_regular': 'window', 'nakamoto_regular': 'window', 'nakamoto_final': 'window',
+    'side_block_lines_window': 'window', 'side_block_won': 'window', 'side_block_lost': 'window', 'arrival_lag_median_ms': 'window',
+    'empty_block_ratio': 'window', 'this_node_regular': 'window', 'integrator_only_final_share': 'window', 'top3_final_share': 'window',
+    'fees_total': 'window', 'arrival_source': 'window',
+    'finality_reorgs_since_start': 'since-start', 'finality_observed_since_start': 'since-start',
+    'reorgs_per_1000_observed_since_start': 'since-start', 'alt_blocks_count_getinfo': 'since-start', 'alt_blocks_rpc': 'since-start',
+    'miniblock_refused_total': 'since-start', 'block_rejected_total': 'since-start',
+    'finality_lifetime_reorgs': 'lifetime',
+    # R35 FX35-04 (D21): node emission-auditor counters (derod /metrics, reset on restart); the next capture's delta reads these
+    'emission_blocks_audited': 'since-start', 'emission_verified_heights': 'since-start', 'emission_alerts_total': 'since-start',
+    'emission_errors_total': 'since-start',
+    'peers_connected': 'point', 'peers_below_v3': 'point', 'peer_versions': 'point',
+    'ts': 'meta', 'captured': 'meta', 'version': 'meta', 'capture': 'meta', 'mode': 'meta', 'grades': 'window', 'detectors': 'window',
+}
+# the series key -> its kpis key, where they differ (R35 B341: finality_reorgs is since-start, so it is named so)
+SERIES_FROM_KPI = {'finality_reorgs_since_start': 'finality_reorgs', 'finality_observed_since_start': 'finality_observed'}
+
+
+def detector_map(doc):
+    """R35 B341 (FX35-05): {detector id: {'g': grade, 'v': value (short), 'raw': raw grade when EXPECTED}}. Pure."""
+    out = {}
+    for d in doc.get('detectors') or []:
+        v = d.get('value')
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            v = str(v)[:60]
+        out[d['id']] = {'g': d.get('grade'), 'v': v, **({'raw': d['raw_grade']} if d.get('raw_grade') else {})}
+    return out
+
+
 def series_row(doc, ts, capfile):
     k = doc.get('kpis') or {}
-    keep = ('window_blocks', 'window_height_last', 'block_time_mean_s', 'block_time_median_s', 'block_time_p95_s', 'difficulty_mean',
-            'difficulty_rule_mismatches', 'participants', 'top1_regular_share', 'top1_final_share', 'hhi_regular', 'nakamoto_regular',
-            'nakamoto_final', 'side_block_lines_window', 'finality_reorgs', 'arrival_lag_median_ms', 'empty_block_ratio', 'this_node_regular',
-            # r25 (CO24-C8 + node counters): the collective share, the peer census and the r25 counters join the series
-            'integrator_only_final_share', 'top3_final_share', 'peers_connected', 'peers_below_v3', 'peer_versions', 'alt_blocks_count_getinfo',
-            'alt_blocks_rpc', 'miniblock_refused_total', 'block_rejected_total', 'finality_lifetime_reorgs', 'fees_total', 'arrival_source')
-    return {'ts': ts, 'captured': doc.get('captured'), 'version': doc.get('version'), 'capture': capfile,
-            **{kk: k.get(kk) for kk in keep}, 'grades': doc.get('summary')}
+    keep = [x for x, sc in SERIES_SCOPE.items() if sc != 'meta' and x not in ('grades', 'detectors', 'reorgs_per_1000_observed_since_start')]
+    row = {'ts': ts, 'captured': doc.get('captured'), 'version': doc.get('version'), 'capture': capfile,
+           'mode': doc.get('capture_mode') or 'tip', **{x: k.get(SERIES_FROM_KPI.get(x, x)) for x in keep}}
+    r, o = row['finality_reorgs_since_start'], row['finality_observed_since_start']
+    row['reorgs_per_1000_observed_since_start'] = (round(1000 * r / o, 3) if isinstance(r, (int, float)) and isinstance(o, (int, float)) and o > 0
+                                                   else 'pending')
+    row['grades'] = doc.get('summary')
+    row['detectors'] = detector_map(doc)
+    row['scope'] = {x: SERIES_SCOPE[x] for x in row if x in SERIES_SCOPE}
+    return row
+
+
+# ─────────────────────────── R35 B342: coverage of the series (0-gap gate, backfill plan) ───────────────────────────
+def row_interval(r):
+    """[first, last] block heights a series row covers, or None. A pre-R35 row has no window_height_first: its window
+    is taken as the window_blocks heights ending at window_height_last (topo == height on this chain; an over-estimate
+    by the side blocks in the window at most). Pure."""
+    hi = r.get('window_height_last')
+    if not isinstance(hi, int):
+        return None
+    lo = r.get('window_height_first')
+    if not isinstance(lo, int):
+        wb = r.get('window_blocks')
+        if not isinstance(wb, int) or wb <= 0:
+            return None
+        lo = hi - wb + 1
+    return (lo, hi) if lo <= hi else None
+
+
+def coverage(rows, lo=None, hi=None):
+    """{'span', 'covered', 'gaps': [[a, b], ...], 'ratio'} of the union of the rows' windows over [lo, hi] (default the
+    union's own span). Pure."""
+    iv = sorted(x for x in (row_interval(r) for r in rows) if x)
+    if not iv:
+        return {'span': None, 'covered': 0, 'gaps': [[lo, hi]] if (lo is not None and hi is not None and lo <= hi) else [], 'ratio': 0.0}
+    lo = iv[0][0] if lo is None else lo
+    hi = max(b for _, b in iv) if hi is None else hi
+    gaps, cur, cov = [], lo, 0
+    for a, b in iv:
+        if b < cur:
+            continue
+        if a > hi:
+            break
+        if a > cur:
+            gaps.append([cur, min(a - 1, hi)])
+        a2, b2 = max(a, cur), min(b, hi)
+        if b2 >= a2:
+            cov += b2 - a2 + 1
+        cur = max(cur, b + 1)
+        if cur > hi:
+            break
+    if cur <= hi:
+        gaps.append([cur, hi])
+    span = hi - lo + 1 if hi >= lo else 0
+    return {'span': [lo, hi], 'covered': cov, 'gaps': gaps, 'ratio': round(cov / span, 6) if span else 0.0}
+
+
+def read_series(rt):
+    rows = []
+    p = Path(rt) / 'consensus_series.jsonl'
+    if p.exists():
+        for l in p.read_text().splitlines():
+            try:
+                rows.append(json.loads(l))
+            except ValueError:
+                continue
+    return rows
+
+
+def _row_time(r):
+    try:
+        t = datetime.datetime.fromisoformat(str(r.get('captured')))
+        return t if t.tzinfo else None
+    except ValueError:
+        return None
+
+
+def round_coverage(rows, start):
+    """R35 B342: (ok, detail, gaps) of the 0-gap gate over the rounds rows: the heights from the end of the last window
+    captured before the round start (or the first window of the round) to the newest window captured in the round must
+    be covered without a gap. start: aware datetime (round start). Pure."""
+    before = [r for r in rows if _row_time(r) and _row_time(r) <= start and row_interval(r)]
+    inr = [r for r in rows if _row_time(r) and _row_time(r) > start and row_interval(r)]
+    if not inr:
+        return False, f'no consensus capture since the round start {start.isoformat()}', []
+    hi = max(row_interval(r)[1] for r in inr)
+    lo = (max(row_interval(r)[1] for r in before) + 1) if before else min(row_interval(r)[0] for r in inr)
+    c = coverage(before + inr, lo, hi)
+    unc = sum(b - a + 1 for a, b in c['gaps'])
+    det_ = (f"heights {lo}..{hi} ({hi - lo + 1 if hi >= lo else 0}) over {len(inr)} capture(s) this round: covered {c['covered']}, "
+            f"uncovered {unc} in {len(c['gaps'])} gap(s)" + (f" {c['gaps'][:4]}" if c['gaps'] else ''))
+    return not c['gaps'], det_, c['gaps']
+
+
+DET_LINE = re.compile(r'^detector (\S+) (OBSERVED|ANOMALY|NORMAL|NO-DATA|EXPECTED) value=(.*?)(?: raw_grade=(\S+))? rule=', re.M)
+
+
+def detector_history(rt):
+    """R35 B341: [{ts, capture, detectors: {id: {g, v[, raw]}}}] re-parsed from every consensus_capture_<ts>.txt (the
+    pre-R35 series kept only the grade counts; the capture texts keep each detector's line). Pure apart from reading."""
+    out = []
+    for f in sorted(Path(rt).glob('consensus_capture_*.txt')):
+        t = f.read_text(errors='replace')
+        dm = {}
+        for m in DET_LINE.finditer(t):
+            try:
+                v = json.loads(m.group(3))
+            except ValueError:
+                v = m.group(3)
+            dm[m.group(1)] = {'g': m.group(2), 'v': v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)[:60],
+                              **({'raw': m.group(4)} if m.group(4) else {})}
+        out.append({'ts': f.stem[len('consensus_capture_'):], 'capture': f.name, 'detectors': dm})
+    return out
+
+
+def g26_coverage(root=ROOT, start=None, rows=None):
+    """R35 B342: the round's consensus-observatory coverage gate (0 uncovered heights; backfill with --start/--end)."""
+    root = Path(root)
+    if start is None:
+        sys.path.insert(0, str(root / 'harness/gametheory'))
+        import importlib.util as iu
+        sp = iu.spec_from_file_location(f'gt_gate_cov_{id(root)}', root / 'harness/gametheory/gt_gate.py')
+        gg = iu.module_from_spec(sp)
+        sp.loader.exec_module(gg)
+        start = gg.round_start(root)
+    if start is None:
+        return False, 'the round start is unknown (harness/round.json started_at / new_tests_base)'
+    ok, d, gaps = round_coverage(read_series(root / 'harness/runtime') if rows is None else rows, start)
+    if gaps:
+        d += ' · backfill: ' + '; '.join(f'consensus_intel.py --start {a} --end {b}' for a, b in gaps[:3])
+    return ok, d
+
+
+def last_series_row(path):
+    """R35 FX35-04: the newest parseable row of consensus_series.jsonl ({} when none); a torn last line is skipped."""
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError:
+        return {}
+    for l in reversed(lines):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue
+        if isinstance(r, dict):
+            return r
+    return {}
 
 
 def write_outputs(doc, rt, ts, series=True):
@@ -1451,10 +1776,33 @@ def write_outputs(doc, rt, ts, series=True):
 DETECTOR_IDS = ('D01-ts-monotonic', 'D02-ts-future', 'D03-ts-forward', 'D04-ts-backward', 'D05-difficulty-rule', 'D06-difficulty-jump',
                 'D07-miniblock-structure', 'D08-final-bursts', 'D09-late-release', 'D10-reorg-depth', 'D11-invalid-objects',
                 'D12-fork-fingerprint', 'D13-v2-remnant', 'D14-concentration-regular', 'D15-concentration-final', 'D16-final-vs-regular',
-                'D17-this-node', 'D18-cadence', 'D19-collective-final', 'D20-alt-blocks')   # r25: D19, D20
+                'D17-this-node', 'D18-cadence', 'D19-collective-final', 'D20-alt-blocks',   # r25: D19, D20
+                'D21-emission-auditor')                                                     # R35 B338 (FX35-04)
 # detectors that may legitimately read NO-DATA (no live log window, unknown own address); the others must grade.
 # r25: D20 needs DERO.GetConsensusStats, which a pre-r25 derod does not serve
 MAY_BE_NODATA = ('D02-ts-future', 'D03-ts-forward', 'D09-late-release', 'D17-this-node', 'D20-alt-blocks')
+# R35 (FX35-04): D21 reads NO-DATA on the first capture after R35 (no previous series row with the counter)
+MAY_BE_NODATA += ('D21-emission-auditor',)
+
+
+def expected_check(doc, root=ROOT):
+    """R35 B341: the problems of a record's EXPECTED grades, re-derived (never trusted from the record): the expected
+    file's own problems; an EXPECTED whose raw grade is not ANOMALY, whose detector has no entry, or whose predicate
+    does not hold on the recorded facts. Pure apart from reading the expected file."""
+    ok, bad = load_expected(root)
+    by = {e['detector']: e for e in ok}
+    out = [f'expected: {b}' for b in bad]
+    for d in doc.get('detectors') or []:
+        if d.get('grade') != 'EXPECTED':
+            continue
+        i, e = d.get('id'), by.get(d.get('id'))
+        if d.get('raw_grade') != 'ANOMALY':
+            out.append(f"{i} EXPECTED from raw grade {d.get('raw_grade')!r} (only an ANOMALY may be expected)")
+        elif not e:
+            out.append(f'{i} EXPECTED with no entry in {EXPECTED_FILE}')
+        elif not EXPECTED_PREDICATES[e['predicate']](d):
+            out.append(f"{i} EXPECTED but its predicate {e['predicate']} does not hold on the record")
+    return out
 
 
 def g26(root=ROOT, at=None, max_age_h=FRESH_H):
@@ -1479,6 +1827,7 @@ def g26(root=ROOT, at=None, max_age_h=FRESH_H):
         why.append('no capture time')
         age = None
     ds = {d.get('id'): d for d in doc.get('detectors') or []}
+    why[:0] = expected_check(doc, root)        # R35 B341: first, so the detail's 500-character cut never hides it
     for i in DETECTOR_IDS:
         d = ds.get(i)
         if not d:
@@ -1493,6 +1842,7 @@ def g26(root=ROOT, at=None, max_age_h=FRESH_H):
             why.append(f"{i} rule anchor gone ({r['file']})")
         if not r and 'p <' not in str(d.get('test')) and '>' not in str(d.get('test')):
             why.append(f'{i} has neither a rule anchor nor a stated test')
+
     for nm, r in (doc.get('rules') or {}).items():
         if find_line(root, r['file'], r['quote']) is None:
             why.append(f'rule {nm} anchor gone ({r["file"]})')
@@ -1525,7 +1875,7 @@ def g26(root=ROOT, at=None, max_age_h=FRESH_H):
         why.append('model/raw/consensus.json missing (run harness/miners/mine_consensus.py)')
     s = doc.get('summary') or {}
     det_ = (f"{len(ds)} detectors (OBSERVED {s.get('OBSERVED', 0)}, ANOMALY {s.get('ANOMALY', 0)}, NORMAL {s.get('NORMAL', 0)}, "
-            f"NO-DATA {s.get('NO-DATA', 0)}), window {(doc.get('kpis') or {}).get('window_blocks')} blocks, capture "
+            f"NO-DATA {s.get('NO-DATA', 0)}, EXPECTED {s.get('EXPECTED', 0)}), window {(doc.get('kpis') or {}).get('window_blocks')} blocks, capture "
             f"{'%.1f h' % age if age is not None else '?'} old, {nrows} page rows")
     return not why, det_ + (f" · {'; '.join(why)[:500]}" if why else '')
 
@@ -1600,9 +1950,11 @@ def compare_nodes(url1, url2, window=DEFAULT_WINDOW, start=None, call=None, sett
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', nargs='?', default='run', choices=('run', 'g26', 'compare'))
+    ap.add_argument('cmd', nargs='?', default='run', choices=('run', 'g26', 'compare', 'coverage', 'history'))
     ap.add_argument('--rpc2', default=RPC2_URL, help='compare: the second node (default node 2)')
-    ap.add_argument('--start', type=int, default=None, help='compare: the first topoheight (refused below max(node floors))')
+    ap.add_argument('--start', type=int, default=None, help='compare / run: the first topoheight (refused below the node floor(s))')
+    ap.add_argument('--end', type=int, default=None, help='run: the last topoheight of a range capture (R35 B342 backfill; clamped to the tip)')
+    ap.add_argument('--since', default=None, help='coverage: the round start (ISO time; default round.json)')
     ap.add_argument('--out', default=None, help='compare: the output file (required; a scratch path)')
     ap.add_argument('--window', type=int, default=DEFAULT_WINDOW)
     ap.add_argument('--from', dest='src', help='re-analyse a raw capture (pseudonymised JSON)')
@@ -1638,6 +1990,27 @@ def main(argv=None):
               f"{h['checked']} headers, {h['match']} match, {h['mismatch']} differ, {h['absent']} absent"
               + (f", by field {h['by_field']}" if h['by_field'] else '') + f" -> {a.out}")
         return 0 if res['agree'] else 4
+    if a.cmd == 'coverage':                      # R35 B342: the 0-gap gate (exit 0 / 3) and the whole-series gaps
+        st = None
+        if a.since:
+            st = datetime.datetime.fromisoformat(a.since)
+            st = st if st.tzinfo else st.replace(tzinfo=datetime.timezone.utc)
+        rows = read_series(Path(a.out_dir) if a.out_dir else root / 'harness/runtime')
+        c = coverage(rows)
+        print(f"series: {len(rows)} rows, heights {c['span']}, covered {c['covered']} ({100 * c['ratio']:.2f} %), {len(c['gaps'])} gap(s)"
+              + ''.join(f"\n  gap {x[0]}..{x[1]} ({x[1] - x[0] + 1}): consensus_intel.py --start {x[0]} --end {x[1]}" for x in c['gaps'][:20]))
+        ok, d = g26_coverage(root, start=st, rows=rows)
+        print(('PASS' if ok else 'FAIL') + '  G26c ' + d)
+        return 0 if ok else 3
+    if a.cmd == 'history':                       # R35 B341: per-detector history re-parsed from the capture texts
+        if not a.out:
+            print('consensus_intel history: --out FILE is required (a scratch path)', file=sys.stderr)
+            return 2
+        rows = detector_history(Path(a.out_dir) if a.out_dir else root / 'harness/runtime')
+        Path(a.out).write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        fired = collections.Counter(i for r in rows for i, g in r['detectors'].items() if g['g'] in ('ANOMALY', 'OBSERVED'))
+        print(f"consensus_intel history: {len(rows)} capture(s) -> {a.out}; detector fired (ANOMALY/OBSERVED) in: {dict(sorted(fired.items()))}")
+        return 0
     if a.cmd == 'g26':
         ok, d = g26(root)
         print(('PASS' if ok else 'FAIL') + '  G26 ' + d)
@@ -1658,7 +2031,7 @@ def main(argv=None):
         logs = a.log or sorted(set(sum((glob.glob(g) for g in LOG_GLOBS), [])))
         own = own_integrator_from_logs(logs)
         try:
-            cap = capture_live(max(10, a.window), salt, own, logs, url=a.rpc, murl=a.metrics)
+            cap = capture_live(max(10, a.window), salt, own, logs, url=a.rpc, murl=a.metrics, start_topo=a.start, end_topo=a.end)
         except Exception as e:                                       # noqa: BLE001
             print(f'consensus_intel: capture failed: {type(e).__name__}: {e}', file=sys.stderr)
             return 2
@@ -1677,11 +2050,13 @@ def main(argv=None):
             if gone:
                 print(f'consensus_intel: pruned {len(gone)} private raw capture(s), kept {len(kept)}', file=sys.stderr)
     cap['_bt_ms'] = int(R['block_time']['value']) * 1000
+    rt = Path(a.out_dir) if a.out_dir else root / 'harness/runtime'
+    if '_prev_series' not in cap:
+        cap['_prev_series'] = last_series_row(rt / 'consensus_series.jsonl')   # R35 FX35-04: D21 compares captures
     doc = analyze(cap, R, root)
     if doc.get('error'):
         print(f"consensus_intel: {doc['error']}", file=sys.stderr)
         return 2
-    rt = Path(a.out_dir) if a.out_dir else root / 'harness/runtime'
     out, txt = write_outputs(doc, rt, ts, series=not a.no_series)
     s = doc['summary']
     print(f"consensus_intel: {doc['kpis']['window_blocks']} blocks, {doc['kpis']['participants']} participants, detectors "

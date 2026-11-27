@@ -27,6 +27,7 @@ package p2p
 import "context"
 import "errors"
 import "fmt"
+import "sync"
 import "time"
 
 import "github.com/deroproject/derohe/metrics"
@@ -79,12 +80,63 @@ func (c *Connection) call_timeout(method string, timeout time.Duration, args int
 const MAX_HEAVY_PER_CONNECTION = 8 // concurrent GetObject/ChangeSet/TreeSection/Chain handlers one peer may run
 const MAX_HEAVY_GLOBAL = 64        // across all peers
 
+// r35 (B351, P2P-08): with only the two caps above, 8 connections that each keep 8 heavy requests running held the
+// whole global pool, and as a full global pool is not their fault nobody was scored. Two more caps:
+//   - MAX_HEAVY_PER_NETGROUP: one netgroup (IPv4 /16, IPv6 /32; diversity.go netgroup) holds at most this many slots;
+//     non-public addresses and seed/priority/exclusive nodes have no netgroup here (as for the inbound cap);
+//   - HEAVY_OUTBOUND_RESERVE: connections WE dialed (peers we chose) may use the whole pool, inbound ones all but this
+//     reserve, so our own outgoing peers always find a slot.
+//
+// Neither refusal scores the asker (other connections' load); only its own per-connection excess does, as before.
+const MAX_HEAVY_PER_NETGROUP = 16
+const HEAVY_OUTBOUND_RESERVE = 16
+
 var heavy_global = make(chan struct{}, MAX_HEAVY_GLOBAL)
+var heavy_inbound = make(chan struct{}, MAX_HEAVY_GLOBAL-HEAVY_OUTBOUND_RESERVE)
+
+var heavy_groups = struct {
+	sync.Mutex
+	m map[string]int
+}{m: map[string]int{}}
 
 var ErrBusy = errors.New("busy: too many concurrent requests, retry later")
 
+// heavy_group is the netgroup a connection's heavy slots are counted under ("" = not capped by netgroup).
+func heavy_group(c *Connection) string {
+	ip := Address(c)
+	g := netgroup(ip)
+	if g == "" || never_ban(ip) {
+		return ""
+	}
+	return g
+}
+
+func heavy_group_take(g string) bool {
+	if g == "" {
+		return true
+	}
+	heavy_groups.Lock()
+	defer heavy_groups.Unlock()
+	if heavy_groups.m[g] >= MAX_HEAVY_PER_NETGROUP {
+		return false
+	}
+	heavy_groups.m[g]++
+	return true
+}
+
+func heavy_group_give(g string) {
+	if g == "" {
+		return
+	}
+	heavy_groups.Lock()
+	defer heavy_groups.Unlock()
+	if heavy_groups.m[g]--; heavy_groups.m[g] <= 0 {
+		delete(heavy_groups.m, g) // bounded: only groups holding a slot right now have an entry
+	}
+}
+
 // acquire_heavy takes a slot for a heavy handler without waiting; release with the returned func. own_cap reports
-// which limit refused: this peer's own (its fault) or the global one (other peers' load, not its fault).
+// which limit refused: this peer's own (its fault) or a shared one (other peers' load, not its fault).
 func (c *Connection) acquire_heavy() (release func(), ok bool, own_cap bool) {
 	c.heavy_once.Do(func() { c.heavy = make(chan struct{}, MAX_HEAVY_PER_CONNECTION) })
 	select {
@@ -92,13 +144,46 @@ func (c *Connection) acquire_heavy() (release func(), ok bool, own_cap bool) {
 	default:
 		return nil, false, true
 	}
+	g := heavy_group(c)
+	if !heavy_group_take(g) {
+		<-c.heavy
+		heavy_refusals("netgroup")
+		return nil, false, false
+	}
+	inbound := c.Incoming
+	if inbound {
+		select {
+		case heavy_inbound <- struct{}{}:
+		default:
+			heavy_group_give(g)
+			<-c.heavy
+			heavy_refusals("inbound_share")
+			return nil, false, false
+		}
+	}
 	select {
 	case heavy_global <- struct{}{}:
 	default:
+		if inbound {
+			<-heavy_inbound
+		}
+		heavy_group_give(g)
 		<-c.heavy
+		heavy_refusals("global")
 		return nil, false, false
 	}
-	return func() { <-heavy_global; <-c.heavy }, true, false
+	return func() {
+		<-heavy_global
+		if inbound {
+			<-heavy_inbound
+		}
+		heavy_group_give(g)
+		<-c.heavy
+	}, true, false
+}
+
+func heavy_refusals(limit string) {
+	metrics.Set.GetOrCreateCounter(fmt.Sprintf(`p2p_heavy_refusals_total{limit="%s"}`, limit)).Inc()
 }
 
 var ErrNoConnection = errors.New("connection not ready")
@@ -120,5 +205,44 @@ func heavy(c *Connection, method string, f func() error) error {
 		return ErrBusy
 	}
 	defer release()
+	return f()
+}
+
+// ---- r35 (B351, P2P-09): per-connection concurrency of the light handlers ------------------------------------------
+//
+// rpc2 runs every request on its own goroutine with no limit, and NotifyINV, NotifyMiniBlock, Ping and Handshake were
+// called directly (only the four heavy handlers had a cap). A NotifyINV handler calls GetObject back synchronously
+// (up to 30 s) and a NotifyMiniBlock handler runs VerifyMiniblockPoW, so one peer could keep hundreds of them in
+// flight before its first failed callback closed the connection. Each now has a per-connection cap; beyond it the
+// request is answered ErrBusy at once (counted, not scored: an honest burst must never cost score).
+// The caps sit far above honest concurrency. NotifyINV: broadcast_Block_Coded sends ~49 chunk INVs per block (16+32
+// chunks, BW_FACTOR 1) and broadcast_Chunk relays up to 48 more, all to one peer when it is our only peer, and two
+// blocks can share a height, so an honest burst per connection is ~200 at most; NotifyMiniBlock: one per miniblock
+// relay; Ping: one per 10 s (10 s timeout); Handshake: one per connection.
+type light_kind int
+
+const (
+	LIGHT_NOTIFY_INV light_kind = iota
+	LIGHT_NOTIFY_MINIBLOCK
+	LIGHT_PING
+	LIGHT_HANDSHAKE
+	light_kinds
+)
+
+var LIGHT_CAPS = [light_kinds]int32{256, 32, 8, 4}
+var light_methods = [light_kinds]string{"Peer.NotifyINV", "Peer.NotifyMiniBlock", "Peer.Ping", "Peer.Handshake"}
+
+// light runs f under this connection's cap for kind k. A nil connection (getc before OnConnect attached it) calls f
+// unchanged, as the direct call did (the handler's own recover handles it).
+func light(c *Connection, k light_kind, f func() error) error {
+	if c == nil {
+		return f()
+	}
+	if c.light[k].Add(1) > LIGHT_CAPS[k] {
+		c.light[k].Add(-1)
+		metrics.Set.GetOrCreateCounter(fmt.Sprintf(`p2p_busy_rejections_total{method="%s"}`, light_methods[k])).Inc()
+		return ErrBusy
+	}
+	defer c.light[k].Add(-1)
 	return f()
 }

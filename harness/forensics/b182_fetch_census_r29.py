@@ -31,7 +31,7 @@ def decode(decoder, reqs):
     if not reqs:
         return []
     p = subprocess.run([decoder], input='\n'.join(json.dumps(r) for r in reqs) + '\n', capture_output=True, text=True,
-                       check=True)
+                       check=True, timeout=1800)
     return [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
 
 

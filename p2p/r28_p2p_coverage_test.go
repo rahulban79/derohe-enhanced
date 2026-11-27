@@ -131,18 +131,20 @@ func TestR28ConnectionPoolCounts(t *testing.T) {
 	mk("192.0.2.11", false, 102, ACTIVE, 2)
 	in := mk("192.0.2.12", true, 104, ACTIVE, 3)
 	mk("192.0.2.13", false, 999, HANDSHAKE_PENDING, 4) // pending: never counted
-	mk("192.0.2.14", false, 999, ACTIVE, GetPeerID())  // ourselves: never counted
-	if Peer_Count() != 3 {
-		t.Fatalf("Peer_Count %d, want 3", Peer_Count())
+	// r35 (B350): a connection claiming OUR id is counted (it used to escape Max_Peers, pings and the stuck sweep);
+	// dispatch_test_handshake refuses such a reply, so it can only be in the pool if planted, as here
+	mk("192.0.2.14", false, 999, ACTIVE, GetPeerID())
+	if Peer_Count() != 4 {
+		t.Fatalf("Peer_Count %d, want 4", Peer_Count())
 	}
-	if i, o := Peer_Direction_Count(); i != 1 || o != 2 {
+	if i, o := Peer_Direction_Count(); i != 1 || o != 3 {
 		t.Fatalf("Peer_Direction_Count %d in %d out", i, o)
 	}
 	if h, topo := Best_Peer_Height(); h != 102 || topo != 103 {
 		t.Fatalf("Best_Peer_Height %d/%d, want the median 102/103", h, topo)
 	}
-	if v := stuck_peer_views(); len(v) != 3 {
-		t.Fatalf("stuck_peer_views %d, want 3 (pending and self excluded)", len(v))
+	if v := stuck_peer_views(); len(v) != 4 {
+		t.Fatalf("stuck_peer_views %d, want 4 (pending excluded, a self-id peer swept like any other)", len(v))
 	}
 	// Connection_Delete removes only this connection, never a newer one for the same address
 	newer := out_conn("192.0.2.12")

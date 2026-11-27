@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """test_round_rows_r34.py — r34 rule (the user: "everything for R34 ... is being implemented and nothing is left open or
 partial"): a round whose harness/round.json status is `measured` owns no child-rft §7 row that is not DONE / CLOSED /
-STANDING / NO-GO (FIXED) or carried by a D-GT decision naming the row and the later round it moves to
-(harness/kit/roundrows.py; wired into harness/pipeline/fix_build_verify.py at BEGIN).
+STANDING / NO-GO (FIXED) or carried by a D-GT decision naming the row and the later round it moves to (r35: by the
+explicit '<id> -> R<n>' token; both rfts and the loose-mention case: test_round_rows_r35a.py) (harness/kit/roundrows.py; wired into harness/pipeline/fix_build_verify.py at BEGIN).
 
   RR1 the parse: §7 rows (GT-A / GT-B ids, the status cell), §0.4 decisions, the status class of a cell
   RR2 judge() on a forged rft: the five closed classes pass; an OPEN row named with R35 by a decision is carried; a
@@ -29,12 +29,12 @@ RFT = '''# child
 
 | ID | Date | Question | Options | Choice | Why | Evidence | Re-check |
 |---|---|---|---|---|---|---|---|
-| D-GT-90 | 2026-11-20 | carry? | - | GT-B5 moves to R35 (needs a later mainnet window) | x | y | R35 |
-| D-GT-91 | 2026-11-20 | carry? | - | GT-B80 moves to R36 | x | y | R36 |
-| D-GT-92 | 2026-11-20 | keep? | - | GT-B6 stays in R34 | x | y | R34 |
+| D-GT-90 | 2026-11-20 | carry? | - | GT-B5 -> R35 (needs a later mainnet window) | x | y | R35 |
+| D-GT-91 | 2026-11-20 | carry? | - | GT-B80 -> R36 | x | y | R36 |
+| D-GT-92 | 2026-11-20 | keep? | - | GT-B6 -> R34 (stays) | x | y | R34 |
 
 ### 0.5 other
-| D-GT-99 | x | - | - | GT-B7 moves to R40 | x | y | z |
+| D-GT-99 | x | - | - | GT-B7 -> R40 | x | y | z |
 
 ## 7. Backlog
 
@@ -156,18 +156,19 @@ MUTANTS = [
      'a PARTLY row counts as closed'),
     ('rr', "CLOSED = ('DONE', 'CLOSED', 'STANDING', 'NO-GO', 'FIXED')", "CLOSED = ('DONE', 'CLOSED', 'STANDING', 'NO-GO', 'FIXED', 'IMPLEMENTED')",
      'an IMPLEMENTED row with a mainnet step left counts as closed'),
-    ('rr', "    return re.search(rf'(?<![\\w-]){re.escape(rid)}(?![\\w])', text) is not None",
-     "    return rid in text", 'a decision naming GT-B80 carries GT-B8 (prefix match)'),
+    ('rr', "    rx = rf'(?<![\\w-]){re.escape(rid)}\\s*", "    rx = rf'(?<![\\w-]){re.escape(rid)}\\w*\\s*",
+     'a decision naming GT-B80 carries GT-B8 (prefix match)'),
     ('rr', "if (int(n), s) > c})", "if (int(n), s) >= c})", 'a decision naming only the measured round carries the row'),
-    ('rr', "            lr = later_round(txt, cur)\n            if lr:", "            lr = ['R?']\n            if lr:", 'a decision carries a row without naming a later round'),
-    ('rr', "        if L in CLOSED and partial(st):", "        if False:", 'a row closed only in part (DONE (Python part)) counts as closed'),
+    ('rr', "        lr = later_round(carry_tokens(txt, rid), cur)\n        if lr:", "        lr = ['R?']\n        if lr:", 'a decision carries a row without naming a later round'),
+    ('rr', "        if L in spec['closed'] and partial(st):", "        if False:", 'a row closed only in part (DONE (Python part)) counts as closed'),
     ('rr', "    applied = as_measured or ent.get('status') == 'measured'", "    applied = True", 'a round in progress is judged as measured'),
     ('rr', "    applied = as_measured or ent.get('status') == 'measured'", "    applied = ent.get('status') == 'measured'", '--as-measured is ignored'),
-    ('rr', "        if re.match(r'^\\|\\s*GT-[AB]\\d+\\s*\\|', l):", "        if re.match(r'^\\|\\s*GT-B\\d+\\s*\\|', l):", 'the GT-A rows are not read'),
-    ('rr', "for l in section(text, '### 0.4') if", "for l in text.splitlines() if", 'decisions outside the §0.4 log count'),
+    ('rr', "'row': r'GT-[AB]\\d+'", "'row': r'GT-B\\d+'", 'the GT-A rows are not read'),
+    ('rr', "for l in section(text, spec['log']) if", "for l in text.splitlines() if", 'decisions outside the §0.4 log count'),
     ('fbv', "        rerr += measured_row_problems(ROUND_REG)       # r34: a measured round owns no open backlog row\n", "",
      'the pipeline does not apply the rule at BEGIN'),
-    ('fbv', "    return m.problems(rft.read_text(), reg)[1]", "    return []", 'the pipeline helper drops the violations'),
+    ('fbv', "    return [v for _name, _applied, viol, _j in m.problems_all(root, reg) for v in viol]", "    return []",
+     'the pipeline helper drops the violations'),
 ]
 
 

@@ -339,6 +339,8 @@ PRIZE_FEE = 1000                 # gt_prize STORE("fee", 1000), the deployed def
 PRIZE_MAXN = 32                  # gt_prize STORE("maxn", 32)
 PRIZE_VER_CAP = 32               # the paid-prize cap exists from gt_prize v3.2
 PRIZE_VER_LIVE = 32              # the live generation (r34e-mainnet-v4: gt_prize v3.2)
+AUDIT_VER_LIVE = 34              # R35 GT-B147: the live gt_audit generation (r34e-mainnet-v4: gt_audit v3.4, efee_r =
+                                 # floor(b / maxn) + efee); r8_plan sizes the live budget's bounties with it
 
 
 def prize_paid(S, rbond, pfee=PRIZE_FEE, pmaxn=PRIZE_MAXN, pver=PRIZE_VER_LIVE):
@@ -499,7 +501,7 @@ def r8_min_calls(split, sponsor=None, audit_rounds=0):
 
 
 def r8_plan(budget, planned_calls, fee_call, split, audit_rounds=0, auditors=4, per_task_floor=None, locks=0,
-            margin=MARGIN, beta=R8_POOL_BETA, maxn=AUDIT_MAXN, efee=AUDIT_EFEE, sponsor=None):
+            margin=MARGIN, beta=R8_POOL_BETA, maxn=AUDIT_MAXN, efee=AUDIT_EFEE, sponsor=None, aver=AUDIT_VER_LIVE):
     """the R8 order over one declared budget (atomic). split = {'tips', 'pool_fund', 'prize_fund'} (atomic, declared;
     every key required, each >= 0). sponsor = the plan's {'tip_T', 'tip_blocks', 'pool_epochs'} when it has one. A
     planned_calls below r8_min_calls (the calls the plan's own amounts imply) is refused: tier 1 would be understated.
@@ -517,7 +519,7 @@ def r8_plan(budget, planned_calls, fee_call, split, audit_rounds=0, auditors=4, 
                             f'({", ".join(f"{k} {v}" for k, v in parts.items() if v)}): tier 1_fee_reserve would be starved')}
     reserve = math.ceil(int(planned_calls) * int(fee_call) * margin)
     sponsor = sum(int(split[k]) for k in need)
-    floor = audit_bounty_floor(auditors, fee_call, maxn, efee)
+    floor = audit_bounty_floor(auditors, fee_call, maxn, efee, aver)       # R35 GT-B147: the live v3.4 entry fee
     if per_task_floor is not None:
         floor = max(floor, int(per_task_floor))
     bounties = int(audit_rounds) * floor

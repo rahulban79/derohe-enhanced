@@ -28,7 +28,13 @@ After every Settle (gt_cycle.audit_round calls verify_round; the main session ru
                         any --rpc / --verifier-daemon node) and the nodes compute DIFFERENT truths: one of them lies, is
                         forked, eclipsed or corrupt. An alarm (the per-node verdicts are in facts.node_verdicts); a
                         single truth is never picked. On mainnet a truth recomputed only on the sponsor's own node is
-                        never accepted (classify_nodes exclude_sponsor): UNVERIFIABLE instead
+                        never accepted (classify_nodes exclude_sponsor): UNVERIFIABLE instead. R35 GT-B127: the CLI on
+                        mainnet needs a truth from >= 2 verifier nodes (node 1 is the sponsor's own node; node 2 down ->
+                        UNVERIFIABLE 'one verifier node'), reads the contract on EVERY node at one pinned topoheight
+                        (a difference -> NODES-DISAGREE 'contract storage differs'; one-node storage -> UNVERIFIABLE),
+                        and seals every verifier fingerprint in ONE seal() (R35 GT-B126: verifier_nodes_distinct counts
+                        nodes) with the tree hash at upto (a registered key, never written; chain_agree None when a
+                        node did not report it)
      plus contract_consistent: the m/nd the verifier counts from the revealed answers equal the contract's nw/nd.
   4. the per-round auditor-class net ledger from MEASURED fees (the cycle record's calls: median fee per entrypoint)
      and the round's own efee_r, bond and share: correct (a matching revealer: share - efee_r - Enter/Reveal/Withdraw
@@ -120,14 +126,23 @@ def classify(r, truth):
     return 'COLLUDED-WRONG', facts
 
 
-def classify_nodes(r, truths, exclude_sponsor=False):
+def classify_nodes(r, truths, exclude_sponsor=False, min_nodes=1):
     """R34 GT-B100: (verdict, facts) from the truth recomputed on EVERY distinct verifier node. truths: [{'node': label,
     'answer': bound digest or None, 'why': text or None, 'sponsor_node': bool}]. Different truths -> NODES-DISAGREE
     (never one picked); one truth -> classify(); none -> UNVERIFIABLE. exclude_sponsor (mainnet): a truth computed only on
-    the sponsor's own node is not accepted (UNVERIFIABLE; what it would read is kept as single_node_verdict). Pure."""
+    the sponsor's own node is not accepted (UNVERIFIABLE; what it would read is kept as single_node_verdict).
+    R35 GT-B127 min_nodes (mainnet audit_verify CLI: 2): fewer verifier nodes that produced a truth -> UNVERIFIABLE
+    ('one verifier node'), never a silent one-node verdict when node 2 fails. Pure."""
     got = [t for t in truths or [] if t.get('answer') is not None]
     per = {str(t['node']): (t['answer'] or '')[:12] for t in got}
     failed = {str(t['node']): t.get('why') or 'no answer' for t in truths or [] if t.get('answer') is None}
+    if got and len(got) < int(min_nodes) and len({t['answer'] for t in got}) == 1:
+        v1, _ = classify(r, got[0]['answer'])
+        verdict, facts = classify(r, None)
+        if facts.get('why') == 'the truth could not be recomputed':
+            facts['why'] = (f'one verifier node: {len(got)} of {len(truths or [])} produced a truth (need {int(min_nodes)}; '
+                            + '; '.join(f'{k}: {v}' for k, v in sorted(failed.items()))[:160] + ')')
+        return verdict, dict(facts, single_node_verdict=v1, verifier_nodes=len(got), node_truths=per, nodes_failed=failed)
     if len({t['answer'] for t in got}) > 1:
         verdict, facts = classify(r, got[0]['answer'])
         if verdict == 'UNVERIFIABLE':          # not settled / nobody revealed / withheld: the node split is still reported
@@ -147,6 +162,42 @@ def classify_nodes(r, truths, exclude_sponsor=False):
     if not got and failed and facts.get('why') == 'the truth could not be recomputed':
         facts['why'] = '; '.join(f'{k}: {v}' for k, v in sorted(failed.items()))[:200]
     return verdict, dict(facts, verifier_nodes=len(got), node_truths=per, nodes_failed=failed)
+
+
+ROUND_KEY = re.compile(r'^a(\d+)_')
+
+
+def storage_split(svs):
+    """R35 GT-B127: how the contract storage read on every verifier node (at ONE pinned topoheight) differs. svs:
+    {node label: merged stringkeys + uint64keys dict, or None when that node did not serve it}. -> {'missing': [labels],
+    'global': [keys outside any round that differ], 'rounds': {round: n keys that differ}}. A key one node lacks counts
+    as a difference. Pure."""
+    got = {k: v for k, v in (svs or {}).items() if v is not None}
+    out = {'missing': sorted(k for k, v in (svs or {}).items() if v is None), 'read': len(got), 'global': [], 'rounds': {}}
+    if len(got) < 2:
+        return out
+    vals = list(got.values())
+    for key in sorted(set().union(*[set(v) for v in vals])):
+        if len({json.dumps(v.get(key, '\0absent'), sort_keys=True) for v in vals}) > 1:
+            m = ROUND_KEY.match(key)
+            if m:
+                out['rounds'][int(m.group(1))] = out['rounds'].get(int(m.group(1)), 0) + 1
+            else:
+                out['global'].append(key)
+    return out
+
+
+def storage_verdict(split, a, required=False):
+    """(verdict, why) that overrides a round's verdict from its storage split, or None to keep it. Pure."""
+    if not split:
+        return None
+    if required and (split['missing'] or int(split.get('read', 0)) < 2):
+        return 'UNVERIFIABLE', (f"contract storage read on {int(split.get('read', 0))} node(s) only"
+                                + (f" (not on {', '.join(split['missing'])})" if split['missing'] else '')
+                                + ': one-node storage is never accepted')
+    if split['global'] or split['rounds'].get(int(a)):
+        return 'NODES-DISAGREE', 'contract storage differs'
+    return None
 
 
 # ───────────────────────────── the auditor-class ledger and the bounty floor ─────────────────────────────
@@ -292,10 +343,14 @@ def node_list(rpc):
     return [x if isinstance(x, tuple) else (f'node{i + 1}', x) for i, x in enumerate(rpc or [])]
 
 
-def verify(v, rounds, rpc, records=(), scids=None, floor=None, maxn=None, efee=None, bond=None, target_nr=None, scid=None):
+def verify(v, rounds, rpc, records=(), scids=None, floor=None, maxn=None, efee=None, bond=None, target_nr=None, scid=None,
+           min_nodes=1, sponsor=None, storage=None):
     """the whole record over contract storage v (pure apart from rpc). Returns the record dict. scid: the gt_audit
     SCID, needed on v3.4 (bind_truth). rpc: one node, or a list of nodes (R34 GT-B100: the truth is recomputed on every
-    one; different truths read NODES-DISAGREE). floor: the base floor (0 = sim); each node raises it to its own."""
+    one; different truths read NODES-DISAGREE). floor: the base floor (0 = sim); each node raises it to its own.
+    R35 GT-B127 (mainnet): min_nodes 2 (fewer truths -> UNVERIFIABLE), sponsor = the label of the operator's own node
+    (exclude_sponsor), storage = storage_split() of the contract read on every node at one pinned topoheight (a
+    difference -> NODES-DISAGREE 'contract storage differs'; a node that did not serve it -> UNVERIFIABLE)."""
     floor = AT._gtlib().PRUNED_FLOOR if floor is None else floor      # R34 GT-B88: the base; each node raises it
     nodes = node_list(rpc)
     fees = measured_fees(records)
@@ -317,13 +372,20 @@ def verify(v, rounds, rpc, records=(), scids=None, floor=None, maxn=None, efee=N
             t_, w_ = (None, 'not settled') if r['st'] != 1 else truth_for(r, nr_, floor, sc)
             if not w_:
                 t_, w_ = bind_truth(t_, ver, scid, a)
-            truths.append({'node': label, 'answer': None if w_ else t_, 'why': w_})
+            truths.append({'node': label, 'answer': None if w_ else t_, 'why': w_, 'sponsor_node': label == sponsor})
         ok_t = [t for t in truths if t['answer'] is not None]
         truth = ok_t[0]['answer'] if ok_t else None
         why = None if ok_t else next((t['why'] for t in truths if t['why']), None)
-        verdict, facts = classify_nodes(r, truths) if len(nodes) > 1 else classify(r, truth)
+        verdict, facts = (classify_nodes(r, truths, exclude_sponsor=sponsor is not None, min_nodes=min_nodes)
+                          if len(nodes) > 1 or int(min_nodes) > 1 else classify(r, truth))
         if why and verdict == 'UNVERIFIABLE' and 'why' not in facts:
             facts['why'] = why
+        sv_ = storage_verdict(storage, a, required=int(min_nodes) > 1)
+        if sv_ and not (verdict == 'UNVERIFIABLE' and facts.get('why') == 'not settled' and sv_[0] == 'UNVERIFIABLE'):
+            facts = dict(facts, why=sv_[1], verdict_before_storage=verdict,
+                         storage_diff_keys=(storage or {}).get('rounds', {}).get(int(a), 0),
+                         storage_global_diff=len((storage or {}).get('global') or []))
+            verdict = sv_[0]
         if r['task'] == 3 and scids and sc is None:
             facts['why'] = 'the SCID list sha256 differs from the published one'
         led = class_ledger(r['efee'], bond, r['share'] or (r['bounty'] // max(1, r['nr'])), fees) if fees else None
@@ -383,8 +445,9 @@ def _records(paths, network):
         fs = paths
     else:
         box = Path(os.environ.get('DERO_RECORD_OUTBOX') or Path.home() / 'derohe-persist/record-outbox')
-        fs = sorted(set(glob.glob(str(ROOT / f'harness/runtime/gt_cycle_{network}_2*.json'))
-                        | set(glob.glob(str(box / f'harness/runtime/gt_cycle_{network}_2*.json')))))
+        # R35: was set(glob(..) | set(..)): list | set raised TypeError on every run without --record
+        fs = sorted(set(glob.glob(str(ROOT / f'harness/runtime/gt_cycle_{network}_2*.json')))
+                    | set(glob.glob(str(box / f'harness/runtime/gt_cycle_{network}_2*.json'))))
     out = []
     for f in fs:
         try:
@@ -410,6 +473,22 @@ def audit_scid(network, home=None):
     return best[1] if best else None
 
 
+def audit_runs(network, scid, home=None):
+    """R35: the ids of the runs whose state names gt_audit `scid` (empty when none; a later run state may carry the
+    SCID of the run that installed it). Round numbers restart per deployment, so the cycle records read by default
+    must be those runs' only (r34-mainnet-v3 round 1 was a planted-wrong drill; r34e-mainnet-v4 round 1 is not)."""
+    home = Path(home or os.environ.get('GT_HOME') or Path.home() / 'derohe-persist/gt-sim')
+    out = set()
+    for f in sorted(home.glob('runs/*/state.json')):
+        try:
+            d = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if d.get('network') == network and (d.get('scids') or {}).get('audit') == scid:
+            out.add(d.get('run_id') or f.parent.name)
+    return out
+
+
 def write(doc, network, out=None):
     text = json.dumps(doc, indent=1, sort_keys=True) + '\n'
     if out:
@@ -420,14 +499,90 @@ def write(doc, network, out=None):
     return recordfence.write_record(f'harness/runtime/gt_audit_verify_{network}.json', text)
 
 
+def merged_vars(v):
+    """GetSC stringkeys + uint64keys as one dict (the shape read_round reads). Pure."""
+    sv = dict((v or {}).get('stringkeys') or {})
+    sv.update({str(k): x for k, x in ((v or {}).get('uint64keys') or {}).items()})
+    return sv
+
+
+def pinned_storage(nodes, scid):
+    """R35 GT-B127: the gt_audit storage read on EVERY verifier node at ONE pinned topoheight (the lowest tip of the
+    nodes - SETTLE, so a call landing between two reads is not a difference). -> (pin, {'values': {label: merged vars or
+    None}, 'errors': {label: why}}). Read-only RPC."""
+    tops, errs = {}, {}
+    for label, r_ in nodes:
+        try:
+            tops[label] = int(r_('DERO.GetInfo')['topoheight'])
+        except Exception as e:  # noqa: BLE001 — a node that cannot be read serves no storage
+            errs[label] = f'GetInfo {type(e).__name__}'
+    pin = min(tops.values()) - AT.SETTLE if tops else None
+    vals = {}
+    for label, r_ in nodes:
+        if label in errs or pin is None:
+            vals[label] = None
+            continue
+        try:
+            vals[label] = merged_vars(r_('DERO.GetSC', {'scid': scid, 'code': False, 'variables': True, 'topoheight': int(pin)}))
+        except Exception as e:  # noqa: BLE001
+            vals[label], errs[label] = None, f'GetSC {type(e).__name__}'
+    return pin, {'values': vals, 'errors': errs}
+
+
+def registered_key(rpc, height):
+    """a key registered at `height`: the first resolved miner address of that block's header (a miner key must be
+    registered to mine). In memory only, sent to the node's read-only GetEncryptedBalance for the tree hash; None when
+    the header names none."""
+    try:
+        bh = (rpc('DERO.GetBlock', {'height': int(height)}) or {}).get('block_header') or {}
+    except Exception:  # noqa: BLE001
+        return None
+    return next((m for m in bh.get('miners') or [] if m and m != 'unknown'), None)
+
+
+def verifier_seal(nodes, up0, base_floor, key=None, require_tree=False):
+    """R35 GT-B126: every verifier node fingerprinted at ONE height (on or above every node's floor, R34 GT-B88) and
+    sealed in ONE AT.seal() call, so peer_set labels are comparable and verifier_nodes_distinct counts nodes (the
+    per-node seal gave every node label 0: node 1 + node 2 counted as 1). The tree hash at upto is read with a
+    registered key (R35 GT-B127; never written). -> the record fields."""
+    tops, floors = [], []
+    for _label, r_ in nodes:
+        try:
+            tops.append(int(r_('DERO.GetInfo')['height']))
+            floors.append(AT.node_floor(r_, base_floor))
+        except Exception:  # noqa: BLE001 — that node's fingerprint fails below and is recorded
+            continue
+    up = max([up0 or ((min(tops) if tops else 0) - AT.SETTLE - 1)] + floors)
+    src = 'given' if key else None
+    if not key:
+        key = registered_key(nodes[0][1], up)
+        src = 'block miner' if key else None
+    raw, errs = {}, {}
+    for label, r_ in nodes:
+        try:
+            raw[label] = AT.node_fingerprint(r_, up, key=key)
+        except Exception as e:  # noqa: BLE001 — an unreadable verifier node is recorded as such
+            errs[label] = type(e).__name__
+    sealed, over = AT.seal(raw)
+    vn = [dict({'node': label, 'fingerprint': sealed.get(label)}, **({'error': errs[label]} if label in errs else {}))
+          for label, _ in nodes]
+    fl = list(raw.values())
+    # the written count is the one a reader re-derives from the SEALED fingerprints of this record (one seal: comparable labels)
+    return {'verifier_nodes': vn, 'verifier_nodes_distinct': AT.nodes_distinct(list(sealed.values())), 'verifier_peer_overlap': over,
+            'verifier_weak_distinct': AT.weak_distinct(fl), 'verifier_chain_agree': AT.chain_agree(fl, require_tree) if fl else None,
+            'verifier_upto': up, 'treehash_key_source': src}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--network', default='mainnet', choices=['mainnet', 'sim'])
+    ap.add_argument('--network', default='mainnet', choices=['mainnet', 'sim', 'testnet'])   # R35 GT-B134: + testnet
     ap.add_argument('--rounds', default=None, help='comma list (default: every round 0..na-1)')
     ap.add_argument('--scids-file', default=None, help='the task-3 SCID list (accepted only if its sha256 matches)')
     ap.add_argument('--rpc', action='append', default=[], help='a verifier node\'s JSON-RPC URL (repeat: R34 GT-B100, the '
                     'truth is recomputed on every one; mainnet default node 1 and node 2, never one node alone)')
     ap.add_argument('--scid', default=None, help='the gt_audit SCID (default: the newest run state of the network)')
+    ap.add_argument('--treehash-key', default=None, help='a registered address for the tree hash at upto (default env '
+                    'GT_TREEHASH_KEY, else the miner of the block at upto; never written)')
     ap.add_argument('--record', action='append', default=[], help='cycle record(s) for fees, drills, list hashes')
     ap.add_argument('--target-nr', type=int, default=None, help='the revealer count the bounty floor is sized for')
     ap.add_argument('--out', default=None)
@@ -443,35 +598,35 @@ def main(argv=None):
     sys.path.insert(0, str(ROOT / 'playbooks'))
     import gtlib  # noqa: E402
     urls = a.rpc or ([f"http://{gtlib.NETWORKS[a.network]['daemon']}/json_rpc"]
-                     + ([f'http://{NODE2_DEFAULT}/json_rpc'] if a.network == 'mainnet' else []))
+                     + ([f'http://{NODE2_DEFAULT}/json_rpc'] if a.network == 'mainnet' else [])
+                     + ([f'http://{gtlib.second_daemon(a.network)}/json_rpc'] if a.network == 'testnet' else []))   # R35: testnet node1
     nodes = [(f'node{i + 1}', AT.RI.Rpc(url=u)) for i, u in enumerate(urls)]
-    rpc = nodes[0][1]
+    main_net = a.network == 'mainnet'
+    base_floor = gtlib.PRUNED_FLOOR if main_net else 0
     scid = a.scid or audit_scid(a.network)
     if not scid:
         print('audit_verify: no gt_audit SCID for this network')
         return 2
-    try:
-        v = rpc('DERO.GetSC', {'scid': scid, 'code': False, 'variables': True})
-        sv = dict(v.get('stringkeys') or {})
-        sv.update({str(k): x for k, x in (v.get('uint64keys') or {}).items()})
-    except (RuntimeError, OSError) as e:
-        print(f'audit_verify: RPC error {type(e).__name__}')
+    pin, storage = pinned_storage(nodes, scid)          # R35 GT-B127: every node, ONE pinned topoheight
+    sv = storage['values'].get(nodes[0][0])
+    if sv is None:
+        print(f"audit_verify: RPC error ({storage['errors'].get(nodes[0][0]) or 'node 1 did not serve the contract'})")
         return 3
+    split = storage_split(storage['values']) if (len(nodes) > 1 or main_net) else None
     rounds = [int(x) for x in a.rounds.split(',')] if a.rounds else list(range(int(sv.get('na', 0) or 0)))
     scids = AT.read_scid_file(a.scids_file) if a.scids_file else None
-    doc = verify(sv, rounds, nodes, _records(a.record, a.network), scids=scids,
-                 floor=gtlib.PRUNED_FLOOR if a.network == 'mainnet' else 0, target_nr=a.target_nr, scid=scid)
+    recs = _records(a.record, a.network)
+    runs = set() if a.record else audit_runs(a.network, scid)
+    if runs:                                            # R35: the default records are this deployment's only
+        recs = [x for x in recs if x.get('run') in runs]
+    doc = verify(sv, rounds, nodes, recs, scids=scids,
+                 floor=base_floor, target_nr=a.target_nr, scid=scid,
+                 min_nodes=2 if main_net else 1, sponsor=nodes[0][0] if main_net else None, storage=split)
     up0 = max([x['upto'] for x in doc['rounds'] if x['task'] not in AT.TOPO_TASKS] or [0])
-    vn = []
-    for label, r_ in nodes:                     # R34 GT-B100: the verifier nodes, fingerprinted (no host, no key)
-        try:                                    # at a settled height on or above THIS node's floor (R34 GT-B88)
-            up = max(up0 or int(r_('DERO.GetInfo')['height']) - AT.SETTLE - 1,
-                     AT.node_floor(r_, gtlib.PRUNED_FLOOR if a.network == 'mainnet' else 0))
-            vn.append({'node': label, 'fingerprint': AT.seal({label: AT.node_fingerprint(r_, up)})[0][label]})
-        except Exception as e:  # noqa: BLE001 — an unreadable verifier node is recorded as such
-            vn.append({'node': label, 'fingerprint': None, 'error': type(e).__name__})
-    doc['verifier_nodes'] = vn
-    doc['verifier_nodes_distinct'] = AT.nodes_distinct([x['fingerprint'] for x in vn if x['fingerprint']])
+    doc.update(verifier_seal(nodes, up0, base_floor, a.treehash_key or os.environ.get('GT_TREEHASH_KEY'), require_tree=main_net))
+    doc['storage'] = {'pinned_topoheight': pin, 'nodes_read': sorted(k for k, v in storage['values'].items() if v is not None),
+                      'missing': (split or {}).get('missing', []), 'global_diff': len((split or {}).get('global') or []),
+                      'rounds_diff': sorted((split or {}).get('rounds', {}))}
     doc.update(network=a.network, measured_at=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
                contract='gt_audit v3.4' if int(sv.get('ver', 33) or 33) >= 34 else 'gt_audit v3.3')
     bad = check(doc)

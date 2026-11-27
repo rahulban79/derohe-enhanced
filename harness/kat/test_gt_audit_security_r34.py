@@ -685,7 +685,9 @@ def kat_as12(over):
             shutil.copytree(root / rel, g.ROOT / rel, ignore=shutil.ignore_patterns('__pycache__', 'r33'))
     missing = g.gate('mainnet', box)['missing'] == ['V1', 'V2']
     vrow = {'round': 0, 'verdict': 'VERIFIED', 'drill': None}
-    vdoc = {'schema': av.SCHEMA, 'rounds': [vrow], 'summary': {'VERIFIED': 1}, 'alarms_not_drill': []}
+    # R35 GT-B126: a mainnet verify record carries its one-seal verifier node count (V1 fails below 2)
+    vdoc = {'schema': av.SCHEMA, 'rounds': [vrow], 'summary': {'VERIFIED': 1}, 'alarms_not_drill': [], 'verifier_nodes_distinct': 2,
+            'verifier_chain_agree': True}
     idoc = {'schema': ai.SCHEMA, 'rounds': [{'round': 0, 'auditors': [], 'weight_external': 0, 'independently_audited': False}],
             'summary': {'tags_ok': True, 'weight_ours': 0, 'weight_external': 0, 'rounds_independently_audited': 0}}
     (rt / 'gt_audit_verify_mainnet.json').write_text(json.dumps(vdoc))

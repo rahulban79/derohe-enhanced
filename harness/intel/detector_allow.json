@@ -35,13 +35,6 @@
    "kind": "discarded-error",
    "quote": "header, _ := derodrpc.GetBlockHeader(chain, hash)",
    "reason": "R31 d7: print_block loaded the block at :874 just before; GetBlockHeader's only error is that same load (cmd/derod/rpc/blockheader.go:30-32) and header_miners returns one entry per miniblock"
-  },
-  {
-   "detector": "error-paths",
-   "file": "cmd/derod/main.go",
-   "kind": "discarded-error",
-   "quote": "rpcserver, _ := derodrpc.RPCServer_Start(params)",
-   "reason": "R31 d7: RPCServer_Start's only return is `return &r, nil` (cmd/derod/rpc/websocket_server.go:195)"
   }
  ]
 }

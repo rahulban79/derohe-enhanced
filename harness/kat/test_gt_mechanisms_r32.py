@@ -94,7 +94,7 @@ def kat_gt1(over):
                 except (OSError, ValueError):
                     fail_closed += 1
             cli = subprocess.run([sys.executable, '-I', str(Path(over.get('root') or ROOT) / PATHS['ban']), 'check', FAKE],
-                                 capture_output=True, text=True, env=dict(os.environ))
+                                 capture_output=True, text=True, env=dict(os.environ), timeout=1800)
             ok = (b.is_banned(FAKE, hs) and not b.is_banned(OTHER, hs) and lines == [2] and msg and FAKE not in msg
                   and fail_closed == 2 and cli.returncode == 6 and FAKE not in cli.stdout)
             return ok, lines, fail_closed, cli.returncode
@@ -276,11 +276,15 @@ def kat_gt9(over):
             {'kind': 'earn_balances', 'ts': '2026-11-15T04:00:00-08:00', 'wallet_balance': {'m1': 30750, 'm2': 9000},
              'chain_credited': {'m1': 30750, 'm2': 3075}}]
     s = C.summarise(rows)
+    # R35 GT-B154: without the non-mining flows the reconciliation is unknown (None), never False by construction
+    zero = {'from_height': None, 'opening': 0, 'received': 0, 'spent': 0}
+    sf = C.summarise(rows, {'m1': zero, 'm2': zero})
     ok = (a[0] == 'INFO' and 'waiting' in a[1] and b[0] == 'INFO' and c[0] is True
           and abs(e['fraction'] - round(5344 / (H + 5344), 5)) < 1e-9 and abs(e['miniblocks_per_block'] - 9 * e['fraction']) < 1e-3
-          and s['registered_confirmed'] == ['m1', 'm2'] and s['balance_matches_chain'] == {'m1': True, 'm2': False}
+          and s['registered_confirmed'] == ['m1', 'm2'] and s['balance_matches_chain'] == {'m1': None, 'm2': None}
+          and sf['balance_matches_chain'] == {'m1': True, 'm2': False}
           and 'dero1' not in json.dumps(s))
-    return ok, a, b[0], c[0], e['fraction'], s['balance_matches_chain']
+    return ok, a, b[0], c[0], e['fraction'], s['balance_matches_chain'], sf['balance_matches_chain']
 
 
 def kat_gt10(over):
@@ -903,8 +907,8 @@ MUTATIONS = [
     ('gate', "    done = [s for s in CYCLE if (steps.get(s) or {}).get('status') == 'measured' and (steps.get(s) or {}).get('evidence')]",
      "    done = [s for s in CYCLE if (steps.get(s) or {}).get('status') == 'measured']", 'r32 cycle: a step without evidence counts'),
     ('ttc', "    f = h / (H + h)", "    f = h / H", 'r32 cycle: the miner fraction ignores its own hashrate'),
-    ('earnrec', "    agree = {w: (last_bal.get(w) is not None and abs(int(last_bal[w]) - int(last_cred.get(w, 0))) <= SHARE_TOL)",
-     "    agree = {w: (last_bal.get(w) is not None)", 'r32 cycle: a balance is trusted without the chain scan'),
+    ('earnrec', "             delta=int(balance) - exp, ok=abs(int(balance) - exp) <= SHARE_TOL)",
+     "             delta=int(balance) - exp, ok=balance is not None)", 'r32 cycle: a balance is trusted without the chain scan'),   # R35 GT-B154: the reconciliation
     ('size', "    if rate is None:\n        reasons.append('R3 no measured mainnet mining yet", "    rate = rate if rate is not None else est_rate\n    if rate is None:\n        reasons.append('R3 no measured mainnet mining yet",
      'r32 sizing: an estimate decides the wallet count'),
     ('size', "        need = math.ceil(c * MARGIN / (DERO // 10)) * (DERO // 10)", "        need = math.ceil(c / (DERO // 10)) * (DERO // 10)",

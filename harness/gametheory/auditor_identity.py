@@ -305,7 +305,7 @@ def _vars(rpc, scid):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--network', default='mainnet', choices=['mainnet', 'sim'])
+    ap.add_argument('--network', default='mainnet', choices=['mainnet', 'sim', 'testnet'])   # R35 GT-B134: + testnet
     ap.add_argument('--rounds', default=None)
     ap.add_argument('--rpc', default=None)
     ap.add_argument('--clusters', default=None, help='audit_cluster.py record: its clusters become weight blocks')
@@ -327,7 +327,7 @@ def main(argv=None):
     import gt_external as GX  # noqa: E402
     rpc = RI.Rpc(url=a.rpc or f"http://{gtlib.NETWORKS[a.network]['daemon']}/json_rpc")
     try:        # R34 GT-B92 / GT-B88: THIS node's floor (node 2: 7,930,057); 0 on the private sim chain
-        floor = 0 if a.network == 'sim' else read_floor(rpc, gtlib)
+        floor = 0 if a.network in ('sim', 'testnet') else read_floor(rpc, gtlib)   # R35: no pruned floor off mainnet
     except (RuntimeError, OSError) as e:
         print(f'auditor_identity: RPC error {type(e).__name__}')
         return 3

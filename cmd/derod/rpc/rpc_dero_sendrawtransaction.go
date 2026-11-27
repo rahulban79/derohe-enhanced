@@ -88,7 +88,7 @@ func SendRawTransaction(ctx context.Context, p rpc.SendRawTransaction_Params) (r
 		result.Status = "OK"
 		result.TXID = fmt.Sprintf("%s", txid)
 	} else {
-		err = fmt.Errorf("Transaction %s rejected by daemon err '%s'", txid, err)
+		err = fmt.Errorf("Transaction %s rejected by daemon err '%s'", txid, reply_without_stack(err.Error())) // r35 BC-07
 	}
 	return
 }

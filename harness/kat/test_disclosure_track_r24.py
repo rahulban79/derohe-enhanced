@@ -11,7 +11,7 @@ nothing written into the tree: forged trees live in a temp dir).
   DT4 exploit-like content fails: each lint pattern catches its own trigger fragment (in a fact text, and in a rendered
       page section); the defensive vocabulary the audit needs ('mu is in no preimage', 'what must be bound') PASSES.
       The fragments below are bare trigger tokens with no technical content.
-  DT5 the live cross-checks fail on forged readings: an inflated total_supply (S1), an auditor formula off by one unit
+  DT5 the live cross-checks fail on forged readings: an inflated total_supply (S0, r35: the identity), an auditor formula off by one unit
       (S2), an integrity RPC that disagrees with the auditor (S3, the CI24-1 shape), an open HF3 window (S4); the
       recomputed CalcSupply equals the auditor's formula_supply recorded in the committed live snapshot.
   DT6 the proof-scalar census: a synthetic NORMAL transaction laid out as transaction.go / proof_generate.go read it
@@ -189,22 +189,31 @@ def kat_dt5(base):
     h, fs = int(rec['getinfo.height']), int(rec['audit.formula_supply'])
     seg = int(rec['audit.segment_to'])
     info = {'height': h, 'total_supply': calc(h) // 100000}
-    audit = {k: v for k, v in (('segment_to', seg), ('formula_supply', calc(seg)), ('issued_emission', 5), ('issued_matches_formula', True),
-                               ('payees', 7), ('alerts', 0))}
-    integ = {'emission': dict(audit), 'hf3_exemption': {'window_closed': True, 'all_below_hf3': True}}
+    # r35 (B337): a complete healthy reading (S1 needs the segment and its denominators, S5 the auditor's health, S6 the
+    # /metrics families); a forged field is then the only reason a check fails
+    sf = int(rec['audit.segment_from'])
+    audit = {'enabled': True, 'audited': seg - sf + 1, 'alerts': 0, 'segment_from': sf, 'segment_to': seg,
+             'verified_heights': seg - sf + 1, 'unverified_heights': 0, 'formula_supply': calc(seg),
+             'issued_emission': calc(seg) - calc(sf - 1), 'emission_consistent': True, 'issued_matches_formula': True,
+             'payees': 7, 'payees_explained': 7, 'gaps': 0}
+    integ = {'emission': {k: v for k, v in audit.items() if k not in ('verified_heights', 'unverified_heights')},
+             'hf3_exemption': {'window_closed': True, 'all_below_hf3': True}}
+    prom = m.parse_emission_prom('dero_emission_audit_alerts_total 0\ndero_emission_audit_consistent 1\n'
+                                 'dero_emission_audit_verified_heights 9\ndero_emission_audit_errors_total 0\n'
+                                 'dero_emission_audit_blocks_total{verdict="ok"} 9\n')
     bad = []
     if calc(seg) != fs:
         bad.append(f'CalcSupply({seg}) = {calc(seg)} != recorded formula_supply {fs}')
-    _, ok = m.live_checks(info, audit, integ, calc)
+    _, ok = m.live_checks(info, audit, integ, calc, prom)
     if not ok:
         bad.append('consistent readings fail')
-    forg = [('S1', dict(info, total_supply=info['total_supply'] + 1), audit, integ),
+    forg = [('S0', dict(info, total_supply=info['total_supply'] + 1), audit, integ),
             ('S2', info, dict(audit, formula_supply=audit['formula_supply'] + 1), dict(integ, emission=dict(audit, formula_supply=audit['formula_supply'] + 1))),
             ('S3', info, audit, dict(integ, emission=dict(audit, issued_emission=0, issued_matches_formula=False, payees=0))),
             ('S3', info, audit, dict(integ, emission={k: v for k, v in audit.items() if k != 'payees'})),
             ('S4', info, audit, dict(integ, hf3_exemption={'window_closed': False, 'all_below_hf3': True}))]
     for want, i, a, g in forg:
-        checks, ok = m.live_checks(i, a, g, calc)
+        checks, ok = m.live_checks(i, a, g, calc, prom)
         failed = [n.split()[0] for n, c, _ in checks if not c]
         if ok or want not in failed:
             bad.append(f'forged {want} not caught (failed={failed})')
@@ -334,10 +343,10 @@ MUTATIONS = [
      'one exploit pattern dropped'),
     ('DT4', "            if k == 'quote' and 'file' in o:\n                continue",
      "            if k == 'quote':\n                continue", 'any field named quote escapes the lint'),
-    ('DT5', "    out.append(('S1 GetInfo.total_supply is the formula', info.get('total_supply') == want,",
-     "    out.append(('S1 GetInfo.total_supply is the formula', True,", 'an inflated published supply passes'),
-    ('DT5', "    out.append(('S3 GetMonetaryIntegrity.emission agrees with GetEmissionAudit', not diff and not miss,",
-     "    out.append(('S3 GetMonetaryIntegrity.emission agrees with GetEmissionAudit', not miss,", 'CI24-1 passes'),
+    ('DT5', "    out.append(('S0 GetInfo.total_supply is the formula (identity: cannot detect inflation)', info.get('total_supply') == want,",
+     "    out.append(('S0 GetInfo.total_supply is the formula (identity: cannot detect inflation)', True,", 'an inflated published supply passes'),
+    ('DT5', "    out.append(('S3 GetMonetaryIntegrity.emission agrees with GetEmissionAudit', not diff and not miss and not need,",
+     "    out.append(('S3 GetMonetaryIntegrity.emission agrees with GetEmissionAudit', not miss and not need,", 'CI24-1 passes'),
     ('DT5', "    out.append(('S4 HF3 exemption window closed', hx.get('window_closed') is True and hx.get('all_below_hf3') is True,",
      "    out.append(('S4 HF3 exemption window closed', hx.get('all_below_hf3') is True,", 'an open HF3 window passes'),
     ('DT5', "            s += reward(ep) * n", "            s += reward(ep) * n + 1", 'the recomputed formula is wrong'),

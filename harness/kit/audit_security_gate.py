@@ -18,7 +18,12 @@ Checks, over harness/runtime (and the record outbox, the newer copy wins):
                                      chain_agree False (its `detection` list). R34 GT-B102: on mainnet V5 FAILS when
                                      nodes_distinct < 2 or a round's chain_agree is False (it passed always before:
                                      record 20261121T021759 round 1 had chain_agree False and still read detection-
-                                     capable); no cycle_audit record is reported (ok None), not failed; the sim reports
+                                     capable); no cycle_audit record is reported (ok None), not failed; the sim reports.
+                                     R35 GT-B126: on mainnet V5 reads min(cycle_audit nodes_distinct, the newest
+                                     audit_verify verifier_nodes_distinct) and FAILS when the two differ, either is < 2
+                                     or absent, or a round's chain_agree is not True (None: a tree hash not compared)
+  R35 GT-B126: V1 on mainnet also FAILS when the record's verifier_nodes_distinct < 2 (one seal over every verifier node)
+  and (GT-B127) when its verifier_chain_agree is not True (False: the verifier nodes differ at upto; None: not compared)
   python3 -I harness/kit/audit_security_gate.py [--network mainnet] [--json]
 Exit 0 PASS · 3 FAIL · 2 a required record is missing.
 """
@@ -80,6 +85,7 @@ def gate(network='mainnet', box=None):
     AI = _mod('harness/gametheory/auditor_identity.py', 'auditor_identity_gate')
     AC = _mod('harness/gametheory/audit_cluster.py', 'audit_cluster_gate')
     SR = _mod('playbooks/sentinel_respond.py', 'sentinel_respond_gate')
+    CA = _mod('harness/gametheory/cycle_audit.py', 'cycle_audit_gate')     # R35 GT-B132: mixed_source
     vf = newest(f'gt_audit_verify_{network}.json', box)
     resp = newest('sentinel_response_*.json', box)
     if not vf:
@@ -95,6 +101,14 @@ def gate(network='mainnet', box=None):
             except (OSError, ValueError):
                 continue
         open_ = [f'{s} {a}' for s, a in alarms if not answered(a, s, d, docs)]
+        vnd = d.get('verifier_nodes_distinct')
+        out['verifier_nodes_distinct'] = vnd
+        if network == 'mainnet' and not (isinstance(vnd, int) and vnd >= 2):      # R35 GT-B126
+            bad = list(bad) + [f'verifier_nodes_distinct {vnd} < 2 (one verifier node)']
+        vca = d.get('verifier_chain_agree')
+        out['verifier_chain_agree'] = vca
+        if network == 'mainnet' and vca is not True:      # R35 GT-B127 verifier: a fork / tree split is never a pass
+            bad = list(bad) + [f'verifier_chain_agree {vca} (the verifier nodes did not prove the same hash and tree hash at upto)']
         add('V1', not bad and not open_,
             '; '.join(bad) or ((f"alarms {[f'{s} {a}' for s, a in alarms]} " + (f'NOT answered by sentinel_respond: {open_}' if open_ else 'answered'))
                                if alarms else f"{len(d['rounds'])} rounds: " + ', '.join(f"{k} {v}" for k, v in d['summary'].items() if v)))
@@ -117,7 +131,7 @@ def gate(network='mainnet', box=None):
     sb = [f.name for f in resp if SR.check(json.loads(f.read_text()))]
     add('V4', not sb, f'{len(resp)} response record(s)' + (f'; bad: {sb}' if sb else ''))
     ca = newest(f'gt_cycle_audit_{network}*.json', box)
-    nd, det = None, []
+    nd, det, mixed = None, [], False
     for f in reversed(ca):
         try:
             d = json.loads(f.read_text())
@@ -125,15 +139,30 @@ def gate(network='mainnet', box=None):
             continue
         nd, det = d.get('nodes_distinct'), d.get('detection') or []
         if nd is not None:
+            mixed = CA.mixed_source(d)          # R35 GT-B132: this audit's chain side came from more than one node
             break
     agree = None if nd is None else not any(x.get('chain_agree') is False for x in det)
-    out['detection_capable'] = bool(nd is not None and nd >= 2 and agree)
+    vnd = out.get('verifier_nodes_distinct')
+    if network == 'mainnet' and nd is not None:     # R35 GT-B126/B127: both counts, one truth; None is not agreement
+        agree = agree and all(x.get('chain_agree') is True for x in det)
+        nd_eff = min(nd, vnd) if isinstance(vnd, int) else None
+        out['detection_capable'] = bool(nd_eff is not None and nd_eff >= 2 and vnd == nd and agree and not mixed)
+    else:
+        nd_eff = nd
+        out['detection_capable'] = bool(nd is not None and nd >= 2 and agree and not mixed)
     out['nodes_distinct'] = nd
+    out['nodes_distinct_min'] = nd_eff
     out['chain_agree'] = agree
+    out['mixed_source'] = mixed
     v5 = None if nd is None else (out['detection_capable'] if network == 'mainnet' else True)   # R34 GT-B102
-    add('V5', v5, f'nodes_distinct {nd}, chain_agree {agree}: ' + ('detection-capable' if out['detection_capable'] else
+    add('V5', v5, f'nodes_distinct {nd} (cycle_audit), verifier_nodes_distinct {vnd} (audit_verify), min {nd_eff}, '
+        f'chain_agree {agree}, mixed_source {mixed}: ' + ('detection-capable' if out['detection_capable'] else
         ('NOT detection-capable: ' + ('no cycle_audit record' if nd is None else
-                                      ('one node' if nd < 2 else 'the nodes disagree at upto (chain_agree False)')))))
+                                      ('mixed-source audit: single-source not proven, re-read pinned (cycle_audit.py --pin --write)'
+                                       if mixed else
+                                       ('one node' if (nd_eff if nd_eff is not None else 0) < 2 else
+                                        ('the two counts differ' if network == 'mainnet' and vnd != nd else
+                                         'the nodes disagree at upto (chain_agree not True)')))))))
     req = [c for c in out['checks'] if c['id'] in ('V1', 'V2')]
     out['missing'] = [c['id'] for c in req if c['ok'] is None]
     out['ok'] = all(c['ok'] for c in out['checks'] if c['ok'] is not None) and not out['missing']

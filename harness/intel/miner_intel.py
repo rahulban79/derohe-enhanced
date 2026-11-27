@@ -28,14 +28,17 @@ live file alone made G17 fail on a 16 h 'drought' after derod's 100 MB rotation.
   python3 -I harness/intel/miner_intel.py [--log bin/dero-miner.log] [--derod-log …/derod.log] [--no-rpc] [--json-only]
 """
 import argparse, datetime, importlib.util, json, re, statistics, sys, time, urllib.request
-import os
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 HERE = Path(__file__).resolve().parent
 HARNESS = HERE.parent
 ROOT = HARNESS.parent
 DEFAULT_LOG = ROOT / 'bin/dero-miner.log'
-DEFAULT_DEROD_LOG = Path(os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '/logs/derod.log')
+DEFAULT_DEROD_LOG = Path.home() / 'dero-data/logs/derod.log'
 RPC = 'http://127.0.0.1:10102/json_rpc'          # derod's read-only JSON-RPC; the miner's getwork port is 10100
 START_M = 'DERO Stargate HE AstroBWT miner'       # cmd/dero-miner/miner.go logger.Info("DERO Stargate HE AstroBWT miner : ...")
 WARMUP_SAMPLES = 2                                # the first TOTAL lines include start-up (self-tests, GPU spin-up)
@@ -250,7 +253,7 @@ def raw_excerpt(log, runs):
             continue
         with open(f, errors='replace') as fh:
             for l in fh:
-                if not EXCERPT_RX.search(l) or re.search(r'\bde[rt]o1[0-9a-z]{20,}', l):
+                if not EXCERPT_RX.search(l) or privkit.ADDR_RX.search(l):
                     continue
                 m = re.search(r'"T":"([^"]+)"', l)
                 if m and any(a <= m.group(1) <= b for a, b in wins):

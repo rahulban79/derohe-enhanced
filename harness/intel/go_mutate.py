@@ -35,10 +35,23 @@ a killed run leaves nothing in the tree (the journal is kept only to restore a r
 used `go test -overlay`; an overlay reaches only the compiler, so tests that read files from disk (source scans, repo
 globs, a .swift kernel) passed under 111 mutations. Every result records its seconds ('secs').
 
+R35 (B386, B387, B391-B394; code-review candidates CR-1, CR-2, CR-6..CR-9):
+  * the work tree's changes are read with the shared kit/gitporcelain parser (one for the harness, also behind
+    fix_build_verify.porcelain_paths): a staged rename is two -z fields, and the old one was clipped, so the renamed-away
+    file stayed in every scratch worktree (B386, B394).
+  * every scratch worktree first runs the mutation tests of each package UNMUTATED (the control). A test that fails
+    there fails for a reason the worktree itself causes (a gitignored file it lacks, an absolute path), so a mutation
+    guarded by it is INVALID, never CAUGHT, and the worktree's 'control' row is INVALID (B387, the GT-B120 class).
+  * no worktree is made when no mutation is left to run, and never more than there are mutations (B391).
+  * each go test runs in its own process group, and a timeout kills the WHOLE group: subprocess.run killed only `go`,
+    and its test binary kept running in a worktree that went back to the pool (B392).
+  * a worktree whose setup fails after `git worktree add` is removed before the error propagates, and a failed
+    `git worktree remove` is retried by rmtree + `git worktree prune`; residue is a BROKEN row (B393).
+
   python3 harness/intel/go_mutate.py [--json out.json] [--only id-prefix] [--baseline REV] [--jobs N]
   exit 0 all caught · 7 any missed, stale, invalid, broken or a new package-test failure
 """
-import argparse, hashlib, json, os, re, subprocess, sys, tempfile
+import argparse, hashlib, importlib.util, json, os, re, signal, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -48,9 +61,46 @@ ORIG = HERE / '.go_mutate.orig'
 BUILD_FAILED = re.compile(r'\[(build|setup) failed\]|^# \S+\n.*\.go:\d+:\d+: ', re.M)
 
 
+def _porcelain():
+    """r35 (B394): kit/gitporcelain.py, the harness's one `git status --porcelain` parser, loaded once."""
+    if not hasattr(_porcelain, 'mod'):
+        spec = importlib.util.spec_from_file_location(f'gitporcelain_for_gomut_{id(HERE)}', HERE.parent / 'kit/gitporcelain.py')
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        _porcelain.mod = m
+    return _porcelain.mod
+
+
+def kill_group(pid):
+    """r35 (B392): SIGKILL every process of the group `pid` leads (go and the test binary it started)."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_group(argv, cwd=None, timeout=None, **_):
+    """r35 (B392): subprocess.run's (returncode, stdout, stderr) for one command run in its OWN process group, decoded
+    with errors='replace' (GT-B119). Past `timeout` the whole group is killed and TimeoutExpired is raised:
+    subprocess.run(timeout=) kills only the direct child, so a hung test binary outlived its `go test`."""
+    p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, errors='replace', start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_group(p.pid)
+        try:
+            p.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
 def scratch_tree(tmpdir, runner=subprocess.run, root=None, name='scratch-tree-0'):
     """r34 close (GT-B120): a detached git worktree of HEAD under tmpdir whose changed and untracked files are copied from
-    the work tree, so it holds exactly the files the pipeline tests; the work tree is only read. Returns its path."""
+    the work tree, so it holds exactly the files the pipeline tests; the work tree is only read. Returns its path.
+    r35: a rename's old path is removed too (B386), and a worktree whose setup fails is removed again (B393)."""
     import shutil
     root = Path(root or ROOT)
     wt = Path(tmpdir) / name
@@ -58,57 +108,160 @@ def scratch_tree(tmpdir, runner=subprocess.run, root=None, name='scratch-tree-0'
                errors='replace', timeout=900)
     if r.returncode != 0:
         raise RuntimeError(f'git worktree add failed: {(r.stdout + r.stderr).strip()[-300:]}')
-    st = runner(['git', 'status', '--porcelain', '--untracked-files=all', '-z'], cwd=root, capture_output=True, text=True,
-                errors='replace', timeout=300).stdout
-    for ent in [e for e in st.split('\0') if e]:
-        rel = ent[3:]
-        src, dst = root / rel, wt / rel
-        if src.is_file():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-        elif not src.exists() and dst.exists():
-            dst.unlink()
+    try:
+        st = runner(['git', 'status', '--porcelain', '--untracked-files=all', '-z'], cwd=root, capture_output=True,
+                    text=True, errors='replace', timeout=300)
+        if st.returncode != 0:
+            raise RuntimeError(f'git status failed: {(st.stdout + st.stderr).strip()[-300:]}')
+        for rel in _porcelain().paths(st.stdout):
+            src, dst = root / rel, wt / rel
+            if src.is_file():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+            elif not src.exists() and (dst.exists() or dst.is_symlink()):
+                dst.unlink()
+    except BaseException:
+        drop_scratch_tree(wt, runner=runner, root=root)    # r35 (B393): never leave a half-made worktree registered
+        raise
     return wt
 
 
 def drop_scratch_tree(wt, runner=subprocess.run, root=None):
-    runner(['git', 'worktree', 'remove', '--force', str(wt)], cwd=Path(root or ROOT), capture_output=True, text=True,
-           errors='replace', timeout=300)
+    """remove a scratch worktree. r35 (B393): returns None when it is gone, else why. A failed `git worktree remove`
+    is followed by rmtree + `git worktree prune`; only residue after that is reported."""
+    import shutil
+    root = Path(root or ROOT)
+    r = runner(['git', 'worktree', 'remove', '--force', str(wt)], cwd=root, capture_output=True, text=True,
+               errors='replace', timeout=300)
+    if r.returncode == 0:
+        return None
+    why = f'git worktree remove rc={r.returncode}: {(r.stdout + r.stderr).strip()[-200:]}'
+    shutil.rmtree(wt, ignore_errors=True)
+    p = runner(['git', 'worktree', 'prune'], cwd=root, capture_output=True, text=True, errors='replace', timeout=300)
+    if p.returncode == 0 and not Path(wt).exists():
+        return None
+    return why + f'; rmtree + prune left it (prune rc={p.returncode}, exists={Path(wt).exists()})'
 
 
-def run_mutation(m, text, known, wt, runner=subprocess.run, clock=None):
+def control_key(m):
+    return m['pkg'], bool(m.get('race'))
+
+
+def control_failures(wt, todo, runner=None):
+    """r35 (B387): {(pkg, race): failing tests} of the mutation tests of each package, run UNMUTATED in the scratch
+    worktree `wt` ('<package>' / '<build>' / '<timeout>' when no test is named). A test red here is red for a reason the
+    worktree causes, so a mutation it guards proves nothing."""
+    runner = runner or run_group
+    groups = {}
+    for m, _ in todo:
+        groups.setdefault(control_key(m), set()).update(n for n in str(m['test']).split('|') if n)
+    out = {}
+    for (pkg, race), tests in sorted(groups.items()):
+        argv = ['go', 'test', pkg, '-run', '^(' + '|'.join(sorted(tests)) + ')$', '-count=1', '-json', '-timeout', '600s'] \
+            + (['-race'] if race else [])
+        try:
+            with port_lock(wt, pkg):                  # r35 (run-7 S4): fixed-port packages one worktree at a time
+                r = runner(argv, cwd=str(wt), capture_output=True, text=True, errors='replace', timeout=1500)
+            out[(pkg, race)] = package_result(r.returncode, r.stdout + r.stderr)
+        except subprocess.TimeoutExpired:
+            out[(pkg, race)] = {'<timeout>'}
+    return out
+
+
+PKG_FAIL = {'<package>', '<build>', '<timeout>'}
+
+# r35 (run-7 S4): a package whose tests bind a FIXED local port (walletapi's simulator daemons: 127.0.0.1:26000,
+# :26223, :26233, ...) cannot run in two scratch worktrees at once: the controls run every package in every worktree at
+# the same moment, so 3 of 4 walletapi controls failed on port collisions (run 7, gomut_20261125T194935.json), and a
+# mutation run colliding with another tree's would read CAUGHT for a reason the mutation did not cause. Such packages
+# take one cross-worktree lock per package; every other package stays fully parallel.
+# A test file "binds a fixed port" when it starts a daemon from parsed arguments (ParseArgs + a --*-bind flag) and holds
+# a non-zero host:port literal; a literal that is only data (p2p's "127.0.0.1:11011" netgroup fixtures, rpc's
+# bind-policy table) does not lock its package.
+FIXED_PORT = re.compile(r'"(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])?:[1-9]\d{3,4}"')
+BIND_FLAG = re.compile(r'--(?:rpc|p2p|getwork)-bind')
+_PKG_LOCKS, _FIXED_PORT_CACHE = {}, {}
+
+
+def file_binds_fixed_port(text):
+    """Pure: the rule above for one _test.go text."""
+    return 'ParseArgs(' in text and bool(BIND_FLAG.search(text)) and bool(FIXED_PORT.search(text))
+
+
+def binds_fixed_port(wt, pkg):
+    """True when a _test.go file of `pkg` (in worktree `wt`) binds a fixed port (file_binds_fixed_port). Cached."""
+    if pkg not in _FIXED_PORT_CACHE:
+        d = Path(wt) / pkg
+        _FIXED_PORT_CACHE[pkg] = any(file_binds_fixed_port(f.read_text(errors='replace'))
+                                     for f in (sorted(d.glob('*_test.go')) if d.is_dir() else []))
+    return _FIXED_PORT_CACHE[pkg]
+
+
+def port_lock(wt, pkg):
+    """The cross-worktree lock of a fixed-port package; a no-op context for every other package."""
+    import contextlib, threading
+    if not binds_fixed_port(wt, pkg):
+        return contextlib.nullcontext()
+    return _PKG_LOCKS.setdefault(pkg, threading.Lock())
+
+
+
+def control_bad(m, control, known=None):
+    """r35 (B387): the names of `m`'s tests that failed the unmutated control (a package-level failure counts for every
+    test), listed-flaky tests excepted (their mutants need 2 of 3 failing re-runs anyway); [] when there is no control
+    or it is clean. Pure."""
+    if control is None:
+        return []
+    failed = control.get(control_key(m))
+    if failed is None:
+        return ['<no control run>']
+    if failed & PKG_FAIL:
+        return sorted(failed & PKG_FAIL)
+    flaky = (known or {}).get('flaky', {}).get(m['pkg']) or set()
+    return [n for n in str(m['test']).split('|') if n and n in failed and n not in flaky]
+
+
+def run_mutation(m, text, known, wt, runner=None, clock=None, control=None):
     """R34 (INF-H10 GT-B108, corrected by GT-B120): one mutation written into the scratch worktree `wt` (never the work
     tree), tested there, and restored. A worktree holds one mutation at a time. GT-B108 first used `go test -overlay`,
     which changes only what the compiler builds: the pre-run after pipeline run 5k read 104, then 7, mutations MISSED
     whose tests read files from disk (os.ReadFile of the target, filepath.Glob / WalkDir over the repo, a .swift kernel),
-    all CAUGHT in place on 2026-11-19. Every go test read decodes with errors='replace' (GT-B119, run 5k: byte 0x9e)."""
+    all CAUGHT in place on 2026-11-19. Every go test read decodes with errors='replace' (GT-B119, run 5k: byte 0x9e).
+    r35: a mutation whose test failed the worktree's unmutated control is INVALID without being run (B387); the default
+    runner kills the whole process group on a timeout (B392)."""
     import time as _t
     clock = clock or _t.monotonic
+    runner = runner or run_group
     t0 = clock()
+    bad = control_bad(m, control, known)
+    if bad:
+        return {**m, 'result': 'INVALID', 'secs': round(clock() - t0, 2),
+                'why': f'control: {bad} failed UNMUTATED in {Path(wt).name}; a failure there proves nothing about the mutation'}
     target = Path(wt) / m['file']
     orig = target.read_bytes()
     race = ['-race'] if m.get('race') else []
     try:
         target.write_text(text.replace(m['find'], m['replace'], 1))
-        r = runner(['go', 'test', m['pkg'], '-run', f"^{m['test']}$", '-count=1', '-timeout', '120s'] + race,
-                   cwd=str(wt), capture_output=True, text=True, errors='replace', timeout=900)
-        out = r.stdout + r.stderr
-        result = mutation_result(r.returncode, out)
-        why = out.strip().splitlines()[-1:] if out.strip() else ''
-        if result == 'CAUGHT' and m['test'] in (known.get('flaky', {}).get(m['pkg']) or set()):
-            rr = runner(['go', 'test', m['pkg'], '-run', f"^{m['test']}$", f'-count={FLAKY_RERUNS}', '-timeout', '360s', '-json']
-                        + race, cwd=str(wt), capture_output=True, text=True, errors='replace', timeout=1800)
-            result, why = flaky_target_result(rerun_counts(rr.stdout + rr.stderr)[0].get(m['test']), m['test'])
-    except subprocess.TimeoutExpired:
+        with port_lock(wt, m['pkg']):                 # r35 (run-7 S4): a port collision is not a caught mutation
+            r = runner(['go', 'test', m['pkg'], '-run', f"^{m['test']}$", '-count=1', '-timeout', '120s'] + race,
+                       cwd=str(wt), capture_output=True, text=True, errors='replace', timeout=900)
+            out = r.stdout + r.stderr
+            result = mutation_result(r.returncode, out)
+            why = out.strip().splitlines()[-1:] if out.strip() else ''
+            if result == 'CAUGHT' and m['test'] in (known.get('flaky', {}).get(m['pkg']) or set()):
+                rr = runner(['go', 'test', m['pkg'], '-run', f"^{m['test']}$", f'-count={FLAKY_RERUNS}', '-timeout', '360s', '-json']
+                            + race, cwd=str(wt), capture_output=True, text=True, errors='replace', timeout=1800)
+                result, why = flaky_target_result(rerun_counts(rr.stdout + rr.stderr)[0].get(m['test']), m['test'])
+    except subprocess.TimeoutExpired:                 # r35 (B392): run_group has killed the whole process group
         result, why = 'CAUGHT', 'the test hung under the mutation (a hang is a failure)'
     finally:
         target.write_bytes(orig)
     return {**m, 'result': result, 'why': why, 'secs': round(clock() - t0, 2)}
 
 
-def run_all(todo, known, trees, runner=subprocess.run):
+def run_all(todo, known, trees, runner=None, control=None):
     """R34 (GT-B120): every (mutation, text) of `todo`, len(trees) at a time, each in a worktree no other mutation
-    holds meanwhile; result rows in `todo` order."""
+    holds meanwhile; result rows in `todo` order. r35 (B387): control = {str(wt): control_failures(wt, todo)}."""
     import queue
     from concurrent.futures import ThreadPoolExecutor
     free = queue.Queue()
@@ -118,7 +271,8 @@ def run_all(todo, known, trees, runner=subprocess.run):
     def one(mt):
         wt = free.get()
         try:
-            return run_mutation(mt[0], mt[1], known, wt, runner=runner)
+            return run_mutation(mt[0], mt[1], known, wt, runner=runner,
+                                control=None if control is None else control.get(str(wt)))
         finally:
             free.put(wt)
     with ThreadPoolExecutor(max(1, len(trees))) as pool:
@@ -322,7 +476,12 @@ def package_failures(pkgs, cwd, timeout=1800):
 
 def baseline_compare(pkgs, rev):
     wt = Path(tempfile.mkdtemp(prefix='gomut-base-'))
-    subprocess.run(['git', 'worktree', 'add', '--detach', str(wt), rev], cwd=ROOT, capture_output=True, text=True)
+    # R35 (B371, HT-03): bounded and decode-safe like scratch_tree (GT-B119 class); a hung add is a failed checkout
+    try:
+        subprocess.run(['git', 'worktree', 'add', '--detach', str(wt), rev], cwd=ROOT, capture_output=True, text=True,
+                       errors='replace', timeout=900)
+    except subprocess.TimeoutExpired:
+        pass
     try:
         if not (wt / 'go.mod').exists():
             return None, f'could not check out {rev}'
@@ -330,7 +489,52 @@ def baseline_compare(pkgs, rev):
         tree = package_failures(pkgs, ROOT)
         return relabel(compare_failures(tree, base), load_known(), rerun_here), None   # r24: B21 known list
     finally:
-        subprocess.run(['git', 'worktree', 'remove', '--force', str(wt)], cwd=ROOT, capture_output=True, text=True)
+        try:
+            subprocess.run(['git', 'worktree', 'remove', '--force', str(wt)], cwd=ROOT, capture_output=True, text=True,
+                           errors='replace', timeout=900)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def jobs_for(n_todo, jobs):
+    """r35 (B391): the scratch worktrees to make: --jobs, at least 1, but never more than the mutations to run (0 for
+    none). Pure."""
+    return min(max(1, int(jobs)), max(0, int(n_todo)))
+
+
+def mutate_in_trees(todo, known, jobs, tmp_root=None, make=None, drop=None, control=None, runner=None):
+    """R34 (INF-H10 GT-B108, GT-B120): the mutations, `jobs` at a time, each in place in its own scratch worktree of HEAD
+    plus the work tree's changes (the work tree is only read; an overlay missed tests that read files from disk).
+    r35: no worktree without a mutation (B391); each worktree's unmutated control first, one 'control <tree>' row each,
+    INVALID when any of its tests fails (B387); a worktree left behind is a BROKEN 'scratch-drop' row (B393)."""
+    from concurrent.futures import ThreadPoolExecutor
+    make, drop, control = make or scratch_tree, drop or drop_scratch_tree, control or control_failures
+    rows, trees = [], []
+    n = jobs_for(len(todo), jobs)
+    with tempfile.TemporaryDirectory(prefix='go-mutate-', dir=tmp_root) as tmpdir:
+        try:
+            for i in range(n):
+                trees.append(make(tmpdir, name=f'scratch-tree-{i}'))
+            ctl = {}
+            if trees:
+                with ThreadPoolExecutor(len(trees)) as pool:
+                    ctl = dict(zip([str(t) for t in trees], pool.map(lambda t: control(t, todo, runner=runner), trees)))
+            for t in trees:
+                failed = {f'{k[0]}{" -race" if k[1] else ""}': sorted(v) for k, v in ctl[str(t)].items() if v}
+                invalid = {k: v for k, v in ctl[str(t)].items()
+                           if control_bad({'pkg': k[0], 'race': k[1], 'test': '|'.join(sorted(v))}, ctl[str(t)], known)}
+                rows.append({'id': f'control {Path(t).name}', 'result': 'INVALID' if invalid else 'OK',
+                             'why': (f'red UNMUTATED in this worktree: {failed}' if invalid else
+                                     f'{len(ctl[str(t)])} package run(s) green unmutated'
+                                     + (f'; listed flaky red: {failed}' if failed else ''))})
+            rows += run_all(todo, known, trees, runner=runner, control=ctl)
+        finally:
+            for wt in trees:
+                why = drop(wt)
+                if why:
+                    rows.append({'id': f'scratch-drop {Path(wt).name}', 'result': 'BROKEN', 'why': why})
+    print(f'  mutations: {len(todo)} in {len(trees)} scratch worktrees')
+    return rows
 
 
 def main():
@@ -366,18 +570,7 @@ def main():
             res.append({**m, 'result': 'STALE', 'why': f"test {gone} is not in `go test {m['pkg']} -list .` (renamed or removed)"})
             continue
         todo.append((m, text))
-    # R34 (INF-H10 GT-B108, GT-B120): the mutations, --jobs at a time, each in place in its own scratch worktree of HEAD
-    # plus the work tree's changes (the work tree is only read; an overlay missed tests that read files from disk)
-    with tempfile.TemporaryDirectory(prefix='go-mutate-') as tmpdir:
-        trees = []
-        try:
-            for i in range(max(1, a.jobs)):
-                trees.append(scratch_tree(tmpdir, name=f'scratch-tree-{i}'))
-            res += run_all(todo, known, trees)
-        finally:
-            for wt in trees:
-                drop_scratch_tree(wt)
-    print(f'  mutations: {len(todo)} in {len(trees)} scratch worktrees')
+    res += mutate_in_trees(todo, known, a.jobs)
     # the tree must build and pass the mutation tests, or the run itself is invalid
     # r19: run the mutation tests of each package, not the whole package: walletapi and walletapi/xswd carry upstream
     # tests that fail on the pristine base too (Test_Creation_TX, TestXSWDServer, ...), which made this check BROKEN

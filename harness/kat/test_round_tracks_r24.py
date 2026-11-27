@@ -207,7 +207,7 @@ def tr6(base):
                 bad.append(f"{e['test']}: flaky test not in this tree")
         else:
             r = subprocess.run(['git', 'grep', '-q', '-F', pat, 'bf274e5', '--', e['pkg'].strip('./') + '/'], cwd=ROOT,
-                               capture_output=True)
+                               capture_output=True, timeout=300)
             if r.returncode != 0:
                 bad.append(f"{e['test']}: upstream-red test not on bf274e5")
     gms = sorted((HARNESS / 'runtime').glob('gomut_*.json'))

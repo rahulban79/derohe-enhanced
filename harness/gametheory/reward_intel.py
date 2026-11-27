@@ -23,6 +23,10 @@ Exit: 0 ok · 2 refused (below the pruned floor) · 3 node unreachable / RPC err
 """
 import argparse, hashlib, json, math, os, re, secrets, sys, time, urllib.request
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 ANCHORS = 'harness/gametheory/reward_anchors.json'
@@ -31,7 +35,7 @@ RPC_URL = 'http://127.0.0.1:10102/json_rpc'
 PRUNED_FLOOR = 7498540          # the node's prunedheight; nothing below is ever read
 MIN_INTERVAL_S = 0.25           # <= 4 requests per second
 RANGE_LIMIT = 100               # cmd/derod/rpc/rpc_dero_explorer.go MAX_HEADERS_RANGE
-ADDR_RX = re.compile(r'de[rt]o1')
+ADDR_RX = privkit.ADDR_PREFIX_RX
 EXIT_REFUSED, EXIT_RPC, EXIT_DRIFT, EXIT_PRIVACY = 2, 3, 4, 6
 
 

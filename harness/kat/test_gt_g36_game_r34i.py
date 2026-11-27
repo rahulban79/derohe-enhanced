@@ -8,7 +8,13 @@ Offline: the chain side, the audit and the contract reads are fakes; OUT and ROO
   A1 a mainnet record that played the prize game: OUT written, and the per-record audit
   A2 an audit-only mainnet record of the same run (rounds [], prize not played): OUT untouched, per-record audit written
   A3 g36_game: no prize contract, a sim network, rounds without the prize played, a missing sum_check -> False
-Planted defects: the r33 3c rule back (prize contract alone); the network check dropped; the per-record write dropped.
+  R35 B390 (code-review CR-5): a PLAYED cycle is G36's input only when its own audit proves it
+  A4 g36_game: played but not settled / no genuine round / genuine_rounds not a list / sum_check.ok False or not True -> False
+  A5 an all-solo played mainnet record (rounds, prize played, game_settled False): OUT untouched, per-record audit written
+  A6 an unbalanced played mainnet record (sum_check.ok False): OUT untouched, per-record audit written
+  A7 the committed G36 file (harness/runtime/gt_cycle_audit_mainnet.json) still qualifies under the stricter rule
+Planted defects: the r33 3c rule back (prize contract alone); the network check dropped; the per-record write dropped;
+  R35: game_settled dropped; genuine_rounds non-empty dropped; sum_check.ok dropped; the whole proof dropped.
   python3 -I harness/kat/test_gt_g36_game_r34i.py      exit 0 all pass · 1 a KAT failed or a defect survived
 """
 import contextlib, importlib.util, io, json, os, sys, tempfile, uuid
@@ -20,6 +26,10 @@ TMP = Path(tempfile.mkdtemp(prefix='kat_g36game_'))
 os.environ.update(GT_HOME=str(TMP / 'home'), GT_WALLETS=str(TMP / 'w'), DERO_RECORD_OUTBOX=str(TMP / 'box'))
 
 GAME = {'rounds': [{'round': 1}], 'genuine_rounds': [1], 'game_settled': True, 'sum_check': {'ok': True, 'not_played': []}}
+SOLO = {'rounds': [{'round': 1, 'entrants': 1}], 'genuine_rounds': [], 'solo_rounds': [1], 'game_settled': False,
+        'sum_check': {'ok': True, 'not_played': []}}
+UNBALANCED = {'rounds': [{'round': 1}], 'genuine_rounds': [1], 'game_settled': True, 'sum_check': {'ok': False, 'not_played': []}}
+LIVE = ROOT / 'harness/runtime/gt_cycle_audit_mainnet.json'
 AUDIT_ONLY = {'rounds': [], 'genuine_rounds': [], 'game_settled': False,
               'sum_check': {'ok': True, 'not_played': ['attest', 'prize', 'service']}}
 
@@ -69,15 +79,43 @@ def kats(m):
     cases = [g(None, 'mainnet', GAME), g(sc, 'sim', GAME), g(sc, 'mainnet', {'rounds': [1], 'sum_check': {'not_played': ['prize']}}),
              g(sc, 'mainnet', {'rounds': [1]}), g(sc, 'mainnet', GAME)]
     out.append(('A3', cases == [False, False, False, False, True], cases))
+    # A4: each proof part alone refuses (the rest of GAME kept); the GAME itself passes
+    vary = lambda **k: {**GAME, **k}                                    # noqa: E731
+    c4 = [g(sc, 'mainnet', vary(game_settled=False)), g(sc, 'mainnet', vary(game_settled='true')),
+          g(sc, 'mainnet', vary(genuine_rounds=[])), g(sc, 'mainnet', vary(genuine_rounds=None)),
+          g(sc, 'mainnet', vary(genuine_rounds='1')),
+          g(sc, 'mainnet', vary(sum_check={'ok': False, 'not_played': []})),
+          g(sc, 'mainnet', vary(sum_check={'ok': 1, 'not_played': []})),
+          g(sc, 'mainnet', vary(sum_check={'not_played': []})), g(sc, 'mainnet', SOLO), g(sc, 'mainnet', UNBALANCED),
+          g(sc, 'mainnet', GAME)]
+    out.append(('A4', c4 == [False] * 10 + [True], c4))
+    a5 = run(m, SOLO)
+    out.append(('A5', a5 == (0, False, True), a5))
+    a6 = run(m, UNBALANCED)
+    out.append(('A6', a6 == (0, False, True), a6))
+    try:
+        live = json.loads(LIVE.read_text())
+        a7 = (g(sc, 'mainnet', live), live.get('record'), live.get('genuine_rounds'), (live.get('sum_check') or {}).get('ok'))
+    except (OSError, ValueError) as e:
+        a7 = (False, f'{type(e).__name__}')
+    out.append(('A7', a7[0] is True, a7))
     return out
 
 
-MUTANTS = [("    return bool(scid) and net == 'mainnet' and bool(out.get('rounds')) and played\n",
+MUTANTS = [("    return bool(scid) and net == 'mainnet' and bool(out.get('rounds')) and played and proven\n",
             "    return bool(scid) and net == 'mainnet'\n", 'the r33 3c rule back (prize contract alone)'),
-           ("    return bool(scid) and net == 'mainnet' and bool(out.get('rounds')) and played\n",
-            "    return bool(scid) and bool(out.get('rounds')) and played\n", 'the network check dropped'),
+           ("    return bool(scid) and net == 'mainnet' and bool(out.get('rounds')) and played and proven\n",
+            "    return bool(scid) and bool(out.get('rounds')) and played and proven\n", 'the network check dropped'),
            ("        (ROOT / 'harness/runtime' / ('gt_cycle_audit_' + Path(rec['_path']).stem.replace('gt_cycle_', '') + '.json')).write_text(text + '\\n')\n",
-            "        pass\n", 'the per-record write dropped')]
+            "        pass\n", 'the per-record write dropped'),
+           ("    proven = out.get('game_settled') is True and isinstance",
+            "    proven = True and isinstance", 'R35: game_settled dropped'),
+           ("        and bool(out.get('genuine_rounds')) and (out.get('sum_check') or {}).get('ok') is True\n",
+            "        and (out.get('sum_check') or {}).get('ok') is True\n", 'R35: genuine_rounds non-empty dropped'),
+           ("and bool(out.get('genuine_rounds')) and (out.get('sum_check') or {}).get('ok') is True\n",
+            "and bool(out.get('genuine_rounds'))\n", 'R35: sum_check.ok dropped'),
+           ("bool(out.get('rounds')) and played and proven\n", "bool(out.get('rounds')) and played\n",
+            'R35: the whole proof dropped (the r34 rule back)')]
 
 
 def main():
@@ -98,7 +136,7 @@ def main():
         caught += dead
         print(f"  {'caught  ' if dead else 'SURVIVED'} {why}")
     good = all(ok for _, ok, _ in res) and caught == len(MUTANTS)
-    print(f'r34i G36 game-cycle audit KATs: {sum(bool(ok) for _, ok, _ in res)}/{len(res)} ok · planted defects caught {caught}/{len(MUTANTS)}')
+    print(f'r34i+r35 G36 game-cycle audit KATs: {sum(bool(ok) for _, ok, _ in res)}/{len(res)} ok · planted defects caught {caught}/{len(MUTANTS)}')
     return 0 if good else 1
 
 

@@ -242,7 +242,7 @@ MUTANTS = [  # (file, old, new, why)
      "            'verdict': rs[0].get('verdict'),", "a mismatch keeps node 1's verdict"),
     (PA_SRC, "    rs = [audit(u, scid, e, tags, strict=strict, read_at=at, floor=at['floor']) for u in (url1, url2)]\n",
      "    rs = [audit(u, scid, e, tags, strict=strict) for u in (url1, url2)]\n", 'the audits read their own tips'),
-    (PC_SRC, "        return VERIFY_DAEMON_MAINNET if getattr(a, 'network', None) == 'mainnet' else None\n",
+    (PC_SRC, "        return VERIFY_DAEMON_MAINNET if net == 'mainnet' else gtlib.second_daemon(net) if net == 'testnet' else None\n",
      "        return None\n", 'no mainnet default second daemon'),
     (PC_SRC, "            au2 = second_audit(c, a, e)          # R34 GT-B87: node 2 at the same pinned topoheight\n",
      "            au2 = None\n", 'the cycle never calls the second audit'),

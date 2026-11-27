@@ -31,13 +31,17 @@ Exit 0 · 2 no eligible record · 6 an address would be printed.
 """
 import argparse, glob, json, math, re, sys
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 import sizing  # noqa: E402
 
-ADDR_RX = re.compile(r'de[rt]o1[0-9a-z]{20,}')
+ADDR_RX = privkit.ADDR_RX
 NEED = ('principal', 'sponsor', 'rounds', 'rbond', 'boost', 'k', 'bond')
 # R34 (B13 close check): a prize game with no audit round has a plan without the audit keys (20261121T010441, the v4
 # generation's full game: 25 Enter, 6 Draw, 25 Withdraw, cycle_audit not_played []); it was skipped as "not a full game".

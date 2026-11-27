@@ -90,6 +90,10 @@ func (s r34LogSink) WithValues(kv ...interface{}) logr.LogSink {
 }
 func (s r34LogSink) WithName(string) logr.LogSink { return s }
 
+// r34ReplaySCNanos accumulates the wall time of process_transaction_sc inside r34ReplayBlock (r35 GT-B150 NODE-SHARE;
+// the replay is serial, so it is the SC execution's time on one core).
+var r34ReplaySCNanos int64
+
 var r34Hex64 = regexp.MustCompile(`[0-9a-f]{64}`) // full ids are shortened to 12-hex prefixes in the records
 
 // ---- records
@@ -236,7 +240,9 @@ func r34ReplayBlock(chain *Blockchain, topo int64, sink r34LogSink, buf *[]strin
 			*buf = (*buf)[:0]
 			mu.Unlock()
 			var scerr error
+			sc_t0 := time.Now() // r35 GT-B150 NODE-SHARE: the SC execution time of the replay (test-only accounting)
 			tx_fees, scerr = chain.process_transaction_sc(sc_change_cache, ss, bl_current.Height, uint64(current_topo_block), bl_current.Timestamp/1000, bl_current_hash, tx, balance_tree, sc_meta)
+			r34ReplaySCNanos += time.Since(sc_t0).Nanoseconds()
 			o.Gas = tx_fees
 			o.Err = fmt.Sprint(scerr)
 			mu.Lock()

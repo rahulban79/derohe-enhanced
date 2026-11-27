@@ -35,6 +35,10 @@ beacon entry for the sentinel status (owner Publish by gt_cycle --publish-beacon
           [--daemon 127.0.0.1:10102] [--second-daemon HOST:PORT] [--network mainnet|sim] [--dry-run]
   python3 -I playbooks/sentinel_respond.py --rolling --daemon A --daemon B [--span 30]
   python3 -I playbooks/sentinel_respond.py --check FILE          # KIT check of a response record
+R35 GT-B133 (D-GT-86): --drill LABEL marks a POSITIVE-CONTROL response (e.g. --rolling against the lying relay on
+127.0.0.1:40102, harness/gametheory/twonode_round.py positive-control): the record carries status.drill = LABEL, the
+whole response still runs (dry_run false), and the notify step writes <GT_HOME>/notify/drill.jsonl and prints
+"DRILL-NOTIFY: ..." instead of the PUSH-NOTIFY queue, so a planted alarm never pages the user.
 Exit 0 nothing to respond to · 1 responded (an alarm was handled; see the record) · 2 bad input · 5 --check failed.
 """
 import argparse, datetime, hashlib, json, os, re, subprocess, sys, time
@@ -166,12 +170,15 @@ class Responder:
 
     def notify(self, text):
         self.notify_dir.mkdir(parents=True, exist_ok=True)
+        drill = getattr(self.a, 'drill', None)
         line = {'ts': datetime.datetime.fromtimestamp(self.now(), datetime.timezone.utc).isoformat(timespec='seconds'),
-                'kind': 'sentinel', 'text': text[:300], 'user_action': 'review; start/stop/restart/pop of derod stay yours'}
-        with open(self.notify_dir / 'pending.jsonl', 'a') as f:
+                'kind': 'sentinel-drill' if drill else 'sentinel', 'text': text[:300],
+                'user_action': 'review; start/stop/restart/pop of derod stay yours'}
+        name = 'drill.jsonl' if drill else 'pending.jsonl'      # R35 GT-B133: a planted alarm never pages the user
+        with open(self.notify_dir / name, 'a') as f:
             f.write(json.dumps(line) + '\n')
-        print(f'PUSH-NOTIFY: {line["text"]}')
-        return {'notified': True, 'file': 'notify/pending.jsonl'}
+        print(f'{"DRILL-NOTIFY" if drill else "PUSH-NOTIFY"}: {line["text"]}')
+        return {'notified': True, 'file': f'notify/{name}'}
 
     def fact(self, trig_list, rec_rel):
         import importlib.util as _iu
@@ -188,7 +195,8 @@ class Responder:
         st = {'state': 'alarm' if trig else 'quiet', 'triggers': trig, 'intel': intel, 'agree': agree, 'nodes': nodes,
               # r34 WS3 fix B2: what this response answers, so the KIT gate matches it to the alarm (never by file mtime)
               'dry_run': bool(getattr(self.a, 'dry_run', False)), 'verify_measured_at': verify_measured_at,
-              'second_daemon': getattr(self.a, 'second_daemon', None)}     # R34 GT-B89: the node of step 1's re-derive
+              'second_daemon': getattr(self.a, 'second_daemon', None),     # R34 GT-B89: the node of step 1's re-derive
+              'drill': getattr(self.a, 'drill', None)}                     # R35 GT-B133: a positive-control label
         ts = datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime('%Y%m%dT%H%M%S')
         rel = f'harness/runtime/sentinel_response_{ts}.json'
         if trig:
@@ -231,6 +239,8 @@ def second_daemon_of(value, network):
     """R34 GT-B89: the --second-daemon in effect: 'none' -> None (off), a host:port as given, unset -> node 2 on
     mainnet and None on sim. Pure."""
     if value is None:
+        if network == 'testnet':                    # R35 GT-B134: the testnet's second node (gt-testnet node1)
+            return '127.0.0.1:47512'
         return NODE2_DAEMON if network == 'mainnet' else None
     return None if str(value).strip().lower() == 'none' else str(value).strip()
 
@@ -260,7 +270,7 @@ def main(argv=None):
     ap.add_argument('--daemon', action='append', default=[])
     ap.add_argument('--second-daemon', default=None, help=f'R34 GT-B89: the second node of step 1 (mainnet default node 2 '
                     f'{NODE2_DAEMON}; none = off)')
-    ap.add_argument('--network', default='mainnet', choices=['mainnet', 'sim'])
+    ap.add_argument('--network', default='mainnet', choices=['mainnet', 'sim', 'testnet'])   # R35 GT-B134: + testnet
     ap.add_argument('--span', type=int, default=30)
     ap.add_argument('--window', type=int, default=600)
     ap.add_argument('--track', default=None, help='write the fact into this disclosure track (default: return it only)')
@@ -269,6 +279,7 @@ def main(argv=None):
     ap.add_argument('--dry-run', action='store_true', help='record the response steps without running a capture, the '
                     'live checks or the notification (pre-flight)')
     ap.add_argument('--check', default=None, metavar='FILE')
+    ap.add_argument('--drill', default=None, metavar='LABEL', help='R35 GT-B133: a positive-control response (see the doc)')
     a = ap.parse_args(argv)
     if a.check:
         try:
@@ -278,7 +289,7 @@ def main(argv=None):
         print('sentinel_respond --check ' + ('PASS' if not bad else 'FAIL: ' + '; '.join(bad)))
         return 0 if not bad else 5
     if not a.daemon:
-        a.daemon = ['127.0.0.1:10102' if a.network == 'mainnet' else '127.0.0.1:47102']
+        a.daemon = [{'mainnet': '127.0.0.1:10102', 'testnet': '127.0.0.1:47502'}.get(a.network, '127.0.0.1:47102')]   # R35: testnet node0
     a.second_daemon = second_daemon_of(a.second_daemon, a.network)      # R34 GT-B89
     if a.second_daemon in a.daemon[:1]:
         a.second_daemon = None                                           # the same node twice compares nothing

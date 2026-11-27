@@ -166,17 +166,65 @@ func archiveMain(src *fsSource, tm *emission.TopoMap, fromH, toH int64, p emissi
 	cpu, wall := cpuTime()-cpu0, time.Since(wall0)
 	printArchive(os.Stdout, from, to, fromH, toH, sum, run, seriesOut, cpu, wall)
 	if jsonOut != "" {
-		b, _ := json.MarshalIndent(sum, "", " ")
-		os.WriteFile(jsonOut, b, 0600)
+		if err := writeJSON(jsonOut, sum); err != nil { // R35 B377 (FX-06): a lost -json file is an error, not exit 0
+			fmt.Fprintln(os.Stderr, "-json:", err)
+			return 1
+		}
 	}
 	if run.scErr != nil {
 		fmt.Fprintln(os.Stderr, "sc-blocks-out:", run.scErr)
 		return 1
 	}
-	if sum.Cumulative.Alerts > 0 {
-		return 3
+	rc, why := archiveExit(sum)
+	if rc != 0 {
+		fmt.Fprintln(os.Stderr, "archive: exit", rc, why)
 	}
-	return 0
+	return rc
+}
+
+// archiveExit is the -archive exit rule (R35 B377, finding FX-06; before R35 only Cumulative.Alerts > 0 was non-zero,
+// so errors, an inconsistent emission or zero audited blocks all exited 0):
+//
+//	3  an ALERT verdict, or a contiguous available segment whose emission is not consistent (Cumulative.Consistent;
+//	   the cumulative itself spans pruned holes, so it is read only when nothing was unavailable)
+//	4  nothing was audited, or an audit error (a block that does not decode, a state read that failed)
+//	0  otherwise
+//
+// Alerts win over errors (an alert is the finding the tool exists for). Pure.
+func archiveExit(sum emission.ArchiveSummary) (int, string) {
+	if sum.Cumulative.Alerts > 0 {
+		return 3, fmt.Sprintf("%d ALERT verdicts", sum.Cumulative.Alerts)
+	}
+	if sum.Audited == 0 {
+		return 4, "0 blocks audited"
+	}
+	if sum.Errors > 0 {
+		return 4, fmt.Sprintf("%d audit errors (first: %s)", sum.Errors, sum.FirstError)
+	}
+	for i, c := range sum.Segments {
+		if !c.Consistent {
+			return 3, fmt.Sprintf("segment %d (heights %d..%d) is not emission-consistent", i, c.From, c.To)
+		}
+	}
+	if sum.Unavailable == 0 && !sum.Cumulative.Consistent {
+		return 3, "the audited range is not emission-consistent"
+	}
+	return 0, ""
+}
+
+// rangeExit is the range-mode exit rule (R35 B377, FX-06; before R35 range mode always exited 0): 3 on any ALERT,
+// error or sc_unexplained verdict; 4 when nothing was audited or a topo record could not be read; 0 otherwise. Pure.
+func rangeExit(verdicts map[string]int, audited, topoErrors int) (int, string) {
+	if n := verdicts[emission.VerdictAlert] + verdicts[emission.VerdictError] + verdicts[emission.VerdictSCUnexplained]; n > 0 {
+		return 3, fmt.Sprintf("%d ALERT / error / sc_unexplained verdicts", n)
+	}
+	if audited == 0 {
+		return 4, "0 blocks audited"
+	}
+	if topoErrors > 0 {
+		return 4, fmt.Sprintf("%d topo records could not be read", topoErrors)
+	}
+	return 0, ""
 }
 
 // printArchive writes the -archive report. r28 (tools-kats, B139 residual): split out of archiveMain so the printed

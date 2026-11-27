@@ -88,8 +88,8 @@ def kat_sb3(over):
     if len(names) != 3:
         return False, f'_doc names {len(names)} records'
     got = SB.derive([records(f'harness/loop/runs/{n}') for n in names], landed, doc.get('default_s', 60))
-    rrecs, _rows = SB.rows_from_doc(doc)                # r34 (GT-B57): the rows the note re-derived over newer records
-    if rrecs:
+    # r34 (GT-B57): the rows a note re-derived over newer records; R35 B372 (HK-06): every note, each over ITS records
+    for rrecs, _rows in SB.rows_groups(doc):
         got['steps'].update(SB.rows_rederive([records(f'harness/loop/runs/{n}') for n in rrecs], list(_rows)))
         if any(got['steps'][k] != v for k, v in _rows.items()):
             return False, f'the GT-B57 note states rows its records do not give: {_rows}'
@@ -200,7 +200,7 @@ MUTATIONS = [
     ('sb', "            'over': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc, cf)], 'unbudgeted': unbudgeted(st, doc),",
      "            'over': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc)], 'unbudgeted': unbudgeted(st, doc),",
      'r34 GT-B122: the report ignores the contention factor'),
-    ('sb', "            return min(CF_MAX, max(1.0, float(o['contention_factor'])))",
+    ('sb', "            return min(cap, max(1.0, float(o['contention_factor'])))",
      "            return max(1.0, float(o['contention_factor']))", 'r34 GT-B122: the factor is not capped'),
     ('sb', "            'over_raw': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc)]}",
      "            'over_raw': []}", 'r34 GT-B122: the unstretched overruns are hidden'),
@@ -249,6 +249,10 @@ def main(argv):
             mut = Path(d) / PATHS[key]
             mut.parent.mkdir(parents=True, exist_ok=True)
             mut.write_text(text.replace(find, repl, 1), encoding='utf-8')
+            # R35 B395: stepbudget reads its contention cap from the pipeline file of its own tree (cf_max)
+            (Path(d) / 'harness/pipeline').mkdir(parents=True, exist_ok=True)
+            (Path(d) / 'harness/pipeline/fix_build_verify.py').write_text(
+                (ROOT / 'harness/pipeline/fix_build_verify.py').read_text(encoding='utf-8'), encoding='utf-8')
             try:
                 if mut.suffix == '.py':
                     compile(mut.read_text(encoding='utf-8'), str(mut), 'exec')

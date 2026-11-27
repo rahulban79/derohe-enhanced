@@ -23,17 +23,38 @@ At most --max-restarts relaunches per hour; past that it stops with exit 5 and w
 (the coordinator) looks instead of a restart loop. It never signals a process whose command line lacks --match or
 that belongs to another user — derod, the miner and system processes are out of reach by construction.
 
+R35 (B371, HK-07): (a) the diagnosis cannot stop the watchdog: frames come from kit/hangkit.leaf_frames (which returns ''
+when `sample` hangs or is missing) and a diagnosis that raises anyway is logged as DIAGNOSIS FAILED while the stop and
+the relaunch still happen; a check that raises (a hung `ps`) is logged as CHECK FAILED and retried at the next --every,
+never read as "no process". (b) --group signals a process group only when the job LEADS it (pgid == pid) and it is not
+the watcher's own group; otherwise (a job started from a terminal, a launchd session or the pipeline shares its group)
+it signals the job's process tree (its pids and every descendant by ppid), never the shared group. (c) a progress JSON
+that does not parse (a torn read of a file rewritten in place) keeps the previous counters: it is not movement.
+
   python3 -I harness/kit/stallwatch.py --match 'b182_deep_r29.py run' --cmd-file CMD --progress P.json \
       --counter txs --counter verified_blocks --work checkpoint.log --done DONEFILE --stall-s 900 --log LOG
 """
-import argparse, json, os, signal, subprocess, sys, time
+import argparse, importlib.util, json, os, signal, subprocess, sys, time
 from pathlib import Path
+
+_HK = None
+
+
+def _hangkit():
+    """kit/hangkit.py by path (stallwatch runs as `python3 -I harness/kit/stallwatch.py`, and KATs load it by path)."""
+    global _HK
+    if _HK is None:
+        spec = importlib.util.spec_from_file_location('stallwatch_hangkit', Path(__file__).resolve().parent / 'hangkit.py')
+        _HK = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_HK)
+    return _HK
 
 
 def own_pids(match, ps=None):
     """pids of THIS user's processes whose command line contains `match` (never our own pid). Pure apart from ps."""
+    # R35 (HT-03): bounded; a hung ps raises (the main loop logs CHECK FAILED), it never reads as "no process"
     out = ps if ps is not None else subprocess.run(['ps', '-axo', 'pid=,uid=,command='], capture_output=True,
-                                                    text=True).stdout
+                                                    text=True, timeout=60).stdout
     me, pids = os.getuid(), []
     for line in out.splitlines():
         parts = line.strip().split(None, 2)
@@ -66,13 +87,44 @@ def tree_rss_mb(pids, ps=None):
     return round(sum(r for pid, _, r in rows if pid in seen) / 1024.0, 1)
 
 
-def work_sig(progress, counters, work):
-    """the work signature: numeric counters of the progress JSON + size/mtime of each work file. Pure apart from fs."""
+def tree_pids(pids, ps=None):
+    """R35 (HK-07b): `pids` (those alive) and every descendant of them by ppid, roots first. `ps` = the text of
+    `ps -A -o pid=,ppid=` (injectable); when ps fails, `pids` themselves."""
+    if ps is None:
+        try:
+            ps = subprocess.run(['ps', '-A', '-o', 'pid=,ppid='], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return list(pids)
+    rows = [tuple(int(x) for x in ln.split()) for ln in ps.splitlines() if len(ln.split()) == 2 and all(x.isdigit() for x in ln.split())]
+    kids, alive = {}, {r[0] for r in rows}
+    for pid, ppid in rows:
+        kids.setdefault(ppid, []).append(pid)
+    todo, seen = [p for p in pids if p in alive], []
+    while todo:
+        q = todo.pop(0)
+        if q not in seen:
+            seen.append(q)
+            todo.extend(kids.get(q, []))
+    return seen
+
+
+def work_sig(progress, counters, work, prev=None):
+    """the work signature: numeric counters of the progress JSON + size/mtime of each work file. Pure apart from fs.
+    R35 (HK-07c): a progress file that does not parse (a torn read) keeps the counters of `prev` (the last signature):
+    a torn read is not movement."""
     sig = []
     try:
         d = json.loads(Path(progress).read_text()) if progress else {}
-    except (OSError, ValueError):
+    except OSError:
         d = {}
+    except ValueError:
+        if prev is not None and len(prev) >= len(counters):
+            d = None
+        else:
+            d = {}
+    if d is None:
+        sig += list(prev[:len(counters)])
+        counters = []
     for c in counters:
         v = d
         for k in c.split('.'):
@@ -103,7 +155,7 @@ class Watch:
             if Path(f).exists():
                 self.stopped_by = f
                 return 'STOPPED'
-        sig = work_sig(a.progress, a.counter, a.work)
+        sig = work_sig(a.progress, a.counter, a.work, self.sig)
         if sig != self.sig:
             self.sig, self.moved = sig, now
         pids = self.act.pids()
@@ -132,7 +184,10 @@ class Watch:
             self.act.log(f'STUCK {state}: {len(self.restarts)} restarts within 1 h; not restarting (a human looks)')
             return 'STUCK'
         if pids:
-            self.act.diagnose(pids)
+            try:
+                self.act.diagnose(pids)
+            except Exception as e:                        # noqa: BLE001 — R35 (HK-07a): a failed diagnosis never blocks the relaunch
+                self.act.log(f'DIAGNOSIS FAILED {type(e).__name__}: {str(e)[:200]}')
             self.act.stop(pids)
         self.act.launch()
         self.restarts.append(now)
@@ -156,25 +211,12 @@ class Actions:
         """r34 (INF-H13; GT-B56): MB resident in the process trees of `pids` (`ps -A -o pid=,ppid=,rss=`, injectable)."""
         return tree_rss_mb(pids, ps)
 
-    def diagnose(self, pids):
+    def diagnose(self, pids, frames=None):
+        """R35 (HK-07a): frames via kit/hangkit.leaf_frames ('' when sample hangs, fails or is missing; injectable)."""
+        frames = frames or _hangkit().leaf_frames
         lines = []
         for p in pids[:2]:
-            r = subprocess.run(['sample', str(p), '1'], capture_output=True, text=True, timeout=30)
-            leaf, cur = [], None
-            for ln in r.stdout.splitlines():
-                if 'Thread_' in ln:
-                    if cur:
-                        leaf.append(cur)
-                    cur = None
-                elif '(in ' in ln:
-                    cur = ln.strip().lstrip('+!:| 0123456789').split('[')[0].strip()
-            if cur:
-                leaf.append(cur)
-            counts = {}
-            for x in leaf:
-                counts[x] = counts.get(x, 0) + 1
-            lines.append(f'pid {p} leaf frames: ' + '; '.join(f'{n}x {k}' for k, n in sorted(counts.items(),
-                                                                                         key=lambda kv: -kv[1])[:6]))
+            lines.append(f'pid {p} leaf frames: ' + (frames(p) or '(sample unavailable)'))
         try:
             d = json.loads(Path(self.a.progress).read_text())
             lines.append('last errors: ' + json.dumps(d.get('last_errors', [])[-3:])[:600])
@@ -182,11 +224,36 @@ class Actions:
             pass
         self.log('DIAGNOSIS ' + ' | '.join(lines))
 
+    def targets(self, pids, ps=None, getpgid=None, mypgid=None):
+        """R35 (HK-07b): [('pg', pgid) | ('pid', pid)] to signal. --group: a job's group only when the job leads it
+        (pgid == pid) and it is not the watcher's own; otherwise its process tree (`ps -A -o pid=,ppid=`, injectable).
+        Without --group: the matched pids only."""
+        if not self.a.group:
+            return [('pid', p) for p in pids]
+        getpgid = getpgid or os.getpgid
+        mypgid = os.getpgid(0) if mypgid is None else mypgid
+        out, tree = [], []
+        for p in pids:
+            try:
+                g = getpgid(p)
+            except (ProcessLookupError, PermissionError):
+                continue
+            if g == p and g != mypgid:
+                out.append(('pg', g))
+            else:
+                tree.append(p)
+        if tree:
+            out += [('pid', q) for q in tree_pids(tree, ps)]
+        return out
+
     def stop(self, pids):
+        tg = self.targets(pids)
+        if self.a.group and any(k == 'pid' for k, _ in tg):
+            self.log(f'GROUP REFUSED: a job does not lead its own process group; signalling its process tree {[q for k, q in tg if k == "pid"][:12]}')
         for sig in (signal.SIGTERM, signal.SIGKILL):
-            for p in pids:
+            for kind, p in tg:
                 try:
-                    os.killpg(os.getpgid(p), sig) if self.a.group else os.kill(p, sig)
+                    os.killpg(p, sig) if kind == 'pg' else os.kill(p, sig)
                 except (ProcessLookupError, PermissionError):
                     pass
             for _ in range(10):
@@ -215,7 +282,8 @@ def parse(argv):
     p.add_argument('--max-restarts', type=int, default=4)
     p.add_argument('--start-grace-s', type=float, default=300, help='R34: with --max-restarts 0 (alert only), how long a '
                    'job this watcher has never seen may take to appear before it is reported STUCK NOT STARTED')
-    p.add_argument('--group', action='store_true', help='stop the whole process group (the job runs in its own session)')
+    p.add_argument('--group', action='store_true', help='stop the whole process group (the job runs in its own session); '
+                   'R35: refused for a job that does not lead its group (its process tree is stopped instead)')
     p.add_argument('--log', help='default: stallwatch.log next to --cmd-file (R34f: a launch without --log died on the usage '
                    'error and the GT-B69 sponsor run went unwatched)')
     p.add_argument('--rss-mb', type=float, default=0, help='r34 (INF-H13): relaunch the job when its process groups hold '
@@ -247,7 +315,15 @@ def main(argv):
     w = Watch(a)
     w.act.log(f'start: match={a.match!r} stall_s={a.stall_s:g} max_restarts={a.max_restarts} rss_mb={a.rss_mb:g}')
     while True:
-        st = w.step()
+        try:
+            st = w.step()
+        except Exception as e:                            # noqa: BLE001 — R35 (HK-07a): the watchdog outlives a failed check
+            try:
+                w.act.log(f'CHECK FAILED {type(e).__name__}: {str(e)[:200]} (retry in {a.every:g} s)')
+            except OSError:
+                pass
+            time.sleep(a.every)
+            continue
         if st in ('DONE', 'STUCK', 'STOPPED'):
             if st == 'STOPPED':
                 try:

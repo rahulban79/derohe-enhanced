@@ -117,6 +117,8 @@ def am2_real(bad):
         (repo / 'harness/intel').mkdir(parents=True)
         (repo / 'harness/loop').mkdir(parents=True)
         shutil.copy(FILES['TI'], repo / 'harness/intel/tooling_intel.py')
+        (repo / 'harness/kit').mkdir(parents=True)          # R35 B375: the shared recogniser
+        shutil.copy(ROOT / 'harness/kit/privkit.py', repo / 'harness/kit/privkit.py')
         shutil.copy(ROOT / 'harness/loop/TOOL_PATHS.json', repo / 'harness/loop/TOOL_PATHS.json')
         stamp.mkdir()
         (stamp / 'plant.md').write_text(

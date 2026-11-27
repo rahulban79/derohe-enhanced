@@ -72,12 +72,9 @@ var foreign_method_cost = map[string]int{
 	"getsc":                     2,
 }
 
-func foreign_cost(method string) int {
-	if n, ok := foreign_method_cost[method]; ok {
-		return n
-	}
-	return 1
-}
+// foreign_cost is method_cost (r35 RPC35-03): a foreign socket pays at least what a remote key pays for every method
+// (before, GetGasEstimate cost a cross-site page 1 token and a remote key 16).
+func foreign_cost(method string) int { return method_cost(method) }
 
 func new_foreign_limiter() *rate.Limiter { return rate.NewLimiter(FOREIGN_WS_RATE, FOREIGN_WS_BURST) }
 
@@ -106,6 +103,9 @@ func allow_foreign_call(own, node *rate.Limiter, method string, now time.Time) b
 
 // ws_client_of returns the websocket client a request arrived on, nil for the HTTP bridge and direct Go calls.
 func ws_client_of(ctx context.Context) *ws_client {
+	if c, ok := ctx.Value(ws_client_ctx{}).(*ws_client); ok && c != nil { // r35: also in LogResponse's context
+		return c
+	}
 	if s := server_of(ctx); s != nil {
 		if v, ok := client_connections.Load(s); ok {
 			return v.(*ws_client)
@@ -131,7 +131,7 @@ func (f foreign_assigner) Assign(ctx context.Context, method string) jrpc2.Handl
 		foreign_rate_limited.Inc()
 		return rate_limited_handler
 	}
-	return d.Assign(ctx, method)
+	return sanitizing(d.Assign(ctx, method)) // r35 RPC35-10 (r35_rpc_privacy.go)
 }
 
 func (f foreign_assigner) Names() []string { return d.Names() }

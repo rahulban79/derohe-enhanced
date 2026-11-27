@@ -66,7 +66,7 @@ def main(argv):
     env = dict(os.environ, GOFLAGS='-mod=vendor')
     for name, pkg in (('gt-simulator', './cmd/simulator'), ('gt-dero-miner', './cmd/dero-miner')):
         r = subprocess.run(['nice', '-n', '15', 'go', 'build', '-o', str(out / 'bin' / name), pkg], cwd=ROOT, env=env,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, timeout=1800)
         if r.returncode:
             print(f'build {name} failed: {r.stderr[-400:]}'); return 2
     procs = []

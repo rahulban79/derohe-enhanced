@@ -58,14 +58,14 @@ func main() {
 
 	if err != nil {
 		fmt.Printf("Error while parsing options err: %s\n", err)
-		return
+		os.Exit(1)
 	}
 
 	exename, _ := os.Executable()
 	f, err := os.Create(exename + ".log")
 	if err != nil {
 		fmt.Printf("Error while opening log file err: %s filename %s\n", err, exename+".log")
-		return
+		os.Exit(1)
 	}
 	globals.InitializeLog(os.Stdout, f)
 
@@ -88,9 +88,13 @@ func main() {
 		listen_address = globals.Arguments["--http-address"].(string)
 	}
 
-	if err = explorerlib.StartServer(logger, endpoint, listen_address); err == nil {
-		for {
-			time.Sleep(time.Second)
-		}
+	// r35 (dero-rft §7 B365, CMD-13): a failed start (daemon unreachable, templates, a port in use) exits 1; it fell off
+	// main with status 0
+	if err = explorerlib.StartServer(logger, endpoint, listen_address); err != nil {
+		fmt.Fprintf(os.Stderr, "explorer: cannot start: %v\n", err)
+		os.Exit(1)
+	}
+	for {
+		time.Sleep(time.Second)
 	}
 }

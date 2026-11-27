@@ -54,7 +54,7 @@ def copy_root(dst):
                 (out / m.parent.name).mkdir(parents=True, exist_ok=True)
                 shutil.copy2(m, out / m.parent.name / 'manifest.json')
         elif src.is_dir():
-            if subprocess.run(['cp', '-cR', str(src), str(out)], capture_output=True).returncode != 0:
+            if subprocess.run(['cp', '-cR', str(src), str(out)], capture_output=True, timeout=1800).returncode != 0:
                 shutil.copytree(src, out)
         else:
             shutil.copy2(src, out)
@@ -113,7 +113,7 @@ def hp1(P):
             continue
         sw = switch_of(txt)
         ex = [f'--exclude={sw[0]}'] if sw else []
-        r = subprocess.run(['git', 'apply', '--check', '--reverse', *ex, '-'], input=txt, text=True, cwd=root, capture_output=True)
+        r = subprocess.run(['git', 'apply', '--check', '--reverse', *ex, '-'], input=txt, text=True, cwd=root, capture_output=True, timeout=900)
         if r.returncode != 0:
             bad.append(f'landed/{n} NOT IN THE TREE: {r.stderr.strip()[:200]}')
     for n, txt in ps.items():
@@ -122,7 +122,7 @@ def hp1(P):
         # the switch hunk is HP3's: its state is judged there (a flipped switch is not an HP1 context failure)
         sw = switch_of(txt)
         ex = [f'--exclude={sw[0]}'] if sw else []
-        r = subprocess.run(['git', 'apply', '--check', *ex, '-'], input=txt, text=True, cwd=root, capture_output=True)
+        r = subprocess.run(['git', 'apply', '--check', *ex, '-'], input=txt, text=True, cwd=root, capture_output=True, timeout=900)
         if r.returncode != 0:
             bad.append(f'{n}: {r.stderr.strip()[:200]}')
     live = sorted(set(ps) - sup)
@@ -215,8 +215,8 @@ def hp5():
             return False, 'clone failed'
         rev = run('git', 'rev-parse', 'HEAD', cwd=ROOT).stdout.strip()
         run('git', 'checkout', '-q', rev, cwd=c)
-        diff = subprocess.run(['git', 'diff', 'HEAD', '--binary'], cwd=ROOT, capture_output=True).stdout
-        if diff and subprocess.run(['git', 'apply', '-'], input=diff, cwd=c, capture_output=True).returncode != 0:
+        diff = subprocess.run(['git', 'diff', 'HEAD', '--binary'], cwd=ROOT, capture_output=True, timeout=300).stdout
+        if diff and subprocess.run(['git', 'apply', '-'], input=diff, cwd=c, capture_output=True, timeout=900).returncode != 0:
             return False, 'working-tree diff did not apply to the clone'
         for f in run('git', 'ls-files', '--others', '--exclude-standard', cwd=ROOT).stdout.split():
             (c / f).parent.mkdir(parents=True, exist_ok=True)

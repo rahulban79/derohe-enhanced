@@ -67,15 +67,32 @@ def step_secs(events):
     return out
 
 
-CF_MAX = 3.0     # the pipeline's CONTENTION_FACTOR_MAX: a budget stretches at most x3 under CPU contention
+# R35 B395 (CR-10): the cap had a second literal here (CF_MAX = 3.0, "the pipeline's CONTENTION_FACTOR_MAX"), so a change
+# of the pipeline's cap left the report stretching budgets by another factor than the hard limit. The one source is
+# fix_build_verify.CONTENTION_FACTOR_MAX, read from its source text (importing the pipeline would run its module code).
+PIPELINE = 'harness/pipeline/fix_build_verify.py'
+CF_MAX_RX = re.compile(r'^CONTENTION_FACTOR_MAX = ([0-9]+(?:\.[0-9]+)?)\b', re.M)
 
 
-def stage_cf(events):
+def cf_max(root=ROOT):
+    """the pipeline's CONTENTION_FACTOR_MAX (its one definition line), or 1.0 when the pipeline file or the line is
+    missing: a budget is never stretched on a guess (fix_build_verify.contention_factor's own rule)."""
+    try:
+        m = CF_MAX_RX.findall((Path(root) / PIPELINE).read_text(encoding='utf-8'))
+    except OSError:
+        return 1.0
+    return float(m[0]) if len(m) == 1 else 1.0
+
+
+def stage_cf(events, cap=None):
     """R34 GT-B122: the contention factor the project stage measured at its start (its INFO contention_factor event),
-    clamped to [1, CF_MAX]; 1.0 when the record has none (records before r30). Pure."""
+    clamped to [1, cap]; 1.0 when the record has none (records before r30). cap (R35 B395): the pipeline's
+    CONTENTION_FACTOR_MAX (cf_max()); the pipeline writes the factor already clamped, so the cap only bounds a forged
+    or hand-edited record, by the same value the hard limit uses. Pure when cap is given."""
+    cap = cf_max() if cap is None else float(cap)
     for o in events:
         if o.get('stage') == 'project' and isinstance(o.get('contention_factor'), (int, float)):
-            return min(CF_MAX, max(1.0, float(o['contention_factor'])))
+            return min(cap, max(1.0, float(o['contention_factor'])))
     return 1.0
 
 
@@ -92,10 +109,11 @@ def over(steps, doc, cf=1.0):
     return sorted(res, key=lambda x: -(x[1] - x[2]))
 
 
-def wall_over(steps, doc):
-    """(total seconds, budget, over?) of the project stage. Pure."""
+def wall_over(steps, doc, cf=1.0):
+    """(total seconds, budget x cf, over?) of the project stage. Pure. R35 B372 (HK-14): the stage wall is judged
+    against the same stretch as its steps (report() passes the stage's contention factor); cf 1.0 is the raw verdict."""
     tot = round(sum(n for _, n in steps), 1)
-    lim = float(doc.get('project_wall_s', 0) or 0)
+    lim = round(float(doc.get('project_wall_s', 0) or 0) * cf, 1)
     return tot, lim, bool(lim and tot > lim)
 
 
@@ -147,6 +165,7 @@ def project_only_pass(event_lists):
 
 ROWS_RX = re.compile(r'r34 \(GT-B57\) rows re-derived by the same rule over (pipeline_\d{8}T\d{6}\.jsonl), '
                      r'(pipeline_\d{8}T\d{6}\.jsonl), (pipeline_\d{8}T\d{6}\.jsonl): (.*?)\.(?: |$)')
+ROW_RX = re.compile(r'(\S+\.py(?: --?[\w-]+| [a-z]+)*) -> (\d+) s')
 
 
 def rows_rederive(records, keys):
@@ -169,26 +188,83 @@ def over_keys(records, doc):
     return sorted({k for ev in records for k, _, _ in over(step_secs(ev), doc)})
 
 
+def rows_groups(doc):
+    """R35 B372 (HK-06): [([record names], {key: budget})] of every row re-derivation note the `_doc` states, oldest
+    first. Each note names ITS records and only the rows those records gave. Pure."""
+    return [([m.group(1), m.group(2), m.group(3)], {k: int(v) for k, v in ROW_RX.findall(m.group(4))})
+            for m in ROWS_RX.finditer(doc.get('_doc', ''))]
+
+
 def rows_from_doc(doc):
-    """r34 (GT-B57): ([record names], {key: budget}) of the row re-derivation the `_doc` states, or ([], {}). Pure."""
-    m = ROWS_RX.search(doc.get('_doc', ''))
-    if not m:
-        return [], {}
-    rows = dict((k, int(v)) for k, v in re.findall(r'(\S+\.py(?: --?[\w-]+| [a-z]+)*) -> (\d+) s', m.group(4)))
-    return [m.group(1), m.group(2), m.group(3)], rows
+    """r34 (GT-B57): ([record names], {key: budget}) of the NEWEST row re-derivation the `_doc` states, or ([], {}).
+    Pure. R35 (HK-06): a doc may hold several notes (rows_groups); this reads the last."""
+    g = rows_groups(doc)
+    return g[-1] if g else ([], {})
+
+
+def note_rows(doc, recs, new):
+    """R35 B372 (HK-06): the `_doc` after a re-derivation of `new` ({key: budget}) over `recs` (record names): the older
+    notes keep their own records and lose only the rows `new` re-derives (a note left with no row is dropped), and one
+    new note names `recs` with exactly `new`. A row is never credited to records that did not measure it. Pure."""
+    text = doc.get('_doc', '')
+
+    def keep(m):
+        rows = {k: v for k, v in ROW_RX.findall(m.group(4)) if k not in new}
+        if not rows:
+            return ''
+        return (f'r34 (GT-B57) rows re-derived by the same rule over {m.group(1)}, {m.group(2)}, {m.group(3)}: '
+                + ', '.join(f'{k} -> {v} s' for k, v in sorted(rows.items())) + '. ')
+    base = re.sub(r'  +', ' ', ROWS_RX.sub(keep, text)).rstrip()
+    note = ('r34 (GT-B57) rows re-derived by the same rule over ' + ', '.join(recs) + ': '
+            + ', '.join(f'{k} -> {b} s' for k, b in sorted(new.items())) + '.')
+    return f'{base} {note}'
 
 
 def report(events, doc):
     """the `over_budget` field the pipeline writes into its project PASS/FAIL event. Pure."""
     st = step_secs(events)
-    tot, lim, wo = wall_over(st, doc)
     # R34 GT-B122 (pipeline run 5l, contention 2.07): the hard step limit already stretches by the stage's contention
     # factor (fix_build_verify step_timeout), the report did not, so load read as a regression. 'over' is judged
     # against budget x cf; 'over_raw' keeps the unstretched overruns visible, never hidden
+    # R35 B372 (HK-14): the stage wall is judged by the same rule (budget x cf); 'wall_over_raw' keeps the raw verdict
     cf = stage_cf(events)
+    tot, lim, wo = wall_over(st, doc, cf)
+    _, lim_raw, wo_raw = wall_over(st, doc)
     return {'steps': len(st), 'wall_s': tot, 'wall_budget_s': lim, 'wall_over': wo, 'contention_factor': cf,
+            'wall_budget_raw_s': lim_raw, 'wall_over_raw': wo_raw,
             'over': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc, cf)], 'unbudgeted': unbudgeted(st, doc),
             'over_raw': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc)]}
+
+
+def read_record(path):
+    """R35 B372 (HK-14): the events of one run record; an unparsable line (the torn last line of a run still appending)
+    is skipped, as kit/restart_cert.read_events does. Raises OSError only."""
+    out = []
+    for line in Path(path).read_text(errors='replace').splitlines():
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(o, dict):
+            out.append(o)
+    return out
+
+
+def finished(events):
+    """R35 B372 (HK-14): the record ran to its end (the pipeline's finish() event: stage 'done', status 'END'). Pure."""
+    return any(o.get('stage') == 'done' and o.get('status') == 'END' for o in events)
+
+
+def newest_finished(paths):
+    """the newest of `paths` (oldest first) whose record has its END event, else None: without --record a live run's
+    half-written record is never the one judged. Reads files."""
+    for p in reversed(list(paths)):
+        try:
+            if finished(read_record(p)):
+                return p
+        except OSError:
+            continue
+    return None
 
 
 def main(argv):
@@ -202,8 +278,10 @@ def main(argv):
     try:
         doc = load(ROOT)
         rec = Path(argv[argv.index('--record') + 1]) if '--record' in argv else \
-            sorted((ROOT / 'harness/loop/runs').glob('pipeline_*.jsonl'))[-1]
-        ev = [json.loads(l) for l in rec.read_text().splitlines() if l.strip()]
+            newest_finished(sorted((ROOT / 'harness/loop/runs').glob('pipeline_*.jsonl')))
+        if rec is None:
+            raise IndexError('no finished pipeline record (a run END event)')
+        ev = read_record(rec)
     except (OSError, ValueError, IndexError) as e:
         print(f'stepbudget: unreadable ({type(e).__name__}: {e})')
         return 2
@@ -275,16 +353,12 @@ def rows_main(argv):
     except KeyError as e:
         print(f'stepbudget: {e}')
         return 2
-    _, old_rows = rows_from_doc(doc)
-    rows = dict(old_rows, **new)
     steps = dict(doc.get('steps') or {})
     for k, b in new.items():
         print(f"ROW {k}: {steps.get(k, 'none')} -> {b} s")
         steps[k] = b
-    note = ('r34 (GT-B57) rows re-derived by the same rule over ' + ', '.join(p.name for p in recs) + ': '
-            + ', '.join(f'{k} -> {b} s' for k, b in sorted(rows.items())) + '.')
-    base = ROWS_RX.sub('', doc.get('_doc', '')).rstrip()
-    out = dict(doc, _doc=f'{base} {note}', steps=dict(sorted(steps.items())))
+    # R35 B372 (HK-06): one note per re-derivation (note_rows); the old rows stay with the records that measured them
+    out = dict(doc, _doc=note_rows(doc, [p.name for p in recs], new), steps=dict(sorted(steps.items())))
     out = {'_doc': out.pop('_doc'), **out}
     if '--write' in argv:
         (ROOT / BUDGETS).write_text(json.dumps(out, indent=1, sort_keys=False) + '\n')

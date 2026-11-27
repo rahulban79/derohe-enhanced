@@ -105,7 +105,8 @@ def kats(m):
             rc = m.main(['--record', str(world()), '--daemon', N2])
         o = json.loads(so.getvalue())
         ok = (rc == 0 and log and all(d == N2 for _, d in log) and any(x == 'DERO.GetBlock' for x, _ in log)
-              and metrics == [f'http://{N2}/metrics'] and o.get('daemon') == {'rpc': N2, 'floor': 7930057})
+              and metrics == [f'http://{N2}/metrics'] and o.get('daemon') == {'rpc': N2, 'floor': 7930057, 'mixed': False,   # R35 GT-B132
+              'pinned': True, 'reads_by_node': {}, 'reads_failed': 0, 'single_source': True})
         return ok, (rc, sorted({d for _, d in log}), metrics, o.get('daemon'))
     out.append(('D2',) + tuple(guard(d2)))
 

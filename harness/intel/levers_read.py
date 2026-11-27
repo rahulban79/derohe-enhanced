@@ -29,7 +29,6 @@ Read-only: the logs only (no RPC, no getwork, no P2P).
 KAT: harness/kat/test_levers_read_r30.py.
 """
 import datetime, importlib.util, json, math, re, statistics, sys
-import os
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -47,7 +46,7 @@ HO = _load('ho_levers', HERE / 'hashrate_objective.py')
 MI = _load('mi_levers', HERE / 'miner_intel.py')
 BLOCK = 20                     # TOTAL lines per block mean (5 min at 15 s): the noise estimate over autocorrelated lines
 GEOM_M = 'GPU split mode ACTIVE'
-DEROD_LOG = Path(os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '/logs/derod.log')
+DEROD_LOG = Path.home() / 'dero-data/logs/derod.log'
 
 
 def runs_of(recs):

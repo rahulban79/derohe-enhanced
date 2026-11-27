@@ -57,8 +57,8 @@ import (
 //import "github.com/gorilla/websocket"
 //import "github.com/mafredri/cdp/rpcc"
 
-// this global variable should be within wallet structure
-var Connected bool = false
+// r35 B359: the connection flag (was the plain exported bool Connected, a data race) is IsConnected /
+// setConnected in r35_daemon_client.go
 
 var daemon_height int64
 var daemon_topoheight int64
@@ -149,7 +149,7 @@ func test_connectivity() (err error) {
 	// Issue a call with a response.
 	if err = rpc_client.Call("DERO.Echo", []string{"hello", "world"}, &result); err != nil {
 		logger.V(1).Error(err, "DERO.Echo Call failed:")
-		Connected = false
+		setConnected(false)
 		return
 	}
 	//fmt.Println(result)
@@ -158,7 +158,7 @@ func test_connectivity() (err error) {
 	// Issue a call with a response.
 	if err = rpc_client.Call("DERO.GetInfo", nil, &info); err != nil {
 		logger.V(1).Error(err, "DERO.GetInfo Call failed:")
-		Connected = false
+		setConnected(false)
 		return
 	}
 
@@ -272,7 +272,7 @@ func (cli *Client) rpc() *jrpc2.Client {
 
 // returns whether wallet was online some time ago
 func (w *Wallet_Memory) IsDaemonOnlineCached() bool {
-	return Connected
+	return IsConnected()
 }
 
 // currently process url  with compatibility for older ip address
@@ -321,7 +321,7 @@ func (w *Wallet_Memory) Sync_Wallet_Memory_With_Daemon_internal(scid crypto.Hash
 
 			//fmt.Printf("data '%s' previous '%s' scid %s\n", w.account.Balance_Result[scid].Data, previous, scid)
 			if w.getEncryptedBalanceresult(scid).Data != previous {
-				b := w.DecodeEncryptedBalance_Memory(e, w.account.Balance[scid]) // try to decode balance
+				b := w.DecodeEncryptedBalance_SCID(scid, e, w.account.Balance[scid]) // try to decode balance
 
 				// Call all listeners registered
 				// TODO scid
@@ -398,7 +398,7 @@ func (w *Wallet_Memory) SendTransaction(tx *transaction.Transaction) (err error)
 	var result rpc.SendRawTransaction_Result
 
 	if err := rpc_client.Call("DERO.SendRawTransaction", params, &result); err != nil {
-		return err
+		return classify_send_error(tx.GetHash().String(), err) // r35 B360: a timeout after the send is ambiguous
 	}
 
 	if result.Status == "OK" {
@@ -564,16 +564,40 @@ func (w *Wallet_Memory) GetEncryptedBalanceAtTopoHeight(scid crypto.Hash, topohe
 
 // the decoded value is a pure function of (ciphertext, wallet secret), so it
 // is memoised per wallet; a history sync decodes the same ciphertext 2-4 times
+//
+// It decodes a DERO balance (bounded by MAX_DECODABLE_BALANCE); DecodeEncryptedBalance_SCID decodes a balance of scid.
 func (w *Wallet_Memory) DecodeEncryptedBalance_Memory(el *crypto.ElGamal, hint uint64) (balance uint64) {
+	var zero crypto.Hash
+	return w.DecodeEncryptedBalance_SCID(zero, el, hint)
+}
+
+// DecodeEncryptedBalance_SCID is DecodeEncryptedBalance_Memory for a balance of scid: the r35 B302 bound applies to
+// DERO only (decode_bound; a token has no supply bound).
+func (w *Wallet_Memory) DecodeEncryptedBalance_SCID(scid crypto.Hash, el *crypto.ElGamal, hint uint64) (balance uint64) {
+	balance, derr := w.DecodeEncryptedBalance_Checked(scid, el, hint)
+	if derr != nil { // r35 B302 (WA-05): 0, not cached; DecodeEncryptedBalance_Checked returns the error
+		logger.Error(derr, "balance could not be decoded (bounded search exhausted)")
+		return 0
+	}
+	return balance
+}
+
+// DecodeEncryptedBalance_Checked is DecodeEncryptedBalance_SCID with the bounded search's failure as an error
+// (r35 B302, WA-05): a ciphertext of no DERO balance up to MAX_DECODABLE_BALANCE (a faulty or hostile daemon) used to
+// spin up to lookupMaxWorkers cores for ever.
+func (w *Wallet_Memory) DecodeEncryptedBalance_Checked(scid crypto.Hash, el *crypto.ElGamal, hint uint64) (uint64, error) {
 	key := string(el.Serialize())
 	if v, ok := w.syncstate.getDecoded(key); ok {
-		return v
+		return v, nil
 	}
 	var balance_point bn256.G1
 	balance_point.Add(el.Left, new(bn256.G1).Neg(new(bn256.G1).ScalarMult(el.Right, w.account.Keys.Secret.BigInt())))
-	balance = Balance_lookup_table.Lookup(&balance_point, hint)
+	balance, err := Balance_lookup_table.LookupCheckedMax(&balance_point, hint, decode_bound(scid))
+	if err != nil {
+		return 0, err
+	}
 	w.syncstate.putDecoded(key, balance)
-	return balance
+	return balance, nil
 }
 
 func (w *Wallet_Memory) GetDecryptedBalanceAtTopoHeight(scid crypto.Hash, topoheight int64, accountaddr string) (balance uint64, noncetopo uint64, err error) {
@@ -582,7 +606,10 @@ func (w *Wallet_Memory) GetDecryptedBalanceAtTopoHeight(scid crypto.Hash, topohe
 		return 0, 0, err
 	}
 
-	return w.DecodeEncryptedBalance_Memory(encrypted_balance, 0), noncetopo, nil
+	if balance, err = w.DecodeEncryptedBalance_Checked(scid, encrypted_balance, 0); err != nil { // r35 B302
+		return 0, 0, err
+	}
+	return balance, noncetopo, nil
 }
 
 // sync history of wallet from blockchain
@@ -826,8 +853,8 @@ func (w *Wallet_Memory) synchistory_block(scid crypto.Hash, topo int64) (err err
 
 	EWData := fmt.Sprintf("%x", current_balance_e.Serialize())
 
-	previous_balance = w.DecodeEncryptedBalance_Memory(previous_balance_e, 0)
-	current_balance = w.DecodeEncryptedBalance_Memory(current_balance_e, 0)
+	previous_balance = w.DecodeEncryptedBalance_SCID(scid, previous_balance_e, 0)
+	current_balance = w.DecodeEncryptedBalance_SCID(scid, current_balance_e, 0)
 
 	// we can skip some check if both balances are equal ( means we are ring members in this block)
 	// this check will also fail if we total spend == total receivein the block
@@ -899,7 +926,7 @@ func (w *Wallet_Memory) synchistory_block(scid crypto.Hash, topo int64) (err err
 					continue
 				}
 
-				previous_balance = w.DecodeEncryptedBalanceNow(previous_balance_e_tx)
+				previous_balance = w.DecodeEncryptedBalance_SCID(scid, previous_balance_e_tx, w.account.Balance_Mature)
 
 				for j := 0; j < int(tx.Payloads[t].Statement.RingSize); j++ { // first fill in all the ring members
 
@@ -943,7 +970,7 @@ func (w *Wallet_Memory) synchistory_block(scid crypto.Hash, topo int64) (err err
 
 						previous_balance_e_tx = new(crypto.ElGamal).Deserialize(changed_balance_e.Serialize())
 
-						changed_balance := w.DecodeEncryptedBalance_Memory(changed_balance_e, previous_balance)
+						changed_balance := w.DecodeEncryptedBalance_SCID(scid, changed_balance_e, previous_balance)
 
 						//fmt.Printf("%d changed_balance %d previous_balance %d len payload %d\n", t, changed_balance, previous_balance, len(tx.Payloads[t].RPCPayload))
 
@@ -1205,7 +1232,7 @@ func (w *Wallet_Memory) synchistory_block(scid crypto.Hash, topo int64) (err err
 		}
 	}
 
-	previous_balance = w.DecodeEncryptedBalance_Memory(previous_balance_e, 0)
+	previous_balance = w.DecodeEncryptedBalance_SCID(scid, previous_balance_e, 0)
 	coinbase_reward := current_balance - (previous_balance - total_sent + total_received)
 
 	//fmt.Printf("ht %d coinbase_reward %d   curent balance %d previous_balance %d sent %d received %d\n", bl.Height, coinbase_reward, current_balance, previous_balance, total_sent, total_received)

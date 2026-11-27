@@ -358,7 +358,7 @@
    "what": "gas estimate RPC runs the simulator with the request's fees (r34: the fee is the storage-gas limit, as on chain), reports gas only",
    "formula": "GetGasEstimate -> SCInstall/RunSC(..., p.Fees)",
    "file": "cmd/derod/rpc/rpc_dero_estimategas.go",
-   "line": 169,
+   "line": 184,
    "quote": "if result.GasCompute, result.GasStorage, err = s.RunSC(incoming_values, p.SC_RPC, signer, p.Fees); err != nil {"
   },
   {

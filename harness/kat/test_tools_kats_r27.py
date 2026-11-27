@@ -326,7 +326,7 @@ def clone_tree(dst):
     """an APFS clone (cp -c) of harness/ (+ __pycache__ dropped) under dst; the KATs read and write only there"""
     dst = Path(dst)
     dst.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run(['cp', '-cR', str(HARNESS), str(dst / 'harness')], capture_output=True, text=True)
+    r = subprocess.run(['cp', '-cR', str(HARNESS), str(dst / 'harness')], capture_output=True, text=True, timeout=1800)
     if r.returncode != 0:
         shutil.copytree(HARNESS, dst / 'harness', symlinks=True)
     for p in sorted((dst / 'harness').rglob('__pycache__'), reverse=True):

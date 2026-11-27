@@ -95,10 +95,11 @@ def cr1(m):
     doc = analyse(m, cap)
     g = G(doc)
     bad = {k: d['grade'] for k, d in g.items() if d['grade'] != 'NORMAL'}
+    bad.pop('D21-emission-auditor', None) if bad.get('D21-emission-auditor') == 'NO-DATA' else None   # R35: no emission series here
     k = doc['kpis']
     props = [p['id'] for p in doc['proposals']]
     old = [p['id'] for p in analyse(m, base)['proposals']]
-    ok = (len(g) == 20 and not bad and k['fees_total'] == 127 and k['fee_blocks'] == 2 and k['fees_unknown_blocks'] == 0
+    ok = (len(g) == 21 and not bad and k['fees_total'] == 127 and k['fee_blocks'] == 2 and k['fees_unknown_blocks'] == 0
           and k['arrival_source'] == 'rpc first_seen_ms' and k['alt_blocks_rpc'] == 0 and k['finality_lifetime_reorgs'] == 5
           and k['finality_lifetime_starts'] == 2 and k['peers_connected'] == 12 and k['unresolved_miniblocks_header'] == 0
           and k['consensus_stats'] == 'served' and props == [] and old == ['CO24-C1', 'CO24-C2', 'CO24-C3', 'CO24-C5', 'CO24-C6', 'CO24-C7'])
@@ -265,14 +266,14 @@ MUTATIONS = [
     ('CR1', "    if not lifetime:", "    if True:", 'CO24-C6 proposed on a node that persists the monitor'),
     ('CR1', "        k['unresolved_miniblocks_header'] = sum(1 for h in H for x in (h.get('miners') or [])[:regular] if x == 'unknown')",
      "        k['unresolved_miniblocks_header'] = 'blind'", 'header slots never read'),
-    ('CR8', "'integrator_only_final_share', 'top3_final_share', 'peers_connected',", "'integrator_only_final_share', 'top3_final_share',",
+    ('CR8', "    'peers_connected': 'point', 'peers_below_v3': 'point', 'peer_versions': 'point',\n", "",
      'the peer census left out of the series'),
     ('CR9', "| {'blocks': [{'hash': (b.get('hash') or '')[:16], 'height': b.get('height')} for b in alt.get('blocks') or []]},",
      "| {'blocks': alt.get('blocks') or []},", 'full alt records (first-seen, local flag) copied into the capture'),
     ('CR9', "        return None if (", "        return {'error': msg} if (", 'a pre-r25 node reads as an error, not as absent'),
     ('CR10', "MAY_BE_NODATA = ('D02-ts-future', 'D03-ts-forward', 'D09-late-release', 'D17-this-node', 'D20-alt-blocks')",
      "MAY_BE_NODATA = ('D02-ts-future', 'D03-ts-forward', 'D09-late-release', 'D17-this-node')", 'G26 fails every pre-r25 capture'),
-    ('CR10', "'D17-this-node', 'D18-cadence', 'D19-collective-final', 'D20-alt-blocks')", "'D17-this-node', 'D18-cadence', 'D20-alt-blocks')",
+    ('CR10', "'D17-this-node', 'D18-cadence', 'D19-collective-final', 'D20-alt-blocks',", "'D17-this-node', 'D18-cadence', 'D20-alt-blocks',",
      'G26 does not require D19'),
 ]
 

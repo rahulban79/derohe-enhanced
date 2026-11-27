@@ -281,7 +281,7 @@ def tree_pycache(root):
 
 
 def _clone(src, dst):
-    r = _subprocess.run(['cp', '-cR', str(src), str(dst)], capture_output=True, text=True)
+    r = _subprocess.run(['cp', '-cR', str(src), str(dst)], capture_output=True, text=True, timeout=1800)
     if r.returncode != 0:
         _shutil.copytree(src, dst, symlinks=True)
 

@@ -25,6 +25,8 @@ import "net"
 import "sync"
 import "time"
 import "errors"
+import "sort"
+import "strings"
 
 //import "sort"
 import "path/filepath"
@@ -240,29 +242,56 @@ func IsAddressInBanList(address string) bool {
 	ban_mutex.Lock()
 	defer ban_mutex.Unlock()
 
+	banned := false
+	// if it's a subnet or direct ip, do instant check
+	if _, ok := ban_map[address]; ok {
+		banned = true
+	} else if ip := net.ParseIP(address); ip != nil { // user provided a valid ip parse and check subnet
+		banned = ban_index_contains_locked(ip)
+	}
+	if !banned {
+		return false
+	}
 	// any i which cannot be banned should never be banned
 	// this list contains any seed nodes/exclusive nodes/proirity nodes
 	// these are never banned
 	// (upstream returned true here, i.e. reported a never-ban entry as BANNED: --add-priority-node=1.2.3.4 given
-	// without a port made every inbound connection from that node be refused. Seeds are listed as ip:port while
-	// callers pass a bare IP, so the inversion only bit entries written without a port.)
-	for i := range nonbanlist {
-		if address == nonbanlist[i] {
-			return false
-		}
-	}
-
-	// if it's a subnet or direct ip, do instant check
-	if _, ok := ban_map[address]; ok {
+	// without a port made every inbound connection from that node be refused.)
+	// r35 (B352, P2P-04): before r35 the exemption compared the bare IP callers pass with nonbanlist entries, which
+	// are "ip:port" for every seed, so it never matched and a v2-guard or unattributed ban of a seed or priority node
+	// stopped us dialling it. never_ban compares hosts. Operator bans (the console) still apply to a never-ban node:
+	// the operator's own decision (the two-node playbook bans seeds in node 1 on purpose).
+	if !never_ban(address) {
 		return true
 	}
+	return operator_ban_covers_locked(address)
+}
 
-	ip := net.ParseIP(address) // user provided a valid ip parse and check subnet
-	if ip != nil {
-		return ban_index_contains_locked(ip)
+// operator_ban_covers_locked reports whether an operator (console) ban entry is address itself or a subnet holding it.
+// Called for never-ban addresses only (a handful), so the scan is bounded by the operator's own entries in practice.
+func operator_ban_covers_locked(address string) bool {
+	ip := net.ParseIP(address)
+	for k := range ban_map {
+		if ban_meta[k].Source != BAN_SOURCE_OPERATOR {
+			continue
+		}
+		if k == address {
+			return true
+		}
+		if _, n, err := net.ParseCIDR(k); err == nil && ip != nil && n.Contains(ip) {
+			return true
+		}
+		if ip != nil && net.ParseIP(k) != nil && net.ParseIP(k).Equal(ip) {
+			return true
+		}
 	}
 	return false
 }
+
+// ErrNeverBan refuses an automatic ban of a seed, priority or exclusive node (r35, B352).
+var ErrNeverBan = errors.New("seed/priority/exclusive node: never banned automatically")
+
+var bans_refused_never_ban = metrics.Set.NewCounter("p2p_bans_refused_never_ban_total")
 
 // r23c (p2psec): the subnet check is an index, not a scan.
 //
@@ -436,6 +465,15 @@ func Ban_Address_Reason(address string, ban_seconds uint64, source, reason strin
 	if err != nil {
 		return
 	}
+	// r35 (B352, P2P-04): the comment above was not implemented. Automatic sources (score, v2 guard, unattributed)
+	// never ban a never-ban host; an operator ban is placed (the operator's decision) with a warning.
+	if never_ban(address) {
+		if source != BAN_SOURCE_OPERATOR {
+			bans_refused_never_ban.Inc()
+			return ErrNeverBan
+		}
+		logger.Info("operator ban of a seed/priority/exclusive node: placed as asked", "address", address)
+	}
 
 	//logger.Warnf("%s banned for %d secs", address, ban_seconds)
 	_, existed := ban_map[address]
@@ -466,15 +504,51 @@ func Peer_Ban_Internal(address string, ban_seconds uint64) (err error){
 
 // unban a peer for specific time
 func UnBan_Address(address string) (err error) {
-	if !IsAddressInBanList(address) {
-		return fmt.Errorf("Address \"%s\" not found in ban list", address)
-	}
+	_, _, err = UnBan_Address_Key(address)
+	return
+}
+
+// UnBan_Address_Key removes the ban entry for address and reports the key it removed and any subnet entries that
+// still cover it (r35, B352, P2P-05). Before r35 an address inside a banned subnet passed the IsAddressInBanList gate,
+// the exact-key delete removed nothing, and the console printed "successful" while the peer stayed refused.
+// The entry is the key exactly as given, else its canonical form (ParseAddress, as Ban_Address_Reason stores it).
+// An address banned only through a covering subnet is an error naming those subnets; nothing is removed.
+func UnBan_Address_Key(address string) (removed string, still_covered []string, err error) {
 	ban_mutex.Lock()
 	defer ban_mutex.Unlock()
-	logger.Info("unbanned", "address", address)
-	delete(ban_map, address)
-	delete(ban_meta, address) // r25
+	if _, ok := ban_map[address]; ok {
+		removed = address
+	} else if _, canon, perr := ParseAddress(address); perr == nil {
+		if _, ok := ban_map[canon]; ok {
+			removed = canon
+		}
+	}
+	if removed == "" {
+		if covering := ban_covering_keys_locked(address); len(covering) > 0 {
+			return "", covering, fmt.Errorf("Address \"%s\" is not banned by itself but inside banned subnet(s) %s: unban the subnet", address, strings.Join(covering, ", "))
+		}
+		return "", nil, fmt.Errorf("Address \"%s\" not found in ban list", address)
+	}
+	logger.Info("unbanned", "address", removed)
+	delete(ban_map, removed)
+	delete(ban_meta, removed) // r25
 	ban_gen++                 // r23c
+	still_covered = ban_covering_keys_locked(removed)
+	return
+}
+
+// ban_covering_keys_locked lists the subnet keys of ban_map that contain address (sorted).
+func ban_covering_keys_locked(address string) (keys []string) {
+	ip := net.ParseIP(address)
+	if ip == nil {
+		return nil
+	}
+	for k := range ban_map {
+		if _, n, err := net.ParseCIDR(k); err == nil && n.Contains(ip) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
 	return
 }
 

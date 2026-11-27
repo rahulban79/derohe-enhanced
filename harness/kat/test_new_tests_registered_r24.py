@@ -66,17 +66,37 @@ def opt_in(body_lines):
     return 'os.Getenv(' in head and 't.Skip' in head
 
 
+# R35 (B382): a file behind a custom build tag (//go:build r35race) is not built by `go test` without -tags, so its
+# tests are opt-in like the env-gated ones (S3 selecting one would select nothing: the flaky stage read it broken)
+STD_TAGS = {'race', 'cgo', 'gc', 'gccgo', 'unix', 'ignore', 'darwin', 'linux', 'windows', 'freebsd', 'openbsd', 'netbsd',
+            'js', 'wasm', 'wasip1', 'android', 'ios', 'plan9', 'solaris', 'illumos', 'aix', 'dragonfly', 'amd64', 'arm64',
+            'arm', '386', 's390x', 'ppc64', 'ppc64le', 'mips', 'mipsle', 'mips64', 'mips64le', 'riscv64', 'loong64'}
+
+
+def tag_gated(text):
+    """True when the file's //go:build line needs a tag `go test` never sets by itself (a positive non-standard one).
+    Pure."""
+    for l in text.splitlines():
+        if l.startswith('package '):
+            return False
+        if l.startswith('//go:build '):
+            toks = re.findall(r'(!?)([A-Za-z_][\w.]*)', l[len('//go:build '):])
+            return any(not neg and t not in STD_TAGS and not t.startswith('go1') for neg, t in toks)
+    return False
+
+
 def round_funcs(prefix, with_opt_in=False):
     """{pkg: [names]} of func Test<prefix>* / Fuzz<prefix>* in the working tree (tracked or not, vendor aside); with
     with_opt_in, also {pkg: [names]} of the opt-in ones (which are left out of the first map)"""
     out = subprocess.run(['git', 'grep', '-n', '--untracked', '-E', rf'^func (Test|Fuzz){prefix}[A-Za-z0-9_]*\(', '--',
-                          '*.go', ':!vendor'], cwd=ROOT, capture_output=True, text=True).stdout
+                          '*.go', ':!vendor'], cwd=ROOT, capture_output=True, text=True, timeout=300).stdout
     d, oi = {}, {}
     for l in out.splitlines():
         f, ln, rest = l.split(':', 2)
         name = re.match(r'func (\w+)\(', rest).group(1)
-        lines = (ROOT / f).read_text(errors='replace').splitlines()[int(ln):]
-        (oi if opt_in(lines) else d).setdefault('./' + f.rsplit('/', 1)[0] + '/', []).append(name)
+        txt = (ROOT / f).read_text(errors='replace')
+        lines = txt.splitlines()[int(ln):]
+        (oi if opt_in(lines) or tag_gated(txt) else d).setdefault('./' + f.rsplit('/', 1)[0] + '/', []).append(name)
     return (d, oi) if with_opt_in else d
 
 
@@ -93,9 +113,9 @@ def unregistered(funcs, new_tests):
 def all_funcs():
     """r29 (B168): {pkg: {every func Test*/Fuzz* name}} in the working tree (tracked or not, vendor aside)."""
     out = subprocess.run(['git', 'grep', '-h', '-n', '--untracked', '-E', r'^func (Test|Fuzz)[A-Za-z0-9_]*\(', '--', '*.go', ':!vendor'],
-                         cwd=ROOT, capture_output=True, text=True).stdout
+                         cwd=ROOT, capture_output=True, text=True, timeout=300).stdout
     g = subprocess.run(['git', 'grep', '-l', '--untracked', '-E', r'^func (Test|Fuzz)[A-Za-z0-9_]*\(', '--', '*.go', ':!vendor'],
-                       cwd=ROOT, capture_output=True, text=True).stdout.split()
+                       cwd=ROOT, capture_output=True, text=True, timeout=300).stdout.split()
     d = {}
     for f in g:
         for m in re.finditer(r'^func ((?:Test|Fuzz)\w*)\(', (ROOT / f).read_text(errors='replace'), re.M):
@@ -156,6 +176,9 @@ def nt2(base):
 
 KATS = [('NT1', nt1), ('NT2', nt2)]
 MUTATIONS = [
+    ('NT1', FBV, "    './blockchain/': 'TestR35ProofBoundCoversCalcSupplyLimit|",
+     "    './blockchain/mempool/': 'TestR35HouseKeepingHeightRace',\n    './blockchain/': 'TestR35ProofBoundCoversCalcSupplyLimit|",
+     'R35 B382: the build-tagged race demonstration registered (S3 selects a test go test never builds)'),
     ('NT1', FBV, "        './p2p/': 'TestR24", "        './p2pX/': 'TestR24", 'the r24 p2p tests registered under a wrong package'),
     ('NT1', FBV, "'TestR24AggregateShortfallNotScored|", "'", 'one r24 test dropped from NEW_TESTS'),
     ('NT1', FBV, "        './glue/txcanon/': 'TestR24AdmitRunsTxpolicy',\n",

@@ -126,8 +126,31 @@ func GetOffsetP2P() time.Duration {
 }
 
 var Cron = cron.New(cron.WithChain(
-	cron.Recover(Logger), // or use cron.DefaultLogger
+	CronRecover, // r35: late-binding logger and a counter (cron.Recover(Logger) captured logr.Discard at init)
 ))
+
+// CRON_PANIC_SERIES counts the panics CronRecover recovered; it is a recovered_panics_total series, so GetSyncInfo's
+// recovered_panics_total (cmd/derod/rpc sum_recovered, by prefix) includes it.
+const CRON_PANIC_SERIES = `recovered_panics_total{level="cron"}`
+
+func init() { metrics.Set.GetOrCreateCounter(CRON_PANIC_SERIES) } // on /metrics at 0 from the start, not lazily
+
+// CronRecover recovers a panic in a cron job, counts it and logs it with the stack through the globals.Logger of the
+// moment of the panic. r35 (dero-rft §7 B364, GL35-02): Cron was built with cron.Recover(Logger) at package-var
+// init, when Logger is still logr.Discard() (InitializeLog replaces it later; the wrapper keeps the old value), so a
+// panic in a p2p or mempool cron job (the syncroniser, ping_loop, stuck_peer_sweep, chunks_clean_up, ...) was
+// recovered with no log line and no counter.
+func CronRecover(j cron.Job) cron.Job {
+	return cron.FuncJob(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				metrics.Set.GetOrCreateCounter(CRON_PANIC_SERIES).Inc()
+				Logger.Error(fmt.Errorf("%v", r), "cron job panicked (recovered)", "stack", string(debug.Stack()))
+			}
+		}()
+		j.Run()
+	})
+}
 
 var Dialer proxy.Dialer = proxy.Direct // for proxy and direct connections
 // all outgoing connections , including DNS requests must be made using this

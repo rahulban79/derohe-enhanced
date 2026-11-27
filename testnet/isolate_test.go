@@ -125,3 +125,76 @@ func TestR34ReservedCoversConfigDefaults(t *testing.T) {
 		}
 	}
 }
+
+// R35 GT-B135(c) (TN-08): node 2, the shadow derod, the playbook sim chain and every playbook wallet range are reserved,
+// so no plan (nor any exclusive peer) can take one of them
+func TestR35ReservedCoversHostServices(t *testing.T) {
+	for _, p := range []int{20100, 20101, 20102, 21011, 40100, 40102, 41011, 47100, 47102, 47180,
+		47200, 47209, 47250, 47299, 47600, 47650, 47699, 47800, 47899} {
+		if _, ok := ReservedPorts[p]; !ok {
+			t.Errorf("port %d not reserved", p)
+		}
+		if _, err := Plan("/tmp/a", 1, p); err == nil {
+			t.Errorf("Plan accepted first port %d", p)
+		}
+	}
+	for _, p := range []int{47500, 47529, 47300, 47599} { // the default plan stays legal
+		if _, ok := ReservedPorts[p]; ok {
+			t.Errorf("port %d reserved: the default gt-testnet plan would be refused", p)
+		}
+	}
+	if _, err := Plan("/tmp/a", 3, 47500); err != nil {
+		t.Errorf("the 3-node default plan is refused: %v", err)
+	}
+}
+
+// R35 GT-B134 (measured: a 3-node loopback mesh peered one pair, derod keeps one connection per remote IP): the star
+// plan makes node0 the only dialer, node1 on [::1], the leaves dial only their own sink, and every argv stays isolated
+func TestR35PlanStarDistinctRemoteIPs(t *testing.T) {
+	nodes, err := PlanStar("/tmp/gt-testnet-s", 3, 47500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nodes[1].P2P != "[::1]:47511" || nodes[2].P2P != "127.0.0.1:47521" {
+		t.Fatalf("star p2p binds %s %s", nodes[1].P2P, nodes[2].P2P)
+	}
+	hub := strings.Join(Argv(nodes, 0), " ")
+	if !strings.Contains(hub, "--add-exclusive-node=[::1]:47511") || !strings.Contains(hub, "--add-exclusive-node=127.0.0.1:47521") {
+		t.Fatalf("the hub does not dial both leaves: %s", hub)
+	}
+	for i := 1; i < 3; i++ {
+		a := Argv(nodes, i)
+		ex, _ := flagValues(a, "--add-exclusive-node")
+		if len(ex) != 1 || ex[0] != nodes[i].Sink {
+			t.Fatalf("leaf %d dials %v, want only its sink %s", i, ex, nodes[i].Sink)
+		}
+	}
+	for i := range nodes {
+		if p := Check(Argv(nodes, i), Env()); len(p) > 0 {
+			t.Fatalf("star node %d not isolated: %v", i, p)
+		}
+	}
+	for _, n := range []int{1, MaxStarNodes + 1} {
+		if _, err := PlanStar("/tmp/gt-testnet-s", n, 47500); err == nil {
+			t.Errorf("PlanStar accepted %d nodes", n)
+		}
+	}
+}
+
+// R35 GT-B135(c) (verifier): a plan, a check and the gt-testnet commands refuse node 2's live mainnet store, as they
+// refuse dero-data; a sibling named data elsewhere stays allowed
+func TestR35ForbiddenDirNode2Store(t *testing.T) {
+	for _, d := range []string{"/srv/persist/node2/data", "/srv/persist/node2/data/node0"} {
+		if ForbiddenDir(d) == "" {
+			t.Fatalf("ForbiddenDir(%q) allowed node 2's store", d)
+		}
+		if _, err := Plan(d, 1, 47500); err == nil {
+			t.Fatalf("Plan under %q accepted", d)
+		}
+	}
+	for _, d := range []string{"/srv/persist/node2", "/srv/persist/node2/logs", "/srv/gt-testnet/data", "/srv/node2data"} {
+		if why := ForbiddenDir(d); why != "" {
+			t.Fatalf("ForbiddenDir(%q) refused: %s", d, why)
+		}
+	}
+}

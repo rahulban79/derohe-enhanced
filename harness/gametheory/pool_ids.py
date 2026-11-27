@@ -194,12 +194,12 @@ def import_git(rev, network, home=None, root=ROOT):
     """the full scids / tags of the pool records at git `rev` -> <home>/pool_ids_<network>.json (0600); returns the
     counts. Reads git objects only."""
     names = subprocess.run(['git', '-C', str(root), 'ls-tree', '--name-only', rev, 'harness/runtime/'],
-                           capture_output=True, text=True, check=True).stdout.split()
+                           capture_output=True, text=True, check=True, timeout=300).stdout.split()
     sc, tg = set(), {}
     for n in names:
         if not re.fullmatch(rf'harness/runtime/gt_pool_{network}_2\d{{7}}T\d{{6}}\.json', n):
             continue
-        d = json.loads(subprocess.run(['git', '-C', str(root), 'show', f'{rev}:{n}'], capture_output=True, text=True, check=True).stdout)
+        d = json.loads(subprocess.run(['git', '-C', str(root), 'show', f'{rev}:{n}'], capture_output=True, text=True, check=True, timeout=300).stdout)
         a, b = candidates(network, home='/nonexistent', records=[d])
         sc |= a
         for w, ts in b.items():

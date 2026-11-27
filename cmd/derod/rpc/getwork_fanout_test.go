@@ -14,6 +14,7 @@ import (
 	stdtls "crypto/tls"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"sort"
@@ -240,12 +241,24 @@ func drain_miners(t testing.TB) {
 	}
 }
 
-// fanout_port: GETWORK_FANOUT_PORT, else a loopback port in 26900..26989.
+// fanout_port: GETWORK_FANOUT_PORT, else a free loopback port the kernel picks.
+// r35 (D-44, pipeline run 10 S4): it was 26900 + now%90; two go_mutate scratch worktrees running this test at once
+// drew the same port ("bind: address already in use"), which read as a red unmutated control.
 func fanout_port() int {
 	if p, err := strconv.Atoi(os.Getenv("GETWORK_FANOUT_PORT")); err == nil {
 		return p
 	}
-	return 26900 + int(time.Now().UnixNano()%90)
+	return free_loopback_port()
+}
+
+// free_loopback_port asks the kernel for an unused loopback TCP port (listen on :0, read it, close).
+func free_loopback_port() int {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
 }
 
 func TestR23GetworkFanoutBench(t *testing.T) {

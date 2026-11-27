@@ -236,6 +236,8 @@ func json_rpc_handler(w http.ResponseWriter, req *http.Request) {
 			write_method_not_found(w)
 			return
 		}
+		serve_remote_bridge(w, req, ip) // r35: guard off, the handler still knows its caller is remote
+		return
 	}
 	translate_http_to_jsonrpc_and_vice_versa(w, req)
 }

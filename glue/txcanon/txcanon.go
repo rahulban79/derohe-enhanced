@@ -38,6 +38,7 @@ import (
 	"math/bits"
 
 	"github.com/deroproject/derohe/cryptography/bn256"
+	"github.com/deroproject/derohe/glue/dvmscreen"
 	"github.com/deroproject/derohe/glue/txpolicy"
 	"github.com/deroproject/derohe/metrics"
 	"github.com/deroproject/derohe/transaction"
@@ -87,18 +88,43 @@ var regRejected = metrics.Set.NewCounter("tx_registration_noncanonical_rejected_
 
 // registration_canonical reports whether a REGISTRATION tx carries the canonical encoding of its key and S < Order.
 // Other tx types pass.
-func registration_canonical(tx *transaction.Transaction) bool {
+func registration_canonical(tx *transaction.Transaction) bool { return registration_class(tx) == "" }
+
+// The classes of a non-canonical registration (R35 B380, finding CPT35-02), in the order registration_class tests
+// them. "identity" is the x >= P class: the key decodes without error to the point at infinity (r22), so the
+// registration signature binds no secret key (finding CPT35-01, a disclosure fact; consensus accepts it in a block).
+const (
+	RegUndecodable = "undecodable" // the key bytes do not decode (IsRegistrationValid refuses it as well)
+	RegIdentity    = "identity"    // decodes to the point at infinity (x >= P)
+	RegAliasFlag   = "alias_flag"  // decodes to a point whose canonical encoding is other bytes (a flag-byte alias)
+	RegSUnreduced  = "s_unreduced" // S >= Order
+	RegCUnreduced  = "c_unreduced" // C >= Order
+)
+
+var identityEncoding = make([]byte, 33) // the compression of the point at infinity
+
+// registration_class is "" for a canonical registration (and for every other tx type), else its first failing class.
+func registration_class(tx *transaction.Transaction) string {
 	if tx.TransactionType != transaction.REGISTRATION {
-		return true
+		return ""
 	}
 	var u bn256.G1
 	if err := u.DecodeCompressed(tx.MinerAddress[:]); err != nil {
-		return false // IsRegistrationValid refuses it as well
+		return RegUndecodable
 	}
-	if !bytes.Equal(u.EncodeCompressed(), tx.MinerAddress[:]) {
-		return false
+	if enc := u.EncodeCompressed(); !bytes.Equal(enc, tx.MinerAddress[:]) {
+		if bytes.Equal(enc, identityEncoding) {
+			return RegIdentity
+		}
+		return RegAliasFlag
 	}
-	return new(big.Int).SetBytes(tx.S[:]).Cmp(bn256.Order) < 0 && new(big.Int).SetBytes(tx.C[:]).Cmp(bn256.Order) < 0
+	if new(big.Int).SetBytes(tx.S[:]).Cmp(bn256.Order) >= 0 {
+		return RegSUnreduced
+	}
+	if new(big.Int).SetBytes(tx.C[:]).Cmp(bn256.Order) >= 0 {
+		return RegCUnreduced
+	}
+	return ""
 }
 
 // ErrNonReducedProofScalar is returned for a transaction whose proof carries a scalar that is not reduced modulo the
@@ -243,6 +269,17 @@ var (
 	blockNonCanonical = metrics.Set.NewCounter("block_tx_noncanonical_encoding_total") // block tx, re-encodes equivalently
 	blockBroken       = metrics.Set.NewCounter("block_tx_roundtrip_broken_total")      // block tx our store cannot serve back
 	blockObserved     = metrics.Set.NewCounter("block_tx_roundtrip_observed_total")    // block txs checked
+
+	// R35 B380 (CPT35-02): accepted-block registrations that the mempool rule (Check) would refuse, by class. Before
+	// R35 Observe never applied that rule: an alias or S+Order key re-serializes byte for byte (canonical=true) and a
+	// registration has no proof scalars, so such registrations in accepted blocks were counted nowhere.
+	blockRegNonCanonical = map[string]interface{ Inc() }{
+		RegUndecodable: metrics.Set.NewCounter(`block_tx_registration_noncanonical_total{class="undecodable"}`),
+		RegIdentity:    metrics.Set.NewCounter(`block_tx_registration_noncanonical_total{class="identity"}`),
+		RegAliasFlag:   metrics.Set.NewCounter(`block_tx_registration_noncanonical_total{class="alias_flag"}`),
+		RegSUnreduced:  metrics.Set.NewCounter(`block_tx_registration_noncanonical_total{class="s_unreduced"}`),
+		RegCUnreduced:  metrics.Set.NewCounter(`block_tx_registration_noncanonical_total{class="c_unreduced"}`),
+	}
 )
 
 // Observe runs the round-trip check on a transaction that arrived inside a BLOCK (Round 23). It never refuses
@@ -252,6 +289,9 @@ var (
 // from us. It returns the check's verdict for tests and logging.
 func Observe(raw []byte, tx *transaction.Transaction) error {
 	blockObserved.Inc()
+	if class := registration_class(tx); class != "" { // R35 B380: counted only, never refused
+		blockRegNonCanonical[class].Inc()
+	}
 	canonical, ser, err := roundtrip(raw, tx)
 	if err == nil {
 		if reduced, _ := proof_scalars_reduced(ser, tx); !reduced { // r25 (BD5): counted only, never refused
@@ -270,8 +310,14 @@ func Observe(raw []byte, tx *transaction.Transaction) error {
 // Admit wraps a mempool admission function with Check.
 // r24: then with the node-local admission policy (glue/txpolicy: shared verification of identical bytes, known-invalid
 // bytes, pool cap with fee-rate eviction), which is a pass-through until derod calls txpolicy.Attach.
+// r35 (B347, GT-B149): an SC install or call whose code carries a DVM resource-bound hazard (DVM-S1 jump to an empty
+// line, HEX chain) is refused before any proof is verified (glue/dvmscreen; a pass-through until derod calls
+// dvmscreen.Attach). Blocks never pass here, so what this node accepts in a block is unchanged.
 func Admit(raw []byte, tx *transaction.Transaction, add func(*transaction.Transaction) error) error {
 	if _, err := Check(raw, tx); err != nil {
+		return err
+	}
+	if err := dvmscreen.Screen(tx); err != nil {
 		return err
 	}
 	return txpolicy.Admit(raw, tx, add)

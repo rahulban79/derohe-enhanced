@@ -62,7 +62,7 @@ def kat_sc1(over):
 
 
 def git(cwd, *a):
-    return subprocess.run(['git', *a], cwd=cwd, capture_output=True, text=True, check=True).stdout
+    return subprocess.run(['git', *a], cwd=cwd, capture_output=True, text=True, check=True, timeout=300).stdout
 
 
 def kat_sc2(over):

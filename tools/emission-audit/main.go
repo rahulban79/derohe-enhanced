@@ -37,6 +37,7 @@ import (
 	"github.com/deroproject/derohe/cryptography/crypto"
 	"github.com/deroproject/derohe/glue/emission"
 	"github.com/deroproject/derohe/glue/txprecheck"
+	"github.com/deroproject/derohe/tools/internal/storeguard"
 	"github.com/deroproject/derohe/transaction"
 	"github.com/deroproject/graviton"
 )
@@ -108,7 +109,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	store, err := graviton.NewDiskStore(filepath.Join(*state, "balances"))
+	store, err := openState(*state)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -132,7 +133,7 @@ func main() {
 	var reports []emission.Report
 	var micros []int64
 	verdicts := map[string]int{}
-	var txs, changed int
+	var txs, changed, topoErrors int
 	var pt payeeTally         // r27: the same tally -archive prints
 	var exactAccts, accts int // r23c per-account check
 	var probeTotal, precheckTotal time.Duration
@@ -143,6 +144,7 @@ func main() {
 		blid, _, _, err := tm.Record(t)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "topo", t, err)
+			topoErrors++
 			continue
 		}
 		r, err := emission.AuditBlock(src, blid, p)
@@ -202,7 +204,33 @@ func main() {
 			probeTotal.Microseconds()/int64(probes), precheckTotal.Nanoseconds()/int64(probes))
 	}
 	if *jsonOut != "" {
-		b, _ := json.MarshalIndent(reports, "", " ")
-		os.WriteFile(*jsonOut, b, 0600)
+		if err := writeJSON(*jsonOut, reports); err != nil { // R35 B377 (FX-06): was ignored
+			fmt.Fprintln(os.Stderr, "-json:", err)
+			os.Exit(1)
+		}
 	}
+	if rc, why := rangeExit(verdicts, len(micros), topoErrors); rc != 0 { // R35 B377 (FX-06): range mode always exited 0
+		fmt.Fprintln(os.Stderr, "range: exit", rc, why)
+		os.Exit(rc)
+	}
+}
+
+// writeJSON writes v indented to path (0600) and returns the marshal or write error.
+func writeJSON(path string, v interface{}) error {
+	b, err := json.MarshalIndent(v, "", " ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0600)
+}
+
+// openState opens the graviton store of a -state COPY. R35 B377 (FX-01): graviton opens it O_RDWR and emission-audit
+// had no guard at all, so -state on a live node's datadir (node 1, node 2, any running derod --data-dir) is refused
+// by the shared tools/internal/storeguard before the store is opened.
+func openState(state string) (*graviton.Store, error) {
+	dir := filepath.Join(state, "balances")
+	if err := storeguard.Refuse(dir); err != nil {
+		return nil, err
+	}
+	return graviton.NewDiskStore(dir)
 }

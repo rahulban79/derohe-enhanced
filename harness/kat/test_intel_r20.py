@@ -22,7 +22,6 @@
 Exit 0 all ok · 3 a KAT failed · 4 a mutation was not caught.
 """
 import importlib.util, json, shutil, sys, tempfile
-import os
 from pathlib import Path
 
 HARNESS = Path(__file__).resolve().parent.parent
@@ -56,7 +55,10 @@ def derod_text(height, panics=0, status='synced'):
         'p2p_peer_outgoing_count 17', 'p2p_peer_incoming_count 0', 'dero_getwork_miners 1', 'getwork_jobs_sent_total 100',
         'miniblock_ours_submitted_total 50', 'miniblock_ours_paid_total 45',
         'miniblock_ours_orphaned_total{reason="slots_full"} 3', 'miniblock_ours_orphaned_total{reason="other"} 2',
-        f'recovered_panics_total{{level="0"}} {panics}', 'rpc_recovered_panics_total 0', ''])
+        f'recovered_panics_total{{level="0"}} {panics}', 'rpc_recovered_panics_total 0',
+        # r35 (B339): a current derod exports the emission auditor's families; metrics_intel WARNs when they are absent
+        'dero_emission_audit_alerts_total 0', 'dero_emission_audit_consistent 1', f'dero_emission_audit_verified_heights {height}',
+        'dero_emission_audit_errors_total 0', f'dero_emission_audit_blocks_total{{verdict="ok"}} {height}', ''])
 
 
 def miner_text(hashes, height, hashed, dropped, version='v-r19'):
@@ -308,14 +310,14 @@ def ik16(base, tmp):
 # ───────────────────────────── IK17 ─────────────────────────────
 def ik17(base, tmp):
     G = load(base, 'gen')
-    old = '<repo>'
+    old = '/Users/someone/derohe-Release151'
     a = G.relocate(f'{old}/p2p/x.go', old, '/tmp/clone')
-    b = G.relocate(os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '/logs/derod.log', old, '/tmp/clone')
+    b = G.relocate('/Users/someone/dero-data/logs/derod.log', old, '/tmp/clone')
     c = G.relocate(f'{old}-other/x.go', old, '/tmp/clone')                 # a sibling directory, not inside old
     e = G.relocate(f'{old}/x.go', old, old)
     r1 = G.stamp_root({'root': '/r', 'sources': {}})
     r2 = G.stamp_root({'sources': {f'{old}/harness/gen_deroarch.py': '1', f'{old}/a.go': '2'}})
-    ok = (a == '/tmp/clone/p2p/x.go' and b == os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '/logs/derod.log' and c == f'{old}-other/x.go'
+    ok = (a == '/tmp/clone/p2p/x.go' and b == '/Users/someone/dero-data/logs/derod.log' and c == f'{old}-other/x.go'
           and e == f'{old}/x.go' and r1 == '/r' and r2 == old)
     return ok, f'{a} {b} {c} {r1} {r2}'
 

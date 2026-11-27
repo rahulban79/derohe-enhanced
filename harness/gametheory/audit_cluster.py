@@ -184,7 +184,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--record', action='append', default=[])
     ap.add_argument('--chain', action='store_true')
-    ap.add_argument('--network', default='mainnet', choices=['mainnet', 'sim'])
+    ap.add_argument('--network', default='mainnet', choices=['mainnet', 'sim', 'testnet'])   # R35 GT-B134: + testnet
     ap.add_argument('--rounds', default=None)
     ap.add_argument('--rpc', default=None)
     ap.add_argument('--out', default=None)
@@ -208,7 +208,7 @@ def main(argv=None):
         scid = AV.audit_scid(a.network)
         try:
             # R34 GT-B92: THIS node's floor (node 2: 7,930,057); 0 on the private sim chain
-            floor = 0 if a.network == 'sim' else gtlib.node_floor('node', rpc=lambda hp, m, p=None: rpc(m) if p is None else rpc(m, p))
+            floor = 0 if a.network in ('sim', 'testnet') else gtlib.node_floor('node', rpc=lambda hp, m, p=None: rpc(m) if p is None else rpc(m, p))
             v = rpc('DERO.GetSC', {'scid': scid, 'code': False, 'variables': True})
             av = dict(v.get('stringkeys') or {})
             rs = [int(x) for x in a.rounds.split(',')] if a.rounds else list(range(int(av.get('na', 0) or 0)))

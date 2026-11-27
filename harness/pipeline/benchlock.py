@@ -32,12 +32,18 @@ job waits for a slot, it is never skipped). Slot files are <lock>.heavy<i>; K is
 The decision is printed and, with $DERO_ROUND_NOTES set, appended to the round notes. --help prints this and exits 0.
 
   python3 -I harness/pipeline/benchlock.py --heavy [--qos=utility] -- cmd args...
+
+R35 (B371, HK-12): the command runs in its OWN process group (run_child), and benchlock forwards SIGTERM / SIGINT / SIGHUP
+to that whole group, waits up to FORWARD_GRACE_S for it, then KILLs the group, and only then returns (exit 128+signal) and
+releases the lock. A caller that stops benchlock (quiet_window's timeout, the pipeline's group stop) no longer leaves
+the bench or go test running outside the lock it was started under. Any other exit of benchlock while the child lives
+also stops the group first. benchlock itself has no time bound: the bound belongs to its caller, which TERMs it.
 """
 if __name__ == '__main__' and __import__('sys').argv[1:2] in (['-h'], ['--help']):   # r27 B120: usage, exit 0, nothing run or written
     # r27b: only benchlock's OWN leading option; a '--help' after '--' belongs to the command and is passed through
     print(__doc__ or 'usage: see the header of this file')
     raise SystemExit(0)
-import fcntl, importlib.util, json, os, shutil, subprocess, sys, time
+import fcntl, importlib.util, json, os, shutil, signal, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -158,6 +164,69 @@ def child_argv(cmd, qos, have_taskpolicy=None):
     return QOS[qos] + ['nice', '-n', '15'] + list(cmd)
 
 
+FORWARD_GRACE_S = 5.0                # R35 (HK-12): TERM -> KILL of the child's group after a forwarded signal
+FORWARDED = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+class _Forwarded(Exception):
+    def __init__(self, sig):
+        super().__init__(sig)
+        self.sig = sig
+
+
+def _stop_child_group(p, first, grace=FORWARD_GRACE_S):
+    """signal `first` to p's whole group, wait up to `grace` s, then KILL the group; reap p (bounded)."""
+    def gone():
+        try:
+            os.killpg(p.pid, 0)
+        except (ProcessLookupError, PermissionError):
+            return True
+        p.poll()                                        # reap the leader, or a zombie keeps the group "alive"
+        return False
+    for sig in (first, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            break
+        t0 = time.monotonic()
+        while not gone() and time.monotonic() - t0 < grace:
+            time.sleep(0.05)
+        if gone():
+            break
+    try:
+        p.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_child(child, grace=FORWARD_GRACE_S):
+    """R35 (HK-12): rc of `child` run in its own process group; a forwarded signal stops that group and returns 128+sig.
+    The caller holds the lock around this call, so the lock is released only after the group is gone."""
+    p = subprocess.Popen(child, start_new_session=True)
+
+    def fwd(sig, _frame):
+        raise _Forwarded(sig)
+    old = {}
+    for s_ in FORWARDED:
+        try:
+            old[s_] = signal.signal(s_, fwd)
+        except (ValueError, OSError):                   # not the main thread: no handler, the group still dies below
+            pass
+    try:
+        return p.wait()
+    except _Forwarded as e:
+        for s_ in old:                                  # a second signal must not interrupt the group stop
+            signal.signal(s_, signal.SIG_IGN)
+        print(f'[benchlock] signal {e.sig} forwarded to the command group {p.pid}', file=sys.stderr, flush=True)
+        _stop_child_group(p, e.sig, grace)
+        return 128 + int(e.sig)
+    finally:
+        for s_, h in old.items():
+            signal.signal(s_, h)
+        if p.poll() is None:                            # any other way out: the command never outlives benchlock
+            _stop_child_group(p, signal.SIGTERM, grace)
+
+
 def main(argv):
     gpu, qos, heavy, argv = parse_opts(argv, with_heavy=True)
     if not argv:
@@ -178,7 +247,7 @@ def main(argv):
         planned = int(os.environ.get('DERO_HEAVY_SLOTS') or HEAVY_PLANNED)
         f, d = heavy_acquire(lp, planned)
         with f:
-            return subprocess.call(child)
+            return run_child(child)
     log = os.environ.get('DERO_MINER_LOG') or str(ROOT / 'bin/dero-miner.log')
     with open(lp, 'a') as f:
         t0 = time.time()
@@ -188,7 +257,7 @@ def main(argv):
         if gpu and r0 is None:
             print(f'[benchlock] --gpu: no GPU split restarts counter in {log}: refusing (set DERO_MINER_LOG)', file=sys.stderr, flush=True)
             return 98
-        rc = subprocess.call(child)
+        rc = run_child(child)
         if gpu:
             time.sleep(65)                       # one GPU split stats period
             r1 = restarts(log)

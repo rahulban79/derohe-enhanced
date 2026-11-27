@@ -161,12 +161,8 @@ var remote_method_cost = map[string]int{
 	"getrandomaddress":      8,
 }
 
-func remote_cost(method string) int {
-	if n, ok := remote_method_cost[method]; ok {
-		return n
-	}
-	return foreign_cost(method)
-}
+// remote_cost is method_cost (r35 RPC35-03: one weight for remote keys and foreign sockets, r35_rpc_cost.go).
+func remote_cost(method string) int { return method_cost(method) }
 
 type abuse_verdict int
 
@@ -510,12 +506,7 @@ func (t *abuse_table) admit_items(key, method string, unknown bool, item_tokens 
 			return abuse_banned, d
 		}
 	}
-	rate, burst := t.rate, t.burst
-	if e.overflow {
-		rate, burst = rate*ABUSE_OVERFLOW_SCALE, burst*ABUSE_OVERFLOW_SCALE
-	} else if !trusted { // r25 (B48): a fresh key holds a quarter of the burst until it is trusted
-		burst *= ABUSE_FRESH_BURST_FRAC
-	}
+	rate, burst := t.bucket_locked(e, trusted) // r25 (B48): a fresh key holds a quarter of the burst until it is trusted
 	refill(e, rate, burst, now)
 	cost := float64(remote_cost(method) + item_tokens)
 	short, short_rate := cost-e.tokens, rate
@@ -661,12 +652,31 @@ func remote_server_options(o *jrpc2.ServerOptions) *jrpc2.ServerOptions {
 
 // ws_server_options: a remote socket, and a cross-site page's socket over loopback (a web page must not watch the
 // local wallet's RPC activity either), get no built-ins; the user's own loopback tools keep them.
+//
+// r35: each socket's options also put its client record into every request context (ws_client_ctx), so
+// LogResponse finds it. jrpc2 adds the server to the HANDLER's context only (vendor jrpc2 server.go invoke), not to
+// the context LogResponse gets (task.ctx), so ws_client_of answered nil there and observe_ws (r23 reply scoring,
+// r34c INF-G4 byte charge) never ran for a websocket.
 func ws_server_options(c *ws_client) *jrpc2.ServerOptions {
+	base := options
 	if c.abuse_key != "" || c.foreign {
-		return remote_options
+		base = remote_options
 	}
-	return options
+	o := *base
+	dec := base.DecodeContext
+	o.DecodeContext = func(ctx context.Context, method string, params json.RawMessage) (context.Context, json.RawMessage, error) {
+		if dec != nil {
+			var err error
+			if ctx, params, err = dec(ctx, method, params); err != nil {
+				return ctx, params, err
+			}
+		}
+		return context.WithValue(ctx, ws_client_ctx{}, c), params, nil
+	}
+	return &o
 }
+
+type ws_client_ctx struct{}
 
 func reserved_method(method string) bool { return strings.HasPrefix(method, "rpc.") }
 
@@ -739,7 +749,7 @@ func (r remote_assigner) Assign(ctx context.Context, method string) jrpc2.Handle
 	h := r.next.Assign(ctx, method)
 	v, d := rpc_abuse.admit(r.c.abuse_key, method, h == nil, time.Now())
 	if v == abuse_ok {
-		return h
+		return sanitizing(h) // r35 RPC35-10: no path, address or stack in a remote caller's errors (r35_rpc_privacy.go)
 	}
 	if v == abuse_banned {
 		r.c.close_banned()
@@ -786,6 +796,20 @@ func observe_ws(ctx context.Context, resp *jrpc2.Response) {
 		c.close_banned()
 	}
 }
+
+// observe_foreign_ws debits a loopback-foreign socket's buckets for its answer's bytes (r35 RPC35-03); remote-foreign
+// sockets pay on their remote key in observe_ws.
+func observe_foreign_ws(ctx context.Context, resp *jrpc2.Response) {
+	if atomic.LoadInt32(&foreign_ws_sockets) == 0 {
+		return
+	}
+	if c := ws_client_of(ctx); c != nil && c.foreign && c.abuse_key == "" {
+		charge_foreign_response(c, len(resp.ResultString()), time.Now())
+	}
+}
+
+// foreign_ws_sockets counts open loopback-foreign websockets (observe_foreign_ws looks nothing up while it is 0).
+var foreign_ws_sockets int32
 
 // ---- HTTP path ----------------------------------------------------------------------------------------------------
 
@@ -916,7 +940,7 @@ func serve_remote_json_rpc(w http.ResponseWriter, req *http.Request, key string,
 			write_abuse_http(w, abuse_banned, d)
 			return
 		}
-		translate_http_to_jsonrpc_and_vice_versa(w, req)
+		serve_remote_bridge(w, req, key)
 		return
 	}
 	if v, d := admit_http(key, methods, items, now); v != abuse_ok { // r24: item-weighted (B29)
@@ -928,8 +952,8 @@ func serve_remote_json_rpc(w http.ResponseWriter, req *http.Request, key string,
 		return
 	}
 	tw := &tee_writer{ResponseWriter: w}
-	translate_http_to_jsonrpc_and_vice_versa(tw, req)
-	charge_response(key, tw.n, now) // r34c INF-G4 (r34c_response_cost.go): a large answer pays for its bytes
+	serve_remote_bridge(tw, req, key) // r35: the handler sees its remote caller (caller_of, r35_rpc_cost.go)
+	charge_response(key, tw.n, now)   // r34c INF-G4 (r34c_response_cost.go): a large answer pays for its bytes
 	if tw.over {
 		return
 	}

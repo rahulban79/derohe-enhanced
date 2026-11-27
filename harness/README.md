@@ -460,5 +460,81 @@ python3 -I kat/test_gt_g36_game_r34i.py              # A1-A3: G36's audit file o
 python3 -I kat/test_stepbudget_r29.py                # SB1-SB8: budgets, incl. the contention factor
 ```
 
-<!-- doc-current-through: r34 -->
+## Round 35: the overhaul round (r35, measured 2026-11-26; artifacts/dero-rft.md §8.0, D-42..D-49, child §8.5)
+
+R35 hardens the harness before it measures (wave 1, 2026-11-25): G33 rule L3 refuses a subprocess call without a
+timeout across harness/, tools/ and playbooks/ (`pipeline/liveness_allow.json` lists the justified exceptions);
+S3k runs the KAT pool in parallel and a record preflight stops a stale record before S1; `kit/restart_cert.py`
+certifies a build only when every code stage of a clean-tree full run passed; `intel/backlog_truth.py` and
+`kit/roundrows.py` read both rfts; one privacy recogniser and one store guard (`tools/internal/storeguard`) serve
+every tool; `kit/gitporcelain.py` is the one porcelain parser; the two-node audit seals one record over both nodes
+and gate G39 needs a current node-2 record; `gametheory/sc_lint.py` flags the DVM parser footguns.
+
+```
+python3 -I kat/test_hangguards_r35a.py              # K1-K16: L3, stallwatch, coproc, benchlock, hangkit
+python3 -I kat/test_kat_pool_r35a.py                # the parallel KAT pool, B388, the record preflight
+python3 -I kat/test_kpi_honesty_r35a.py             # KAT counts, mirror drift, round check, one current_round
+python3 -I kat/test_stepbudget_load_r35a.py         # over_raw under load, one contention clamp
+python3 -I kat/test_restart_cert_r35a.py            # F1 every code stage, F5 untracked files
+python3 -I kat/test_backlog_truth_r35a.py           # H2/H4/H7/H8
+python3 -I kat/test_round_rows_r35a.py              # roundrows over both rfts
+python3 -I kat/test_privacy_recogniser_r35a.py      # IPv4/IPv6, dero1/deroi1, corrupt terms
+python3 -I kat/test_mirror_scrub_r35b.py            # mirror scrubber residual fails closed
+python3 -I kat/test_storeguard_r35c.py              # store guard on node 2 and running stores
+python3 -I kat/test_gomut_r35a.py                   # go_mutate controls, renames, process groups
+python3 -I kat/test_full_suites_r35a.py             # S3 runs whole suites; restart_cert F6
+python3 -I kat/test_gt_twonode_r35a.py              # one seal, V5 minimum, G39
+python3 -I kat/test_gt_mixed_source_r35a.py         # node provenance, network identity
+python3 -I kat/test_gt_truth_fields_r35b.py         # status, announce and wallet truth
+python3 -I kat/test_gt_sclint_r35c.py               # the contract lint
+```
+
+Wave 2 (2026-11-25) adds forensics, the core non-consensus fixes and the child items: a falsifiable disclosure
+verdict (S1 credited emission against the formula, S5 auditor health, S6 the /metrics families), emission coverage
+and detector D21, detector EXPECTED predicates and series scopes, the DVM resource-bound gate (census, fuzz,
+rolling replay), the RPC methods doc, the p2p per-input budget census, the recover() census, testnet networks and
+scenarios, crash-safe playbooks and the journal census, pool economics, the R8 round budget and statistics,
+coherence v2, feed freshness (G-FRESH), the contracts README, the two-node round and the wave-1 fixups.
+
+```
+python3 -I kat/test_disclosure_live_r35a.py         # live verdict S0-S6 (B337/B339)
+python3 -I kat/test_metrics_emission_r35a.py        # emission card, absent never 0
+python3 -I kat/test_observatory_r35a.py             # EXPECTED predicates, series scope, coverage (B341/B342)
+python3 -I kat/test_observatory_r35b.py             # census, run, triage, ratchet (B343)
+python3 -I kat/test_emission_coverage_r35w.py       # emission coverage join (B338)
+python3 -I kat/test_emission_auditor_d21_r35w.py    # D21 auditor deltas
+python3 -I kat/test_dvm_rb_gate_r35a.py             # O-DVM-RB gate (R35-P7)
+python3 -I kat/test_rpc_methods_doc_r35d.py         # the RPC methods doc
+python3 -I kat/test_budget_census_v2_r35p.py        # p2p per-input budgets (B351)
+python3 -I kat/test_recover_census_r35d.py          # recover() census gate (R35-P12)
+python3 -I kat/test_gt_testnet_network_r35a.py      # --network testnet everywhere (GT-B134/B135)
+python3 -I kat/test_gt_testnet_scenarios_r35b.py    # partition/heal scenarios (GT-B139)
+python3 -I kat/test_gt_crashsafe_r35a.py            # crash-safe sends (GT-B137)
+python3 -I kat/test_gt_journal_census_r35a.py       # journal census (GT-B138)
+python3 -I kat/test_gt_pool_econ_r35d.py            # pool economics (GT-B140/B141)
+python3 -I kat/test_gt_round_budget_r35d.py         # the R8 round budget (GT-B142)
+python3 -I kat/test_gt_stats_r35d.py                # statistics (GT-B147)
+python3 -I kat/test_gt_coherence_v2_r35v.py         # coherence v2 (GT-B143)
+python3 -I kat/test_gt_fresh_r35v.py                # G-FRESH (GT-B144)
+python3 -I kat/test_gt_contracts_readme_r35v.py     # contracts README (GT-B153)
+python3 -I kat/test_twonode_round_r35b.py           # two-node round (GT-B129..B133)
+python3 -I kat/test_w2_fixups_r35d.py               # wave-1 fixups (L3 None, coproc grace, B152)
+python3 -I kat/test_publish_keep_r35d.py            # publish keep (B320)
+python3 -I kat/test_w2_merge_r35e.py               # merge residuals: G31 line moves, no hazard seeds, ev keywords
+```
+
+The close (2026-11-26, runs 7-13 and the certifying project-only runs) fixed what each run found (D-44..D-48):
+go_mutate serialises packages whose tests bind a fixed port across its scratch worktrees and Go tests take kernel-chosen
+ports; coherence_audit also audits untracked KATs; the store guard does not count a `go test` binary as a node; the
+miner benchmark runs under the bench lock; `intel/live_window.py` treats each node's own last reorg and the emission
+auditor's segment totals (compared only when both segments start at one height) as node-local; the round-rows rule
+carries every open row of both rfts to R36 by an explicit token (D-49, D-GT-89) and every parent row has an area.
+
+```
+python3 -I kat/test_gomut_portlock_r35f.py          # port lock, untracked-KAT audit, no time-based test port (D-44)
+python3 -I kat/test_live_window_compare_r34i.py     # W4c finality.last node-local, W4d segment-scoped totals (D-47/D-48)
+go test ./tools/internal/storeguard/ -run TestR35StoreguardGoTestBinaryIsNotANode   # D-45
+```
+
+<!-- doc-current-through: r35 -->
 

@@ -57,7 +57,7 @@ func TestR28PrintArchivePayeeAndSeriesLines(t *testing.T) {
 
 // archiveMain end to end: a fastsync-shaped topo.map (slots 0..1 unwritten, 2..9 written at heights 100..107) over an
 // empty block directory. Every requested block is unavailable, never an audit error, the payee line still prints, the
-// first-record note names the bootstrap height, the -json file is written and the exit code is 0 (no alert).
+// first-record note names the bootstrap height, the -json file is written and the exit code is 4 (0 audited, R35).
 func TestR28ArchiveMainPrintsPayeeLineEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	var buf bytes.Buffer
@@ -88,8 +88,10 @@ func TestR28ArchiveMainPrintsPayeeLineEndToEnd(t *testing.T) {
 	os.Stdout = stdout
 	got, _ := io.ReadAll(r)
 	out := string(got)
-	if rc != 0 {
-		t.Fatalf("archiveMain = %d, want 0 (no alert):\n%s", rc, out)
+	// R35 B377 (FX-06): nothing was audited (every slot is below the bootstrap or unwritten), which is exit 4 now;
+	// before R35 this exited 0 and the test pinned that
+	if rc != 4 {
+		t.Fatalf("archiveMain = %d, want 4 (0 blocks audited):\n%s", rc, out)
 	}
 	for _, want := range []string{
 		"heights 50..99 are not in this store: its first topo record is height 100",

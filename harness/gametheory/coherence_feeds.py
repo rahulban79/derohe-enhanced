@@ -25,7 +25,8 @@ evidence (pipeline order: producers -> coherence_feeds --attach -> gt_coherence 
       kpis.K3  burned-held against one day's emission, %: 100 x K3.burned_over_daily_emission; split from the
                per-contract sides (ours_at_least, external_upper_bound: the external side is an UPPER bound)
       transfer_bound  pool_audit.records_transfer over the committed epoch audits: ok = every epoch within
-               3 - 2 sqrt 2 and the capped member bound, and at least one epoch audited  -> R2
+               3 - 2 sqrt 2 and the capped member bound, and at least one epoch audited  -> R2; R35 GT-B143:
+               exercised = epochs with share_transfer > 0 (0 = the bound holds vacuously: gt_coherence VACUOUS)
 A record that is absent stays absent (gt_coherence renders UNMEASURED); a record whose own check fails gets no
 fields (ok False is written for the ok-type fields, the KPI blocks are withheld), so a broken record never proves a rule.
 
@@ -149,6 +150,8 @@ def supply_lock_fields(rec, transfer_rows):
     out['transfer_bound'] = {'ok': bool(rows) and all(r.get('ok') for r in rows), 'epochs': len(rows),
                              'within': sum(1 for r in rows if r.get('ok')),
                              'max_share_transfer': max((r.get('share_transfer') or 0 for r in rows), default=None),
+                             # R35 GT-B143: epochs that moved a share at all; 0 = the bound held VACUOUSLY (nothing to bound)
+                             'exercised': sum(1 for r in rows if (r.get('share_transfer') or 0) > 0),
                              'bound_share': 0.171573, 'source': 'pool_audit.records_transfer (committed epoch audits)'}
     if not out['kpis']:
         del out['kpis']

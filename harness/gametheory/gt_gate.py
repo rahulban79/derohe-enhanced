@@ -27,11 +27,25 @@ r34 G38 (integration; child rft D-GT-49..56, §6 step G): the WS2-WS5 records th
   retired contract of ours holds 0 DERO and 0 assets (a retired pool: 0 stakes, balance = pots + burned). A part that
   cannot run fails the gate.
 
+R35 G37 (GT-B143): a tension that holds with ZERO exercised instances is VACUOUS and keeps G37 at PENDING (never PASS);
+  R6 / R7 are proven by checks OC9 / OC10 (gt_coherence).
+
+R35 G39 'node2 live' (child rft GT-B128, D-GT-86): node 2 is checked every round, not once. PASS iff the newest
+  harness/runtime/gt_node2_mainnet_<YYYYmmddTHHMMSS>.json (tree or record outbox; node2_check.py --write) has
+  measured_at newer than the round start (harness/round.json current: `started_at`, else the commit time of its
+  new_tests_base), and node2_check.verdict re-derived from the record (never its own `ok` alone) passes A1..A8 with
+  every R35 field present: node 1's tip age (A1 both nodes), the pinned tree hashes (A3), node 1's AND node 2's health
+  (A7), the hand-over bans (A8; a ban expiring in < 48 h is a WARN in the detail, an expired one FAILS).
+
   python3 -I harness/gametheory/gt_gate.py         prints G35, G36, G37 and G38; exit 0 G35 PASS · 3 G35 FAIL
+  python3 -I harness/gametheory/gt_gate.py --g39   G39 only; exit 0 PASS · 3 FAIL
+  python3 -I harness/gametheory/gt_gate.py --gfresh  R35 G-FRESH only (gt_fresh.py: feeder freshness + consistency)
+  python3 -I harness/gametheory/gt_gate.py --attain  R35 G-ATTAIN only (gt_coherence attainment: UNMET >= 2 rounds
+                                                     without a D-GT row FAILS; BLOCKED-ON-USER is listed, not failed)
   python3 -I harness/gametheory/gt_gate.py --g38   G38 only; exit 0 PASS · 3 FAIL
   python3 -I harness/gametheory/gt_gate.py --g37   G37 only (PASS / PENDING / FAIL); exit 0 PASS · 3 PENDING or FAIL
 """
-import datetime, json, sys
+import datetime, json, re, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -156,6 +170,12 @@ def g36(root=ROOT):
         if au.get('record') != ev or not au.get('game_settled') or not (au.get('sum_check') or {}).get('ok'):
             return 'INFO', (f"IN PROGRESS: the chain audit does not confirm game_settled (record {au.get('record')} vs {ev}, "
                             f"settled {au.get('game_settled')}, sum_check {(au.get('sum_check') or {}).get('ok')})")
+        import cycle_audit  # noqa: E402 (HERE is on sys.path; stdlib-only at import)
+        if cycle_audit.mixed_source(au):
+            # R35 GT-B132: node 1 failed for some reads and node 2 answered them; one audit then mixes two views
+            return 'INFO', ('IN PROGRESS: the chain audit is mixed-source (reads answered by '
+                            f"{sorted((au.get('daemon') or {}).get('reads_by_node') or {}) or 'more than its declared node'}): "
+                            'single-source not proven; re-read pinned (cycle_audit.py --pin --write)')
         return True, (f"mainnet cycle measured {len(done)}/{len(CYCLE)}; chain audit: genuine rounds {au.get('genuine_rounds')}, "
                       f"solo {au.get('solo_rounds')}, net payoff {au.get('net_game_payoff_atomic')}, fees {au.get('fees_total_atomic')}")
     nxt = next(s for s in CYCLE if s not in done)
@@ -211,6 +231,11 @@ def g37_status(root=ROOT, kat=None, now=None, ev=None):
     if open_:
         (why if False in open_.values() else soft).append(
             'tension proofs not true: ' + ', '.join(f'{p} {e} ({tens[p]["rule"]})' for p, e in list(open_.items())[:6]))
+    # R35 GT-B143 (R35-GT18): a tension that holds with ZERO exercised instances is VACUOUS: never PASS, reported as
+    # PENDING (INFO until the round closes) with the proofs that had nothing to prove
+    vac = {p: e.get('vacuous_proofs') for p, e in tens.items() if e.get('state') == 'VACUOUS'}
+    if vac:
+        soft.append(f'VACUOUS (holds with 0 exercised instances): {sorted(vac)}')
     bad = {k: ('FAIL' if c['ok'] is False else 'PENDING') for k, c in ev['checks'].items() if c['ok'] is not True}
     if bad:
         (why if 'FAIL' in bad.values() else soft).append(f'checks not PASS: {bad}')
@@ -231,10 +256,32 @@ def g37_status(root=ROOT, kat=None, now=None, ev=None):
         if C.comparable(rec) != C.comparable(json.loads(C.dumps(C.record(ev, root)))):
             why.append('step G record stale against the live evaluation (re-run gt_coherence.py --write)')
     s = ev['summary']
-    det = (f"pairs {s['pairs']} · tensions {s['tensions']} ({s['tensions_proven']} proven) · checks "
+    det = (f"pairs {s['pairs']} · tensions {s['tensions']} ({s['tensions_proven']} proven"
+           + (f", {s.get('tensions_vacuous')} vacuous" if 'tensions_vacuous' in s else '') + ") · checks "
            f"{sum(1 for c in ev['checks'].values() if c['ok'] is True)}/{len(ev['checks'])} · KAT rc {kat}")
     allw = why + soft
     return ('FAIL' if why else ('PENDING' if soft else 'PASS')), det + ('' if not allw else ' · ' + '; '.join(allw))
+
+
+VAC_RX = re.compile(r"VACUOUS \(holds with 0 exercised instances\): \[([^\]]*)\]")
+
+
+def g37_vacuous(det):
+    """R35 D-53: the vacuous tension pairs named in a g37_status detail ('O1-O6', ...), [] when none. Pure."""
+    m = VAC_RX.search(det or '')
+    return re.findall(r"'([^']+)'", m.group(1)) if m else []
+
+
+def g37_carry(root=ROOT, pairs=()):
+    """R35 D-53: (every pair carried, [pairs not carried]). A vacuous tension may leave a round only when ONE child rft
+    §0.4 decision row (D-GT-n) moves it by an explicit '<pair> -> R<n>' token to a round later than the registry's
+    current round (the roundrows carry rule, kit/roundrows.py carry_tokens / later_round). Read-only."""
+    rr = _load(root, 'harness/kit/roundrows.py', 'roundrows_g37')
+    text = (Path(root) / rr.CHILD['rft']).read_text(errors='replace')
+    reg = json.loads((Path(root) / 'harness/round.json').read_text())
+    decs = rr.decisions(text, rr.CHILD)
+    missing = [p for p in pairs if not rr.carried_by(p, decs, reg.get('current'))]
+    return (bool(pairs) and not missing), missing
 
 
 def _load(root, rel, name):
@@ -313,7 +360,131 @@ def g38(root=ROOT, parts=None):
     return ok, ' · '.join(f"{n} {'ok' if o else 'FAIL'} ({d})" for n, (o, d) in res.items())
 
 
+G39_SERIES = 'gt_node2_mainnet_2*.json'
+G39_REQUIRED = ('A1_at_tip', 'A2_headers', 'A3_supply', 'A4_sc_state', 'A5_independent', 'A6_distinct', 'A7_health',
+                'A8_handover')
+
+
+def _iso(s):
+    """an ISO-8601 time with an offset (+00:00 / -0800) as an aware datetime, else None. Pure."""
+    try:
+        d = datetime.datetime.fromisoformat(str(s))
+    except (TypeError, ValueError):
+        return None
+    return d if d.tzinfo else None
+
+
+def round_start(root=ROOT, git=None):
+    """the current round's start (aware datetime) or None: harness/round.json current `started_at`, else the commit
+    time of its new_tests_base (git: injectable (root, sha) -> ISO text)."""
+    try:
+        reg = json.loads((Path(root) / 'harness/round.json').read_text())
+    except (OSError, ValueError):
+        return None
+    cur = next((r for r in reg.get('rounds') or [] if r.get('id') == reg.get('current')), {})
+    if _iso(cur.get('started_at')):
+        return _iso(cur['started_at'])
+    base = cur.get('new_tests_base')
+    if not base or base == 'pending':
+        return None
+    if git is None:
+        import subprocess
+
+        def git(r, sha):
+            return subprocess.run(['git', '-C', str(r), 'log', '-1', '--format=%cI', sha], capture_output=True, text=True,
+                                  timeout=30).stdout.strip()
+    try:
+        return _iso(git(root, base))
+    except Exception:  # noqa: BLE001 — no git: the start is unknown, G39 fails
+        return None
+
+
+def g39(root=ROOT, box=None, start=None, records=None):
+    """(ok, detail) of G39 'node2 live' (see the module doc). records: [(name, doc)] injectable; start: the round
+    start (aware datetime) injectable."""
+    root = Path(root)
+    N2 = _load(root, 'harness/gametheory/node2_check.py', 'g39_n2')
+    AT = _load(root, 'harness/gametheory/audit_tasks.py', 'g39_at')
+    if records is None:
+        import glob, os
+        bx = Path(box or os.environ.get('DERO_RECORD_OUTBOX') or Path.home() / 'derohe-persist/record-outbox')
+        fs = {Path(f).name: Path(f) for f in glob.glob(str(root / 'harness/runtime' / G39_SERIES))}
+        fs.update({Path(f).name: Path(f) for f in glob.glob(str(bx / 'harness/runtime' / G39_SERIES))})
+        records = []
+        for k in sorted(fs):
+            try:
+                records.append((k, json.loads(fs[k].read_text())))
+            except (OSError, ValueError):
+                records.append((k, None))
+    if not records:
+        return False, 'no gt_node2_mainnet_<ts>.json record: run node2_check.py --scids <private list> --write'
+    name, rec = records[-1]
+    if not isinstance(rec, dict):
+        return False, f'{name}: unreadable'
+    start = start if start is not None else round_start(root)
+    mt = _iso(rec.get('measured_at'))
+    if start is None:
+        return False, f'{name}: the round start is unknown (round.json started_at / new_tests_base)'
+    if mt is None or mt <= start:
+        return False, f"{name}: measured_at {rec.get('measured_at')} is not newer than the round start {start.isoformat()}"
+    ok, checks = N2.verdict(rec, AT.same_node)
+    why = [k for k in G39_REQUIRED if checks.get(k) is not True]
+    miss = [f for f, have in (('tip.main_tip_age_s', 'main_tip_age_s' in (rec.get('tip') or {})), ('tree', 'tree' in rec),
+                              ('health', 'health' in rec), ('health_main', 'health_main' in rec),
+                              ('handover', 'handover' in rec)) if not have]
+    if rec.get('ok') is not ok:
+        why.append(f"the record says ok {rec.get('ok')}, re-derived {ok}")
+    warn = N2.handover_ok(rec.get('handover'))[1] if 'handover' in rec else None
+    t, ho = rec.get('tip') or {}, rec.get('handover') or {}
+    det = (f"{name} measured {rec.get('measured_at')}: " + ' '.join(f"{k.split('_')[0]} {'PASS' if checks.get(k) else 'FAIL'}"
+                                                                    for k in G39_REQUIRED)
+           + f" · tip age n1 {t.get('main_tip_age_s')} s n2 {t.get('n2_tip_age_s')} s · hand-over bans held {ho.get('held')}"
+           f"/{ho.get('n2_peers')}, soonest {round((ho.get('min_remaining_s') or 0) / 3600, 1)} h")
+    if miss or why:
+        return False, det + ' · FAIL ' + '; '.join(why + [f'missing {m}' for m in miss])
+    return True, ('WARN ' + warn + ' · ' if warn else '') + det
+
+
+def gfresh(root=ROOT, recs=None):
+    """R35 G-FRESH (GT-B144 / R35-GT19, parent R35-P17): every step-G feeder record is within its cadence of the round's
+    status height (or STALE-labelled) and no two records contradict each other (harness/gametheory/gt_fresh.py)."""
+    try:
+        F = _load(root, 'harness/gametheory/gt_fresh.py', 'gfresh')
+        g = F.gate(root, recs)
+    except Exception as x:  # noqa: BLE001 — a gate that cannot look fails
+        return False, f'gt_fresh could not run: {type(x).__name__}: {x}'
+    return g['ok'], F.summary(g)
+
+
+def gattain(root=ROOT, ev=None):
+    """R35 attainment gate (GT-B143 / R35-GT18, GT-R35-O8): no objective O1..O9 is UNMET (and not blocked on a user
+    decision) for >= 2 rounds without a D-GT row naming it; the detail lists every objective's status."""
+    try:
+        C = _coherence(root)
+        ev = ev or C.evaluate(root)
+    except Exception as x:  # noqa: BLE001
+        return False, f'gt_coherence does not run: {type(x).__name__}: {x}'
+    att = ev.get('attainment') or {}
+    if not att:
+        return False, 'the evaluation has no attainment block'
+    probs = C.attainment_problems(att)
+    det = ' · '.join(f"{o} {a['status']}" + (f" ({a['rounds_open']} rounds)" if a['rounds_open'] else '') for o, a in att.items())
+    return not probs, det + ('' if not probs else ' · FAIL ' + '; '.join(probs))
+
+
 if __name__ == '__main__':
+    if '--gfresh' in sys.argv[1:]:
+        okf, detf = gfresh()
+        print(('PASS' if okf else 'FAIL') + '  G-FRESH ' + detf)
+        sys.exit(0 if okf else 3)
+    if '--attain' in sys.argv[1:]:
+        oka, deta = gattain()
+        print(('PASS' if oka else 'FAIL') + '  G-ATTAIN ' + deta)
+        sys.exit(0 if oka else 3)
+    if '--g39' in sys.argv[1:]:
+        ok39, det39 = g39()
+        print(('PASS' if ok39 else 'FAIL') + '  G39 ' + det39)
+        sys.exit(0 if ok39 else 3)
     if {'-h', '--help'} & set(sys.argv[1:]):
         print(__doc__)
         sys.exit(0)

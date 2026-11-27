@@ -32,6 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
+import econsim  # noqa: E402  (R35 GT-B147: the ONE block time, D-GT-48)
 H_PER_CPU_S = 5344.0           # dero-rft §0.12 D-22: 94,623.4 H/s / 17.71 cores, measured live 2026-11-11/12
 OUT = ROOT / 'harness/runtime/gt_time_to_coins.json'
 
@@ -124,7 +125,7 @@ def main(argv):
     if a.hs is not None and a.hs <= 0:
         ap.error('--hs must be > 0')
     live = json.loads((ROOT / 'harness/runtime/gt_reward_live.json').read_text()).get('aggregate', {})
-    block_ms = live.get('block_interval_ms', {}).get('mean') or 18000.0
+    block_ms = econsim.BLOCK_S * 1000.0                 # R35 GT-B147 (D-GT-48): the ONE block time, not the 59-block sample
     final_ms = live.get('final_phase_ms_mean') or 7863.6
     if a.difficulty is None:
         info = live_info()
@@ -152,7 +153,8 @@ def main(argv):
     elif a.hs is not None:
         e['hs_source'] = 'given (--hs)'
     e['difficulty_source'] = src
-    e['phase_source'] = 'harness/runtime/gt_reward_live.json aggregate (block_interval_ms.mean, final_phase_ms_mean)'
+    e['phase_source'] = ('block time econsim.BLOCK_S (D-GT-48); final phase harness/runtime/gt_reward_live.json aggregate '
+                         f"final_phase_ms_mean (n {live.get('blocks')} blocks)")
     print(json.dumps(e, indent=1))
     if a.write:
         why = record_ok(e)

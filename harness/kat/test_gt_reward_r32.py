@@ -301,7 +301,7 @@ MUTATIONS = [   # (file key, find, replace, why — the first two words name the
      "r32 refusal: the node's own prunedheight is not respected"),
     ('ri', "    return hashlib.sha256((salt + str(addr)).encode()).hexdigest()[:8]", "    return str(addr)[:8]",
      'r32 privacy: the pseudonym is the address prefix'),
-    ('ri', "ADDR_RX = re.compile(r'de[rt]o1')", "ADDR_RX = re.compile(r'dero1')",
+    ('ri', "ADDR_RX = privkit.ADDR_PREFIX_RX", "ADDR_RX = re.compile(r'dero1')",   # R35 B375: the shared prefix shape
      'r32 privacy: testnet deto1 addresses pass the scan'),
     ('ri', "        elif isinstance(o, str) and ADDR_RX.search(o):", "        elif False:",
      'r32 privacy: assert_private scans nothing'),

@@ -83,7 +83,7 @@ def gen(d):
 
 
 def run(d, *a):
-    return subprocess.run([PY, str(d / 'harness' / a[0]), *a[1:]], capture_output=True, text=True, cwd=d)
+    return subprocess.run([PY, str(d / 'harness' / a[0]), *a[1:]], capture_output=True, text=True, cwd=d, timeout=1800)
 
 
 def build(d):
@@ -273,7 +273,7 @@ def dk14(d, V, H, st):
     if not mods:
         return False, 'no local-change rows'
     names = subprocess.run(['git', 'diff', '--name-only', 'Release153', 'HEAD'],
-                           cwd=ROOT, capture_output=True, text=True).stdout.split()
+                           cwd=ROOT, capture_output=True, text=True, timeout=300).stdout.split()
     bad = [r['path'] for r in mods if r['path'] not in names]
     return not bad, f'{len(mods)} files claimed changed vs Release153; git agrees on {len(mods) - len(bad)}' + (f' BAD {bad[:3]}' if bad else '')
 
@@ -365,7 +365,7 @@ def upstream_fixture(run):
     w = run.split()
     probe = ' '.join(w[:25]) if len(w) > 25 else run
     r = subprocess.run(['git', 'grep', '-q', '-F', '-e', probe, 'Release153', '--', '*_test.go'], cwd=ROOT,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, timeout=300)
     return r.returncode == 0
 
 
@@ -601,7 +601,7 @@ def dk27(d, V, H, st):
             data = (man.parent / (f + m.get('suffix', ''))).read_bytes()
             got = hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
             want = subprocess.run(['git', 'rev-parse', f"{m['base']}:{f}"], cwd=ROOT, capture_output=True,
-                                  text=True).stdout.strip()
+                                  text=True, timeout=300).stdout.strip()
             if not (got == blob == want):
                 bad.append(f'{f}: copy {got[:10]} manifest {blob[:10]} git {want[:10]}')
     return not bad, (f'{n} baseline file(s), each equal to its git blob' if not bad else '; '.join(bad[:3]))
@@ -624,7 +624,7 @@ def dk28(d, V, H, st):
     t0 = _dt.datetime.fromisoformat(since).timestamp()
     t1 = _dt.datetime.fromisoformat(until[:23]).timestamp()
     pts, seen = [], set()
-    for f in sorted(set(_g.glob(os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '/logs/derod*.log') + _g.glob(str(ROOT / 'bin/derod*.log')))):
+    for f in sorted(set(_g.glob(str(Path.home() / 'dero-data/logs/derod*.log')) + _g.glob(str(ROOT / 'bin/derod*.log')))):
         with open(f, errors='replace') as fh:
             for l in fh:
                 if '"Chain extended"' not in l:
@@ -659,7 +659,7 @@ def dk29(d, V, H, st):
     size = int(re.search(r'const TOPORECORD_SIZE int64 = (\d+)', (ROOT / 'blockchain/storetopo.go').read_text()).group(1))
     claim_n = int(re.search(r'= ([\d,]+) records', r['claim']).group(1).replace(',', ''))
     claim_rem = int(re.search(r'remainder (\d+)', r['claim']).group(1))
-    now = Path(os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '/mainnet/topo.map').stat().st_size
+    now = (Path.home() / 'dero-data/mainnet/topo.map').stat().st_size
     ok = now % size == claim_rem and now // size >= claim_n
     return ok, (f'claimed {claim_n:,} records remainder {claim_rem}; now {now // size:,} records remainder {now % size} '
                 f'(record size {size} from storetopo.go)')
@@ -843,7 +843,7 @@ def dk35(d, V, H, st):
     if not rs:
         return False, 'no evolution round row on the page'
     base, head = rs[0]['base'], rs[0]['head']
-    g = lambda *a: subprocess.run(['git', *a], cwd=ROOT, capture_output=True, text=True).stdout
+    g = lambda *a: subprocess.run(['git', *a], cwd=ROOT, capture_output=True, text=True, timeout=300).stdout
     want = g('log', '--no-merges', '--format=%h', f'{base}..{head}').split()
     have = [c for r in rs for c in r['commits']]
     if sorted(want) != sorted(have) or len(set(have)) != len(have):
@@ -1002,8 +1002,8 @@ def mut_localdiff(d):
     """point a local-change row at a file git says did NOT change. Chosen at run time: a hard-coded file
     (blockchain/blockchain.go) became a real change in Round 12 and the mutation silently stopped mutating."""
     changed = set(subprocess.run(['git', 'diff', '--name-only', 'Release153', 'HEAD'], cwd=ROOT,
-                                 capture_output=True, text=True).stdout.split())
-    tracked = subprocess.run(['git', 'ls-files', '*.go'], cwd=ROOT, capture_output=True, text=True).stdout.split()
+                                 capture_output=True, text=True, timeout=300).stdout.split())
+    tracked = subprocess.run(['git', 'ls-files', '*.go'], cwd=ROOT, capture_output=True, text=True, timeout=300).stdout.split()
     unchanged = next(f for f in tracked if f not in changed and not f.startswith(('vendor/', 'harness/')))
     p = d / 'harness/model/verified.json'
     V = json.loads(p.read_text())

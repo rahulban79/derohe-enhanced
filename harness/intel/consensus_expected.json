@@ -1,0 +1,10 @@
+{
+ "_doc": "R35 B341 (FX35-05): consensus_intel grades a detector EXPECTED (raw grade kept in raw_grade) only when its grade is ANOMALY, an entry here names it with a reason, and the entry's predicate (consensus_intel.EXPECTED_PREDICATES: code over the facts the detector recorded) holds on that capture. An OBSERVED rule violation is never expected. An entry without a reason, with an unknown predicate or naming an unregistered detector fails G26.",
+ "expected": [
+  {
+   "detector": "D16-final-vs-regular",
+   "predicate": "pooling-zero-sum",
+   "reason": "rft B195 / r29 note: the final miniblock pays the integrator of the node that built the getwork template (blockchain/miner_block.go), so any pool node collects finals beyond its own regular share and the miners it serves collect fewer. With complete attribution the final shares and the regular shares both sum to 1, so every excess is exactly matched by deficits: the header data cannot tell pooling from anything else per participant, and the test fires on every healthy capture (115/115 series rows had ANOMALY >= 1). The concentration pooling could hide stays graded: D15 (one participant's final share, Wilson lower bound > 1/3) and D19 (the integrator-only coalition > 1/3). The predicate holds only while every deviator carries a pooling pattern and both share sums are 1."
+  }
+ ]
+}

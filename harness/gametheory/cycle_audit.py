@@ -57,6 +57,34 @@ class _ReadCounts(list):
 READS = _ReadCounts()
 
 
+def read_provenance(counts, declared):
+    """R35 GT-B132 (R35-GT7): which node answered the failover reads of one audit. counts: {'method@node': n} (the
+    _ReadCounts tally; failed reads name node None); declared: the host:port the record names as its chain side.
+    {'reads_by_node': {node: n}, 'reads_failed': n, 'nodes_answered': [...], 'mixed': bool, 'single_source': bool}:
+    mixed is True when any read was answered by a node other than `declared` (node 1 failed for a while and node 2
+    answered): the audit then mixes two nodes' views and is NOT proven single-source. Pure."""
+    by, failed = {}, 0
+    for k, n in (counts or {}).items():
+        node = k.rsplit('@', 1)[-1] if '@' in k else None
+        if node in (None, 'None'):
+            failed += int(n)
+            continue
+        by[node] = by.get(node, 0) + int(n)
+    mixed = any(nd != declared for nd in by)
+    return {'reads_by_node': dict(sorted(by.items())), 'reads_failed': failed, 'nodes_answered': sorted(by),
+            'mixed': mixed, 'single_source': bool(by) and not mixed}
+
+
+def mixed_source(au):
+    """True when a written audit is marked mixed-source (daemon.mixed), or its failover tally names a node other than
+    its declared daemon.rpc (an audit written before R35 carries only the tally). Pure."""
+    d = (au or {}).get('daemon') or {}
+    if d.get('mixed') is True:
+        return True
+    fr = d.get('failover_reads')
+    return bool(fr) and read_provenance(fr, d.get('rpc'))['mixed']
+
+
 def rpc(m, p, network='mainnet', daemon=None, failover=False):
     """read-only JSON-RPC to the daemon of `network` (r34 pre-flight: was always the mainnet node, so a sim record was
     audited against mainnet state); R34 GT-B92: `daemon` (host:port, --daemon) reads another node of that network,
@@ -208,7 +236,7 @@ def audit_network(rec, given=None):
     net = given or own
     if net != own:
         raise SystemExit(f'the record was played on {own}, not {net}')
-    if net not in ('sim', 'mainnet'):
+    if net not in ('sim', 'testnet', 'mainnet'):         # R35 GT-B134: + testnet
         raise SystemExit(f'unknown network {net}')
     return net
 
@@ -392,7 +420,13 @@ def g36_game(scid, net, out):
     (rounds 0, prize not played) overwrote the settled game's audit (20261121T010441, 5/5 genuine) and G36 failed."""
     np_ = (out.get('sum_check') or {}).get('not_played')
     played = isinstance(np_, list) and 'prize' not in np_       # no sum_check: not a proven game
-    return bool(scid) and net == 'mainnet' and bool(out.get('rounds')) and played
+    # R35 B390 (CR-5): a PLAYED cycle is G36's input only when its own audit proves it: settled (a round drawn with every
+    # player entered), at least one genuine round, and payoffs that balance (sum_check.ok is True). An all-solo or
+    # unbalanced newer cycle would otherwise overwrite the settled game's audit (the GT-B121 class); its per-record
+    # audit is still written, and gt_gate.g36 still matches the file's record against the cycle's evidence.
+    proven = out.get('game_settled') is True and isinstance(out.get('genuine_rounds'), list) \
+        and bool(out.get('genuine_rounds')) and (out.get('sum_check') or {}).get('ok') is True
+    return bool(scid) and net == 'mainnet' and bool(out.get('rounds')) and played and proven
 
 
 def main(argv):
@@ -400,12 +434,14 @@ def main(argv):
     ap.add_argument('--record', required=True)
     ap.add_argument('--run', default=None, help='the cycle run (default: the record\'s own "run"; r32a: the pipeline passed none and the R32 run was read for a ladder record)')
     ap.add_argument('--earn-run', default='r32-mainnet-earn')
-    ap.add_argument('--network', choices=['sim', 'mainnet'], default=None,
+    ap.add_argument('--network', choices=['sim', 'testnet', 'mainnet'], default=None,
                     help='r34: the network the record was played on (default: the record\'s own "network")')
     ap.add_argument('--write', action='store_true')
     ap.add_argument('--no-metrics', action='store_true', help='r34c: leave out the node\'s per-SCID /metrics counters')
     ap.add_argument('--daemon', default=None, help='R34 GT-B92: the node whose chain side is read (host:port; default the '
                     'network\'s daemon, node 1 on mainnet; node 2 = 127.0.0.1:20102, its floor 7,930,057 refuses older windows)')
+    ap.add_argument('--pin', action='store_true', help='R35 GT-B132: read the network daemon only (no failover to node 2): '
+                    'the pinned re-read that makes a mixed-source audit single-source again (--write allowed)')
     a = ap.parse_args(argv)
     gtlib = _lib()[1]
     if a.write and a.daemon:
@@ -425,7 +461,8 @@ def main(argv):
     earn = [json.loads(l) for l in ef.read_text().splitlines() if l.strip()] if ef.exists() else []
     daemon = a.daemon or gtlib.NETWORKS[net]['daemon']        # R34 GT-B92
     # R34 GT-B93: without --daemon the mainnet chain reads fail over to node 2 (gtlib.rpc_read, logged); --daemon pins
-    nrpc = (lambda m, p: rpc(m, p, net, daemon)) if a.daemon else (lambda m, p: rpc(m, p, net, None, failover=True))   # noqa: E731
+    # R35 GT-B132: --pin reads the network daemon only (a pinned re-read, single-source by construction)
+    nrpc = (lambda m, p: rpc(m, p, net, daemon)) if (a.daemon or a.pin) else (lambda m, p: rpc(m, p, net, None, failover=True))   # noqa: E731
     floor = chain_floor(nrpc, net, daemon)              # R34 GT-B88
     pv = _scread().read_vars(nrpc, scid, prefixes=['n'], strict=True)['stringkeys'] if scid else {}   # r34c GT-B53
     addrs = wallet_addresses(rec['wallets'], net)
@@ -441,6 +478,14 @@ def main(argv):
     out['daemon'] = {'rpc': daemon, 'floor': floor}     # R34 GT-B92: the node the chain side was read on
     if READS.counts:                                    # R34 GT-B93: the node that answered every failover read
         out['daemon']['failover_reads'] = dict(READS.counts)
+    # R35 GT-B132: per-node provenance of the reads; a read answered by another node than `rpc` marks the audit mixed
+    # (G36 and audit_security_gate V5 then refuse it as single-source not proven until a --pin re-read is written)
+    prov = read_provenance(READS.counts, daemon)
+    out['daemon'].update({'mixed': prov['mixed'], 'reads_by_node': prov['reads_by_node'], 'reads_failed': prov['reads_failed'],
+                          'pinned': bool(a.daemon or a.pin), 'single_source': bool(a.daemon or a.pin) or prov['single_source']})
+    if prov['mixed']:
+        print(f"WARNING: mixed-source audit: reads answered by {prov['nodes_answered']} while the record names {daemon}; "
+              'G36/V5 refuse it until a pinned re-read (--pin --write)', file=sys.stderr)
     text = json.dumps(out, indent=1, sort_keys=True)
     if gtlib.banguard.scan_text(text):
         print('refused: the audit would carry a banned address')

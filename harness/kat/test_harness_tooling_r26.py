@@ -117,7 +117,7 @@ def ht1(P):
         finally:
             if child.poll() is None:
                 child.kill()
-                child.wait()
+                child.wait(timeout=60)
         left = sorted(str(p.relative_to(base)) for p in base.rglob('*'))
         none = F.shadow_teardown({}, Path(d) / 'absent')
     want_left = ['candidate', 'candidate/console.txt', 'candidate/derod.log', 'control', 'control/console.txt', 'control/derod.log']
@@ -176,10 +176,10 @@ def ht4(P):
         env = {**os.environ, 'GIT_AUTHOR_DATE': '2026-01-02T03:04:05+00:00', 'GIT_COMMITTER_DATE': '2026-01-02T03:04:05+00:00',
                'GIT_AUTHOR_NAME': 'k', 'GIT_AUTHOR_EMAIL': 'k@k', 'GIT_COMMITTER_NAME': 'k',
                'GIT_COMMITTER_EMAIL': 'k@k'}
-        subprocess.run(['git', 'init', '-q', d], check=True, env=env)
+        subprocess.run(['git', 'init', '-q', d], check=True, env=env, timeout=300)
         (Path(d) / 'f').write_text('x\n')
-        subprocess.run(['git', '-C', d, 'add', 'f'], check=True, env=env)
-        subprocess.run(['git', '-C', d, 'commit', '-q', '-m', 'k'], check=True, env=env)
+        subprocess.run(['git', '-C', d, 'add', 'f'], check=True, env=env, timeout=300)
+        subprocess.run(['git', '-C', d, 'commit', '-q', '-m', 'k'], check=True, env=env, timeout=300)
         t2 = G.inputs_time(d, {})
         t3 = G.inputs_time(d, {})
     rnd = fn_node(P['gda'], 'render')
@@ -286,7 +286,7 @@ def ht6(P):
 
 # ───────────────────────────── HT7 B116 ─────────────────────────────
 def git(d, *a, env=None):
-    return subprocess.run(['git', '-C', str(d), *a], check=True, capture_output=True, text=True, env=env).stdout.strip()
+    return subprocess.run(['git', '-C', str(d), *a], check=True, capture_output=True, text=True, env=env, timeout=300).stdout.strip()
 
 
 def ht7(P):
@@ -296,7 +296,7 @@ def ht7(P):
     quote = 'the quoted line of the anchored source'
     with tempfile.TemporaryDirectory() as d:
         r = Path(d)
-        subprocess.run(['git', 'init', '-q', d], check=True, env=env)
+        subprocess.run(['git', 'init', '-q', d], check=True, env=env, timeout=300)
         (r / 'src.go').write_text(f'a\nb\n{quote}\n')
         git(r, 'add', 'src.go', env=env)
         git(r, 'commit', '-q', '-m', 'R1 head', env=env)
@@ -520,7 +520,7 @@ MUTATIONS = [   # (key, find, replace, why)
     ('gda', "    now = inputs_time()                  # r26 B93: reproducible (two builds of one tree are byte-exact)\n",
      "    now = datetime.datetime.now().astimezone()\n",
      'B93: the page prints the wall-clock build time'),
-    ('gda', "    subprocess.run([sys.executable, str(HERE / 'prep_corpus.py')], capture_output=True)\n    src = sources(rows)",
+    ('gda', "    subprocess.run([sys.executable, str(HERE / 'prep_corpus.py')], capture_output=True, timeout=1800)\n    src = sources(rows)",   # R35: bounded
      "    src = sources(rows)", 'B93: the fingerprint hashes the previous build\'s corpus index'),
     ('area', "    if c != 'network':\n        return kind, severity, title",
      "    if True:\n        return kind, severity, title", 'B105: a network KPI is booked as a node regression'),

@@ -61,6 +61,14 @@ func (app *ApplicationData) notifyClose() {
 	}
 }
 
+// snapshot is a copy of the record for GetApplications (r35 B358: the map now holds the live record; isRequesting is
+// read atomically, the maps are shared as they were in the stored copy before).
+func (app *ApplicationData) snapshot() ApplicationData {
+	return ApplicationData{Id: app.Id, Name: app.Name, Description: app.Description, Url: app.Url,
+		Permissions: app.Permissions, Signature: app.Signature, RegisteredEvents: app.RegisteredEvents,
+		OnClose: app.OnClose, isRequesting: atomic.LoadUint32(&app.isRequesting), limiter: app.limiter}
+}
+
 func (app *ApplicationData) IsRequesting() bool {
 	return atomic.LoadUint32(&app.isRequesting) == 1
 }
@@ -150,6 +158,8 @@ type messageRegistration struct {
 	app     *ApplicationData
 	conn    *Connection
 	request *http.Request
+	// r35 B358 (WA-01): the session waits on result (buffered 1) for the decision before it reads any request
+	result chan bool
 }
 
 type Connection struct {
@@ -177,8 +187,11 @@ func (c *Connection) Close() error {
 }
 
 type XSWD struct {
-	// The websocket connected to and its app data
-	applications map[*Connection]ApplicationData
+	// The websocket connected to and its app data. r35 B358 (WA-01): the value is the session's own record, stored
+	// once addApplication accepted and sanitized it; requests are authorized by their connection's record only.
+	applications map[*Connection]*ApplicationData
+	// r35 B359 (WA-03): registrations whose prompt is still open, so Stop can close those prompts too
+	pending map[*Connection]*ApplicationData
 	// function to request access of a dApp to wallet
 	appHandler func(*ApplicationData) bool
 	// function to request the permission
@@ -253,7 +266,8 @@ func NewXSWDServerWithPort(port int, wallet *walletapi.Wallet_Disk, forceAsk boo
 	}
 
 	xswd := &XSWD{
-		applications:   make(map[*Connection]ApplicationData),
+		applications:   make(map[*Connection]*ApplicationData),
+		pending:        make(map[*Connection]*ApplicationData),
 		appHandler:     appHandler,
 		requestHandler: requestHandler,
 		logger:         logger,
@@ -369,30 +383,64 @@ func (x *XSWD) handler_loop() {
 	for {
 		select {
 		case msg := <-x.requests:
-			go func(msg messageRequest) {
-				response := x.handleMessage(msg.app, msg.request)
-				if response != nil {
-					if err := msg.conn.Send(response); err != nil {
-						x.logger.V(2).Error(err, "Error while writing JSON", "app", msg.app.Name)
-					}
-				}
-			}(msg)
+			go x.dispatch(msg)
 		case msg := <-x.registers:
-			response, accepted := x.addApplication(msg.request, msg.conn, msg.app)
-			if accepted {
-				msg.conn.Send(AuthorizationResponse{
-					Message:  response,
-					Accepted: true,
-				})
-			} else {
-				msg.conn.Send(AuthorizationResponse{
-					Message:  fmt.Sprintf("Could not connect the application: %s", response),
-					Accepted: false,
-				})
-				x.removeApplicationOfSession(msg.conn, msg.app)
-			}
+			// r35 B359 (WA-03): the connection prompt runs in its own goroutine (prompts stay one at a time through
+			// handlerMutex), so a pending prompt no longer stops this loop from receiving every other app's requests
+			go x.register(msg)
 		case <-x.ctx.Done():
 			return
+		}
+	}
+}
+
+// dispatch answers one request. r35 B359 (WA-02): a panic in a handler or in the daemon proxy used to end the whole
+// wallet process (this goroutine had no recover and handler.Handle is called directly, not through jrpc2's
+// panicToError); it is now answered as an internal error, with the stack in the wallet log only (rpcserver's r34
+// INF-G7 pattern).
+func (x *XSWD) dispatch(msg messageRequest) {
+	defer func() {
+		if r := recover(); r != nil {
+			err := rpcserver.HandlerPanic("XSWD "+msg.request.Method(), r)
+			msg.conn.Send(ResponseWithError(msg.request, jrpc2.Errorf(code.InternalError, "%s", err.Error())))
+		}
+	}()
+	response := x.handleMessage(msg.conn, msg.request)
+	if response != nil {
+		if err := msg.conn.Send(response); err != nil {
+			x.logger.V(2).Error(err, "Error while writing JSON", "app", msg.app.Name)
+		}
+	}
+}
+
+// register decides one registration and tells the waiting session (r35 B358/B359).
+func (x *XSWD) register(msg messageRegistration) {
+	x.Lock()
+	x.pending[msg.conn] = msg.app
+	x.Unlock()
+	response, accepted := x.addApplication(msg.request, msg.conn, msg.app)
+	x.Lock()
+	delete(x.pending, msg.conn)
+	x.Unlock()
+	// result is buffered (1): never blocks. An acceptance is posted BEFORE the client is told, so a request the client
+	// sends on reading "accepted" finds the decision made; a refusal after the answer, so the session (whose return
+	// closes the socket) never cuts the refusal message off.
+	if accepted {
+		if msg.result != nil {
+			msg.result <- true
+		}
+		msg.conn.Send(AuthorizationResponse{
+			Message:  response,
+			Accepted: true,
+		})
+	} else {
+		msg.conn.Send(AuthorizationResponse{
+			Message:  fmt.Sprintf("Could not connect the application: %s", response),
+			Accepted: false,
+		})
+		x.removeApplicationOfSession(msg.conn, msg.app)
+		if msg.result != nil {
+			msg.result <- false
 		}
 	}
 }
@@ -421,7 +469,11 @@ func (x *XSWD) Stop() {
 
 		conn.Close()
 	}
-	x.applications = make(map[*Connection]ApplicationData)
+	for conn, app := range x.pending { // r35 B359 (WA-03): open connection prompts end too
+		app.notifyClose()
+		conn.Close()
+	}
+	x.applications = make(map[*Connection]*ApplicationData)
 	x.logger.Info("XSWD server stopped")
 	x = nil
 }
@@ -439,7 +491,7 @@ func (x *XSWD) GetApplications() []ApplicationData {
 
 	apps := make([]ApplicationData, 0, len(x.applications))
 	for _, app := range x.applications {
-		apps = append(apps, app)
+		apps = append(apps, app.snapshot())
 	}
 
 	return apps
@@ -470,7 +522,11 @@ func (x *XSWD) RemoveApplication(app *ApplicationData) {
 func (x *XSWD) HasApplicationId(app_id string) bool {
 	x.Lock()
 	defer x.Unlock()
+	return x.hasApplicationIdLocked(app_id)
+}
 
+// hasApplicationIdLocked is HasApplicationId for a caller that holds x.Lock.
+func (x *XSWD) hasApplicationIdLocked(app_id string) bool {
 	for _, a := range x.applications {
 		if strings.EqualFold(a.Id, app_id) {
 			return true
@@ -482,6 +538,11 @@ func (x *XSWD) HasApplicationId(app_id string) bool {
 // Add an application from a websocket connection,
 // it verifies that application is valid and will add it to the application list if user accepts the request
 func (x *XSWD) addApplication(r *http.Request, conn *Connection, app *ApplicationData) (response string, accepted bool) {
+	// r35 B358 (WA-01): the caller's permission map is taken aside before any check. Upstream replaced it only after
+	// the early refusals ("without signature", "already added"), so a refused session kept whatever it sent, AlwaysAllow
+	// included. Only the validated subset below is ever stored on the record.
+	requested := app.Permissions
+	app.Permissions = map[string]Permission{}
 	// Sanity check
 	{
 		id := strings.TrimSpace(app.Id)
@@ -569,7 +630,7 @@ func (x *XSWD) addApplication(r *http.Request, conn *Connection, app *Applicatio
 			}
 
 			x.logger.V(1).Info("Signature matches ID", app.Id, mcheck)
-		} else if app.Permissions != nil && len(app.Permissions) > 0 {
+		} else if len(requested) > 0 {
 			response = "Application is requesting permissions without signature"
 			x.logger.V(1).Info(response, app.Name, app.Id)
 			return
@@ -582,9 +643,9 @@ func (x *XSWD) addApplication(r *http.Request, conn *Connection, app *Applicatio
 		}
 
 		// Check permission len
-		if len(app.Permissions) > 255 {
+		if len(requested) > 255 {
 			response = "Invalid permissions"
-			x.logger.V(1).Info(response, "permissions", len(app.Permissions))
+			x.logger.V(1).Info(response, "permissions", len(requested))
 			return
 		}
 
@@ -595,7 +656,7 @@ func (x *XSWD) addApplication(r *http.Request, conn *Connection, app *Applicatio
 			validPermissions := map[string]Permission{}
 			normalizedMethods := map[string]Permission{}
 
-			for n, p := range app.Permissions {
+			for n, p := range requested {
 				if strings.HasPrefix(n, "DERO.") {
 					x.logger.V(1).Info("Daemon requests are AlwaysAllow", n, p)
 					continue
@@ -649,7 +710,15 @@ func (x *XSWD) addApplication(r *http.Request, conn *Connection, app *Applicatio
 	x.handlerMutex.Lock()
 	defer x.handlerMutex.Unlock()
 
-	app.OnClose = make(chan bool, 1) // r34h GT-B54: buffered, see notifyClose
+	// r35 B359: registrations now run concurrently (handler_loop no longer waits on a prompt), so the ID check is
+	// repeated once this registration holds the prompt, and again at the insert below
+	if x.HasApplicationId(app.Id) {
+		response = "Application ID already added"
+		return
+	}
+
+	// r34h GT-B54: OnClose is buffered (see notifyClose); r35: it is made by handleWebSocket before the registration is
+	// sent, since Stop may signal a pending registration (x.pending) while this prompt runs
 	// r34h GT-B54: app.limiter is set by handleWebSocket before the registration is sent (was set here, in the
 	// handler_loop goroutine, while readMessageFromSession already read it: a data race under go test -race)
 	// check the permission from user
@@ -668,7 +737,12 @@ func (x *XSWD) addApplication(r *http.Request, conn *Connection, app *Applicatio
 		app.RegisteredEvents = map[rpc.EventType]bool{}
 
 		x.Lock()
-		x.applications[conn] = *app
+		if x.hasApplicationIdLocked(app.Id) {
+			x.Unlock()
+			response = "Application ID already added"
+			return
+		}
+		x.applications[conn] = app
 		x.Unlock()
 
 		accepted = true
@@ -703,9 +777,56 @@ func (x *XSWD) removeApplicationOfSession(conn *Connection, app *ApplicationData
 	}
 }
 
+// connApp is the authorized record of a connection (r35 B358 WA-01): authorization is bound to the connection, never
+// to an application ID. Upstream checked HasApplicationId(app.Id), an EqualFold scan that any other connection with
+// the same ID satisfied, and then used the session's own record, which a refused registration had left unsanitized.
+func (x *XSWD) connApp(conn *Connection) (*ApplicationData, bool) {
+	x.Lock()
+	defer x.Unlock()
+	app, ok := x.applications[conn]
+	return app, ok
+}
+
+// proxyDaemon answers a DERO.* request through the wallet's daemon client (r35 B359 WA-02): walletapi.CallRaw reads
+// the client under its lock, answers "daemon is offline" when a reconnect has cleared it (upstream read
+// GetRPCClient().RPC unlocked and called it: a nil-pointer panic in the window between Connected and the client) and
+// bounds the call by DAEMON_CALL_TIMEOUT (upstream used context.Background()).
+func (x *XSWD) proxyDaemon(request *jrpc2.Request) interface{} {
+	if !x.wallet.IsDaemonOnlineCached() {
+		x.logger.V(1).Info("Daemon is offline", "endpoint", x.wallet.Daemon_Endpoint)
+		return ResponseWithError(request, jrpc2.Errorf(code.Cancelled, "daemon %s is offline", x.wallet.Daemon_Endpoint))
+	}
+	var params json.RawMessage
+	err := request.UnmarshalParams(&params)
+	if err != nil {
+		x.logger.V(1).Error(err, "Error while unmarshaling params")
+		return ResponseWithError(request, jrpc2.Errorf(code.InvalidParams, "Error while unmarshaling params: %q", err.Error()))
+	}
+
+	x.logger.V(2).Info("requesting daemon with", "method", request.Method(), "param", request.ParamString())
+	result, err := walletapi.CallRaw(request.Method(), params)
+	if err != nil {
+		x.logger.V(1).Error(err, "Error on daemon call")
+		return ResponseWithError(request, jrpc2.Errorf(code.InvalidRequest, "Error on daemon call: %q", err.Error()))
+	}
+
+	// we set original ID
+	result.SetID(request.ID())
+
+	// Unmarshal result into response to sync wallet/daemon as RPCResponse type
+	var response interface{}
+	err = result.UnmarshalResult(&response)
+	if err != nil {
+		x.logger.V(1).Error(err, "Error on unmarshal daemon result")
+		return ResponseWithError(request, jrpc2.Errorf(code.InternalError, "Error on unmarshal daemon call: %q", err.Error()))
+	}
+
+	return ResponseWithResult(request, response)
+}
+
 // Handle a RPC Request from a session
 // We check that the method exists, that the application has the permission to use it
-func (x *XSWD) handleMessage(app *ApplicationData, request *jrpc2.Request) interface{} {
+func (x *XSWD) handleMessage(conn *Connection, request *jrpc2.Request) interface{} {
 	methodName := request.Method()
 	handler := x.rpcHandler[methodName]
 
@@ -713,48 +834,12 @@ func (x *XSWD) handleMessage(app *ApplicationData, request *jrpc2.Request) inter
 	if handler == nil {
 		// Only requests methods starting with DERO. are sent to daemon
 		if strings.HasPrefix(methodName, "DERO.") {
-			// if daemon is online, request the daemon
-			// wallet play the proxy here
-			// and because no sensitive data can be obtained, we allow without requests
-			if x.wallet.IsDaemonOnlineCached() {
-				var params json.RawMessage
-				err := request.UnmarshalParams(&params)
-				if err != nil {
-					x.logger.V(1).Error(err, "Error while unmarshaling params")
-					return ResponseWithError(request, jrpc2.Errorf(code.InvalidParams, "Error while unmarshaling params: %q", err.Error()))
-				}
-
-				x.logger.V(2).Info("requesting daemon with", "method", request.Method(), "param", request.ParamString())
-				result, err := walletapi.GetRPCClient().RPC.Call(context.Background(), request.Method(), params)
-				if err != nil {
-					x.logger.V(1).Error(err, "Error on daemon call")
-					return ResponseWithError(request, jrpc2.Errorf(code.InvalidRequest, "Error on daemon call: %q", err.Error()))
-				}
-
-				// we set original ID
-				result.SetID(request.ID())
-
-				// Unmarshal result into response to sync wallet/daemon as RPCResponse type
-				var response interface{}
-				err = result.UnmarshalResult(&response)
-				if err != nil {
-					x.logger.V(1).Error(err, "Error on unmarshal daemon result")
-					return ResponseWithError(request, jrpc2.Errorf(code.InternalError, "Error on unmarshal daemon call: %q", err.Error()))
-				}
-
-				json, err := result.MarshalJSON()
-				if err != nil {
-					x.logger.V(1).Error(err, "Error on marshal daemon response")
-					return ResponseWithError(request, jrpc2.Errorf(code.InternalError, "Error on marshal daemon call: %q", err.Error()))
-				}
-
-				x.logger.V(2).Info("received response", "response", string(json))
-
-				return ResponseWithResult(request, response)
-			} else {
-				x.logger.V(1).Info("Daemon is offline", "endpoint", x.wallet.Daemon_Endpoint)
-				return ResponseWithError(request, jrpc2.Errorf(code.Cancelled, "daemon %s is offline", x.wallet.Daemon_Endpoint))
+			// the wallet is a proxy here; no sensitive data can be obtained, so no permission is asked, and the
+			// proxy never takes handlerMutex (a pending wallet-method prompt does not stall it)
+			if _, ok := x.connApp(conn); !ok {
+				return nil
 			}
+			return x.proxyDaemon(request)
 		}
 
 		x.logger.Info("RPC Method not found", "method", methodName)
@@ -765,9 +850,10 @@ func (x *XSWD) handleMessage(app *ApplicationData, request *jrpc2.Request) inter
 	x.handlerMutex.Lock()
 	defer x.handlerMutex.Unlock()
 
-	// check that we still have the application connected
-	// otherwise don't accept as it may disconnected between both requests
-	if !x.HasApplicationId(app.Id) {
+	// check that this connection is still authorized (it may have disconnected between both requests); the record
+	// used below is the one stored for this connection by addApplication, never the session's own copy
+	app, ok := x.connApp(conn)
+	if !ok {
 		return nil
 	}
 
@@ -775,7 +861,13 @@ func (x *XSWD) handleMessage(app *ApplicationData, request *jrpc2.Request) inter
 	perm := x.requestPermission(app, request)
 	app.SetIsRequesting(false)
 	if perm.IsPositive() {
+		// r35 B359 (WA-08): a per-request context with its own Extra map; upstream copied the struct, so every request
+		// wrote "app_data" into the server-wide map that all apps share
 		wallet_context := *x.context
+		wallet_context.Extra = make(map[string]interface{}, len(x.context.Extra)+1)
+		for k, v := range x.context.Extra {
+			wallet_context.Extra[k] = v
+		}
 		wallet_context.Extra["app_data"] = app
 		ctx := context.WithValue(context.Background(), "wallet_context", &wallet_context)
 		response, err := handler.Handle(ctx, request)
@@ -856,11 +948,85 @@ func (x *XSWD) requestPermission(app *ApplicationData, request *jrpc2.Request) P
 	return perm
 }
 
-// block until the session is closed and read all its messages
-func (x *XSWD) readMessageFromSession(conn *Connection, app *ApplicationData) {
+type sessionRead struct {
+	buff []byte
+	err  error
+}
+
+// sessionReader is the one reader of a session's websocket; it ends when a read fails (the connection closed) or the
+// session returned (done closed).
+func sessionReader(conn *Connection, out chan<- sessionRead, done <-chan struct{}, closed func()) {
+	for {
+		_, buff, err := conn.Read()
+		if err != nil && closed != nil {
+			closed() // the connection ended: drop its record at once, as the direct read did (no channel hop)
+		}
+		select {
+		case out <- sessionRead{buff, err}:
+		case <-done:
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// awaitRegistration blocks until the registration of this session is decided (r35 B358 WA-01). Upstream started
+// reading requests as soon as the registration was queued, so a request pipelined behind the registration was read,
+// and dispatched, while the decision was pending. Anything that arrives before the decision (a request, or the close
+// of the connection) ends the session as before ("not authorized"), which also closes a pending prompt.
+func (x *XSWD) awaitRegistration(conn *Connection, app *ApplicationData, result <-chan bool, reads <-chan sessionRead) (bool, *sessionRead) {
+	select {
+	case accepted := <-result:
+		return accepted, nil
+	case r := <-reads:
+		// a client that read "accepted" may already have sent its first request: the acceptance was posted before the
+		// client was told (register), so it is here; the request is then served first
+		select {
+		case accepted := <-result:
+			if accepted {
+				return true, &r
+			}
+			return false, nil
+		default:
+		}
+		if r.err == nil {
+			x.logger.Info("App is not authorized and requests us, closing connection")
+		}
+		x.removeApplicationOfSession(conn, app) // closes the prompt (notifyClose) and the connection
+		select {                                // a prompt that still answers yes must not leave the record stored
+		case <-result:
+			x.removeApplicationOfSession(conn, app)
+		case <-x.ctx.Done():
+		}
+		return false, nil
+	case <-x.ctx.Done():
+		return false, nil
+	}
+}
+
+// block until the session is closed and read all its messages (only after the registration was accepted)
+func (x *XSWD) readMessageFromSession(conn *Connection, app *ApplicationData, reads <-chan sessionRead, first *sessionRead) {
 	defer x.removeApplicationOfSession(conn, app)
 
 	for {
+		var r sessionRead
+		if first != nil {
+			r, first = *first, nil
+		} else {
+			select {
+			case r = <-reads:
+			case <-x.ctx.Done():
+				return
+			}
+		}
+		if r.err != nil {
+			x.logger.V(2).Error(r.err, "Error while reading message from session")
+			return
+		}
+		buff := r.buff
+
 		// Remove application if it exceeds request rate limit
 		if app.limiter != nil && !app.limiter.Allow() {
 			x.logger.Error(fmt.Errorf("requests have exceeded rate limit"), "Rate limit exceeded", app.Name, "closing connection")
@@ -871,15 +1037,8 @@ func (x *XSWD) readMessageFromSession(conn *Connection, app *ApplicationData) {
 			return
 		}
 
-		// block and read the message bytes from session
-		_, buff, err := conn.Read()
-		if err != nil {
-			x.logger.V(2).Error(err, "Error while reading message from session")
-			return
-		}
-
-		// app tried to send us a request while he was not authorized yet
-		if !x.HasApplicationId(app.Id) {
+		// r35 B358: authorized by this connection's stored record, never by an application ID
+		if _, ok := x.connApp(conn); !ok {
 			x.logger.Info("App is not authorized and requests us, closing connection")
 			return
 		}
@@ -904,7 +1063,12 @@ func (x *XSWD) readMessageFromSession(conn *Connection, app *ApplicationData) {
 			continue
 		}
 
-		x.requests <- messageRequest{app: app, request: request, conn: conn}
+		// r35 B359 (WA-03): a bare send blocked for ever once Stop ended handler_loop (a leaked session goroutine)
+		select {
+		case x.requests <- messageRequest{app: app, request: request, conn: conn}:
+		case <-x.ctx.Done():
+			return
+		}
 	}
 }
 
@@ -971,8 +1135,24 @@ func (x *XSWD) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// r34h GT-B54: the rate limiter exists before the session goroutine and handler_loop share app_data (the channel
 	// send orders this write before addApplication; readMessageFromSession runs in this goroutine after it)
 	app_data.limiter = rate.NewLimiter(10.0, 20)
-	x.registers <- messageRegistration{conn: connection, request: r, app: &app_data}
-	x.readMessageFromSession(connection, &app_data)
+	app_data.OnClose = make(chan bool, 1) // r34h GT-B54: buffered, see notifyClose (made before Stop can see the registration)
+
+	reads := make(chan sessionRead)
+	done := make(chan struct{})
+	defer close(done)
+	go sessionReader(connection, reads, done, func() { x.removeApplicationOfSession(connection, &app_data) })
+
+	reg := messageRegistration{conn: connection, request: r, app: &app_data, result: make(chan bool, 1)}
+	select { // r35 B359 (WA-03): never a bare send (Stop ends handler_loop)
+	case x.registers <- reg:
+	case <-x.ctx.Done():
+		return
+	}
+	accepted, first := x.awaitRegistration(connection, &app_data, reg.result, reads)
+	if !accepted {
+		return
+	}
+	x.readMessageFromSession(connection, &app_data, reads, first)
 }
 
 func isASCII(s string) bool {

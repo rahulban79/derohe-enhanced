@@ -200,7 +200,7 @@ def pf4(root):
                                   ('upper', t.upper(), 2, 'not a 16-hex tag'), ('unregistered', '0123456789abcdef', 2, 'not a registered tag'),
                                   ('mixed', f'{t},{t[:8]}', 2, 'not a 16-hex tag')):
         args = [sys.executable, '-I', str(Path(root) / PATHS['audit']), '--state-file', str(sf)] + (['--tags', tags] if tags is not None else [])
-        r = subprocess.run(args, capture_output=True, text=True, cwd=str(root))
+        r = subprocess.run(args, capture_output=True, text=True, cwd=str(root), timeout=1800)
         det[name] = [r.returncode, r.stdout.strip()[:120]]
         ok = ok and r.returncode == want and (want != 2 or ('refused' in r.stdout and why in r.stdout))
     try:

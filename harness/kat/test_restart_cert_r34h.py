@@ -3,7 +3,7 @@
 contains a source commit, or "none" (r34h GT-B106: the 2026-11-21 restart notification rested on targeted tests; the
 last full run predated 13 non-test Go changes).
 
-  RC1  a full run (test, mutate, kats PASS; done END) on a head that contains C is named; of two, the newest
+  RC1  a full run (every code stage PASS, R35 B379; done END) on a head that contains C is named; of two, the newest
   RC2  a newer PROJECT-ONLY run (project PASS, no test / mutate / kats) is not counted; the older full run is named
   RC3  a newer full run on an OLDER head (does not contain C) is not counted
   RC4  a full run that records no head certifies nothing -> none
@@ -41,9 +41,9 @@ def contains(c, h):
     return c in ANC.get(h, set())
 
 
-def run(stages, head=H_NEW, done=True, extra=(), dirty='absent'):
+def run(stages, head=H_NEW, done=True, extra=(), dirty=False):
     ev = [dict({'stage': 'run', 'status': 'BEGIN', 'round': 'r34'}, **({'head': head} if head else {}),
-               **({} if dirty == 'absent' else {'dirty': dirty}))]
+               **({} if dirty == 'absent' else {'dirty': dirty, 'dirty_scope': 'tracked+untracked'}))]   # R35 B379
     for s, st in stages:
         ev.append({'stage': s, 'status': st})
     ev += list(extra)
@@ -52,7 +52,8 @@ def run(stages, head=H_NEW, done=True, extra=(), dirty='absent'):
     return ev
 
 
-FULL = [('guard', 'PASS'), ('test', 'PASS'), ('kats', 'PASS'), ('mutate', 'PASS')]
+FULL = [(s, 'PASS') for s in ('guard', 'format', 'flaky', 'test', 'soundness', 'kats', 'mutate', 'race', 'build',
+                              'shadow', 'install')]   # R35 B379: the whole code pipeline (F1)
 
 
 def kats(m):
@@ -78,7 +79,7 @@ def kats(m):
     n2, _ = m.certify(r7, C, binary_sha='ef' * 6, contains=contains)
     out.append(('RC7', n1 == 'pipeline_20261120T010000' and n2 is None, (n1, n2)))
     # RC8: main against the real repo's git (read-only) and a temporary runs dir
-    head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True, text=True, timeout=300).stdout.strip()
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
 
@@ -107,18 +108,18 @@ def kats(m):
 
 
 MUTANTS = [
-    ("    missing = [s for s in FULL_STAGES if 'PASS' not in st.get(s, set())]\n", "    missing = []\n",
+    ("    missing = [s for s in FULL_STAGES if 'PASS' not in st.get(s, set())]\n"
+     "    missing += [s for s in SKIP_OK_STAGES if not st.get(s, set()) & {'PASS', 'SKIP'}]\n", "    missing = []\n",
      'a project-only run counted as full'),
     ("        if c is not True:\n", "        if c is None:\n", 'a run on an older head counted'),
-    ("    failed = [s for s in FULL_STAGES if 'FAIL' in st.get(s, set())]\n", "    failed = []\n",
+    ("    failed = sorted(s for s, v in st.items() if 'FAIL' in v and s not in POST_STAGES)\n", "    failed = []\n",
      'a FAIL beside a PASS ignored'),
     ("    if not any(e.get('stage') == 'done' and e.get('status') == 'END' for e in events):\n",
      "    if False:\n", 'an unfinished run counted'),
     ("        if binary_sha and not has_binary(ev, binary_sha):\n", "        if False:\n", 'the binary check skipped'),
     ("    for name in sorted(runs, reverse=True):\n", "    for name in sorted(runs):\n", 'the oldest run named'),
-    ("        if dirty is True or dirty is None:\n", "        if False:\n", 'a dirty BEGIN tree certifies (F5 dropped)'),
-    ("            return e['dirty'] if 'dirty' in e else 'absent'\n", "            return 'absent'\n",
-     'the BEGIN dirty flag ignored'),
+    ("        if dirty is not False:\n", "        if False:\n", 'a dirty BEGIN tree certifies (F5 dropped)'),
+    ("            return e['dirty']\n", "            return False\n", 'the BEGIN dirty flag ignored'),
 ]
 
 

@@ -81,7 +81,7 @@ func handle_prompt_command(l *readline.Instance, line string) {
 
 	// handled closed wallet commands
 	switch command {
-	case "address", "rescan_bc", "seed", "set", "password", "get_tx_key", "i8", "payment_id":
+	case "address", "rescan_bc", "seed", "set", "password", "get_tx_key", "i8", "payment_id", "verify_payment_proof":
 		fallthrough
 	case "spendkey", "transfer", "close":
 		fallthrough
@@ -285,6 +285,13 @@ func handle_prompt_command(l *readline.Instance, line string) {
 			logger.Info("get_tx_key needs transaction hash as input parameter")
 			logger.Info("eg. get_tx_key ea551b02b9f1e8aebe4d7b1b7f6bf173d76ae614cb9a066800773fee9e226fd7")
 		}
+	case "verify_payment_proof": // r35 B361: receiver-side amount authentication (R23 C4)
+		if len(line_parts) != 3 {
+			logger.Info("verify_payment_proof needs the proof and the transaction hash")
+			logger.Info("eg. verify_payment_proof deroproof1... ea551b02b9f1e8aebe4d7b1b7f6bf173d76ae614cb9a066800773fee9e226fd7")
+			break
+		}
+		fmt.Fprintln(l.Stderr(), verify_payment_proof_text(wallet, line_parts[1], line_parts[2]))
 	case "sweep_all", "transfer_all": // transfer everything
 		//Transfer_Everything(l)
 
@@ -776,10 +783,10 @@ func ConfirmYesNoDefaultYes(l *readline.Instance, prompt_temporary string) bool 
 	if err == readline.ErrInterrupt {
 		if len(line) == 0 {
 			logger.Info("Ctrl-C received, Exiting")
-			os.Exit(0)
+			save_and_exit(0) // r35 CMD-06: was os.Exit without saving or closing the wallet
 		}
 	} else if err == io.EOF {
-		os.Exit(0)
+		save_and_exit(0)
 	}
 	l.SetPrompt(prompt)
 	l.Refresh()
@@ -800,10 +807,10 @@ func ConfirmYesNoDefaultNo(l *readline.Instance, prompt_temporary string) bool {
 	if err == readline.ErrInterrupt {
 		if len(line) == 0 {
 			logger.Info("Ctrl-C received, Exiting")
-			os.Exit(0)
+			save_and_exit(0) // r35 CMD-06: was os.Exit without saving or closing the wallet
 		}
 	} else if err == io.EOF {
-		os.Exit(0)
+		save_and_exit(0)
 	}
 	l.SetPrompt(prompt)
 
@@ -856,10 +863,10 @@ func ReadStringXSWDPrompt(l *readline.Instance, onClose chan bool, prompt string
 			if err == readline.ErrInterrupt {
 				if len(line) == 0 {
 					logger.Info("Ctrl-C received, Exiting")
-					os.Exit(0)
+					save_and_exit(0) // r35 CMD-06
 				}
 			} else if err == io.EOF {
-				os.Exit(0)
+				save_and_exit(0)
 			} else if err != nil {
 				logger.Error(err, "Error reading input")
 			}
@@ -1032,6 +1039,7 @@ var completer = readline.NewPrefixCompleter(
 	readline.PcItem("token_add"),
 	readline.PcItem("integrated_address"),
 	readline.PcItem("get_tx_key"),
+	readline.PcItem("verify_payment_proof"),
 	readline.PcItem("filesign"),
 	readline.PcItem("fileverify"),
 	readline.PcItem("filesign_huge"),
@@ -1078,6 +1086,8 @@ func usage(w io.Writer) {
 	io.WriteString(w, "\t\033[1mtransfer\033[0m\tTransfer/Send DERO to another address\n")
 	io.WriteString(w, "\t\t\tEg. transfer <address> <amount>\n")
 	io.WriteString(w, "\t\033[1mtransfer_all\033[0m\tTransfer everything to another address\n")
+	io.WriteString(w, "\t\033[1mverify_payment_proof\033[0m\tAuthenticate the amount of a payment proof sent to this wallet\n")
+	io.WriteString(w, "\t\t\tEg. verify_payment_proof <proof> <txid>\n")
 	io.WriteString(w, "\t\033[1mversion\033[0m\t\tShow version\n")
 	io.WriteString(w, "\t\033[1mbye\033[0m\t\tQuit wallet\n")
 	io.WriteString(w, "\t\033[1mexit\033[0m\t\tQuit wallet\n")

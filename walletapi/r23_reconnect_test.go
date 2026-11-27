@@ -176,11 +176,11 @@ func TestR23DropDoesNotHangOnSilentDaemon(t *testing.T) {
 // r23 merge: dropping the client also marks the wallet offline, so code gated only on Connected (xswd's proxy) never
 // sees Connected=true with a nil client while Connect redials.
 func TestR23DropClearsConnected(t *testing.T) {
-	saved := Connected
-	defer func() { Connected = saved }()
-	Connected = true
+	saved := IsConnected()
+	defer func() { setConnected(saved) }()
+	setConnected(true)
 	drop_rpc_client()
-	if Connected {
+	if IsConnected() {
 		t.Fatal("drop_rpc_client left Connected=true with no client")
 	}
 }

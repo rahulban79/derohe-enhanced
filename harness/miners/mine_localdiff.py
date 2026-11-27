@@ -19,7 +19,7 @@ DOCS = ('.md', '.html', '.svg', '.json', '.txt', '.sh')
 
 
 def git(*a):
-    return subprocess.run(['git', *a], cwd=M.ROOT, capture_output=True, text=True).stdout
+    return subprocess.run(['git', *a], cwd=M.ROOT, capture_output=True, text=True, timeout=300).stdout
 
 
 SEG_WINDOW = 40          # lines: the working tree may sit a little off HEAD; farther than this is another place
@@ -27,7 +27,8 @@ SEG_WINDOW = 40          # lines: the working tree may sit a little off HEAD; fa
 
 def hunk_segments(diff):
     """[[(new_line, added_text)]]: every hunk of a -U0 diff, split at each added top-level func (R23: a modified file's
-    new funcs joined an earlier func's hunk and a longer comment took its only citation). Pure."""
+    new funcs joined an earlier func's hunk and a longer comment took its only citation); R35: the new func's doc
+    comment travels with it. Pure."""
     segs = []
     for m in re.finditer(r'(?m)^@@ -\S+ \+(\d+)(?:,\d+)? @@.*\n((?:(?!@@).*(?:\n|$))*)', diff):
         ln, cur = int(m.group(1)), []
@@ -35,8 +36,16 @@ def hunk_segments(diff):
             if not l.startswith('+') or l.startswith('+++'):
                 continue
             if l.startswith('+func ') and cur:
-                segs.append(cur)
-                cur = []
+                # R35 (G16 lost UnBan_Address after B352): the doc comment (and blank lines) right above the new func
+                # belong to it; left in the previous segment, its longest line was that comment, which lies past the
+                # previous func's closing brace, so the previous func lost its only citation
+                k = len(cur)
+                while k and (cur[k - 1][1] == '' or cur[k - 1][1].startswith('//')):
+                    k -= 1
+                head, tail = cur[:k], cur[k:]
+                if head:
+                    segs.append(head)
+                cur = tail
             cur.append((ln, l[1:].strip()))
             ln += 1
         if cur:
@@ -53,7 +62,7 @@ def cite_segment(seg, near, long_enough):
     """the citation for one segment: its func declaration first when it starts at one (its longest line may be the
     doc comment of the NEXT func), else its longest lines; each candidate resolved NEAR its own line by `near(text,
     line)` (None when not within the window). Pure."""
-    first = [seg[0]] if seg and seg[0][1].startswith('func ') else []
+    first = [x for x in seg if x[1].startswith('func ')][:1]   # R35: the doc comment may now lead the segment
     for ln, cand in first + sorted(seg, key=lambda x: len(x[1]), reverse=True):
         if not long_enough(cand):
             continue

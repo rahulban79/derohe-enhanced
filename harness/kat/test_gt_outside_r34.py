@@ -166,7 +166,7 @@ MUTANTS = [
     ('an', "    return [[k, F[n]['text'], F[n]['from'], F[n]['upto']] for k, n in BEACON_KEYS]",
      "    return [[k, F[n]['text'].split(':')[0], F[n]['from'], F[n]['upto']] for k, n in BEACON_KEYS]", 'the beacon says less than the draft'),
     ('an', "FORWARD_RX = re.compile(r'\\b(?:APY|APR|", "FORWARD_RX = re.compile(r'\\b(?:", 'OR-5: an APY passes'),
-    ('an', "PRIV_RX = (re.compile(r'(?<![0-9a-fA-F])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{66})(?![0-9a-fA-F])'), ", "PRIV_RX = (",
+    ('an', "PRIV_RX = (privkit.HEX_KEY_RX, ", "PRIV_RX = (",   # R35 B375: the shared hex shape
      'a full 64-hex id passes'),
     ('an', "        if not (1 <= len(str(k).encode()) <= KEY_MAX and", "        if not (1 <= len(str(k).encode()) and", 'a beacon key over 32 bytes passes'),
     ('an', "            if not ok:\n                bad.append(f'hashrate claim refused", "            if False:\n                bad.append(f'hashrate claim refused",

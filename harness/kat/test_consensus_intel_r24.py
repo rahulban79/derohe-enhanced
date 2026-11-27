@@ -180,7 +180,10 @@ def ci1(m):
     # r25: 20 detectors (D19, D20 added); D20 needs GetConsensusStats, which this r24-shaped capture has not, so it reads
     # NO-DATA here (harness/kat/test_consensus_intel_r25.py proves it both ways)
     bad.pop('D20-alt-blocks', None) if bad.get('D20-alt-blocks') == 'NO-DATA' else None
-    ok = len(g) == len(m.DETECTOR_IDS) == 20 and not bad and got == want and k['difficulty_clamped_steps'] > 0 and k['difficulty_rule_checked'] == N - 2
+    # R35 (FX35-04): 21 detectors; D21 reads NO-DATA on a capture without the emission-auditor series
+    # (harness/kat/test_emission_auditor_d21_r35w.py proves it every way)
+    bad.pop('D21-emission-auditor', None) if bad.get('D21-emission-auditor') == 'NO-DATA' else None
+    ok = len(g) == len(m.DETECTOR_IDS) == 21 and not bad and got == want and k['difficulty_clamped_steps'] > 0 and k['difficulty_rule_checked'] == N - 2
     return ok, f'non-NORMAL {bad}; kpis {got} want {want}; clamped {k["difficulty_clamped_steps"]}'
 
 
@@ -323,7 +326,7 @@ KATS = [('CI1', ci1),
         ('CI13b', plant_case('D12-fork-fingerprint', 'OBSERVED', {'lookalike_fork': True}, 'e454090e0000')),
         ('CI14', plant_case('D13-v2-remnant', 'OBSERVED', {'v2peers': True})),
         ('CI15', plant_case('D14-concentration-regular', 'ANOMALY', {'concentration': True}, '"over_half": false')),
-        ('CI16', plant_case('D16-final-vs-regular', 'ANOMALY', {'pool': True}, 'm-pool0001')),
+        ('CI16', plant_case('D16-final-vs-regular', 'EXPECTED', {'pool': True}, 'm-pool0001')),   # R35 B341: by design, raw ANOMALY
         ('CI17', ci17), ('CI18', ci18), ('CI19', ci19), ('CI19b', ci19b)]
 
 MUTATIONS = [

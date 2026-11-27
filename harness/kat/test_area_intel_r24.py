@@ -405,6 +405,8 @@ def copy_mod():
     (d / MOD).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(HARNESS / MOD, d / MOD)
     shutil.copy2(HARNESS / 'intel/backlog_truth.py', d / 'intel/backlog_truth.py')   # r30 B230: is_open reads it
+    (d / 'kit').mkdir(exist_ok=True)                    # R35 B372 (HT-13): current_round() is kit/roundtracks.round_info
+    shutil.copy2(HARNESS / 'kit/roundtracks.py', d / 'kit/roundtracks.py')
     return d
 
 

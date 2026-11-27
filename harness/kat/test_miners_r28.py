@@ -259,7 +259,7 @@ def callers_equal_grep(C, n=4):
     bad = []
     for r in rows:
         name = r['title']
-        g = subprocess.run(['grep', '-rn', '--include=*.go', rf'\b{name}(', '.'], cwd=C.root, capture_output=True, text=True)
+        g = subprocess.run(['grep', '-rn', '--include=*.go', rf'\b{name}(', '.'], cwd=C.root, capture_output=True, text=True, timeout=300)
         ref = set()
         for hit in g.stdout.splitlines():
             cf, _, txt = hit.split(':', 2)
@@ -383,7 +383,7 @@ def clone_tree(dst):
     for p in sorted(ROOT.iterdir()):
         if p.name in ('.git',):
             continue
-        r = subprocess.run(['cp', '-cR', str(p), str(dst / p.name)], capture_output=True, text=True)
+        r = subprocess.run(['cp', '-cR', str(p), str(dst / p.name)], capture_output=True, text=True, timeout=1800)
         if r.returncode != 0:
             (shutil.copytree(p, dst / p.name, symlinks=True) if p.is_dir() else shutil.copy2(p, dst / p.name))
     for p in sorted(dst.glob('harness/**/__pycache__'), reverse=True):

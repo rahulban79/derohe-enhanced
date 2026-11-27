@@ -188,10 +188,9 @@ var _ = metrics.Set.GetOrCreateGauge("p2p_stuck_peer_held", func() float64 { ret
 
 // stuck_peer_views snapshots the handshaken connections.
 func stuck_peer_views() (views []stuck_view) {
-	self := GetPeerID()
 	connection_map.Range(func(k, value interface{}) bool {
 		c := value.(*Connection)
-		if c.State.Load() == HANDSHAKE_PENDING || c.Peer_ID == self {
+		if c.State.Load() == HANDSHAKE_PENDING { // r35 (B350): a peer claiming our id is no longer exempt
 			return true
 		}
 		ip := Address(c)

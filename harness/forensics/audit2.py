@@ -963,7 +963,7 @@ def anchor_reread(repo, rev, f, line, quote):
         p = Path(repo) / f
         lines = p.read_text().splitlines() if p.exists() else []
     else:
-        r = subprocess.run(['git', '-C', str(repo), 'show', f'{rev}:{f}'], capture_output=True, text=True)
+        r = subprocess.run(['git', '-C', str(repo), 'show', f'{rev}:{f}'], capture_output=True, text=True, timeout=300)
         if r.returncode:
             return None
         lines = r.stdout.splitlines()

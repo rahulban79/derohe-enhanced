@@ -31,6 +31,7 @@ import (
 
 	"github.com/deroproject/derohe/config"
 	"github.com/deroproject/derohe/cryptography/crypto"
+	"github.com/deroproject/derohe/tools/internal/storeguard"
 	"github.com/deroproject/derohe/transaction"
 	"github.com/deroproject/graviton"
 )
@@ -173,8 +174,10 @@ func openCopy(dir string) (*graviton.Store, error) {
 	if _, err := os.Stat(filepath.Join(abs, "version_root.bin")); err != nil {
 		return nil, fmt.Errorf("not a graviton store (no version_root.bin): %w", err)
 	}
-	if os.Getenv("FORENSICS_STORE_COPY_OK") != abs {
-		return nil, fmt.Errorf("refused: FORENSICS_STORE_COPY_OK must name this exact copy (graviton opens O_RDWR)")
+	// R35 B377 (FX-01): one shared guard — never a live store (node 1, node 2, any running derod --data-dir), and
+	// FORENSICS_STORE_COPY_OK must name this exact copy
+	if _, err := storeguard.CheckCopy(abs, "FORENSICS_STORE_COPY_OK"); err != nil {
+		return nil, err
 	}
 	return graviton.NewDiskStore(abs)
 }

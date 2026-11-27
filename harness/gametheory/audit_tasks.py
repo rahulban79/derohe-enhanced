@@ -424,12 +424,21 @@ def weak_distinct(fps):
     return any(separation(x, y)[1] in ('pruned-only', 'start-only') for i, x in enumerate(g) for y in g[i + 1:])
 
 
-def chain_agree(fps):
-    """True when every node reports the same hash at upto and (R34 GT-B103) the same balance treehash at upto where it
-    was read (a different value is a fork, eclipse or corrupt-state signal). Pure."""
-    hs = {(f.get('chain') or {}).get('hash_at_upto') for f in fps or [] if f}
-    th = {(f.get('chain') or {}).get('treehash_at_upto') for f in fps or [] if f} - {None}
-    return len(hs) <= 1 and len(th) <= 1
+def chain_agree(fps, require_tree=False):
+    """True when every node reports the same hash at upto and (R34 GT-B103) the same balance treehash at upto (a
+    different value is a fork, eclipse or corrupt-state signal). R35 GT-B127: a comparison counts only fields EVERY node
+    reported: when some fingerprints carry treehash_at_upto and others do not, the tree hash was not compared and the
+    answer is None (unknown, never agreement); require_tree (mainnet) gives None also when no node reported it. False
+    on any difference. Pure."""
+    fl = [f for f in fps or [] if f]
+    hs = {(f.get('chain') or {}).get('hash_at_upto') for f in fl}
+    tv = [(f.get('chain') or {}).get('treehash_at_upto') for f in fl]
+    th = set(tv) - {None}
+    if len(hs) > 1 or len(th) > 1:
+        return False
+    if None in tv and (th or require_tree):
+        return None
+    return True
 
 
 def seal(fps):
@@ -459,11 +468,12 @@ def seal(fps):
     return out, over
 
 
-def detection_entry(fps):
-    """R34 GT-B102/B103: the detection facts of one round from its revealers' fingerprints (sealed or not). Pure."""
+def detection_entry(fps, require_tree=False):
+    """R34 GT-B102/B103: the detection facts of one round from its revealers' fingerprints (sealed or not). R35 GT-B127:
+    detection_capable needs chain_agree True (None, a tree hash one node did not report, is not capable). Pure."""
     fl = [f for f in (fps or {}).values() if f]
     n = nodes_distinct(fl)
-    ag = chain_agree(fl) if fl else None
+    ag = chain_agree(fl, require_tree) if fl else None
     return {'nodes_distinct': n, 'chain_agree': ag, 'weak_distinct': weak_distinct(fl),
             'detection_capable': n >= 2 and ag is True}
 

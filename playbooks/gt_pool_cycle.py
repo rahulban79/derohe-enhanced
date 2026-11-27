@@ -57,6 +57,14 @@ R34 WS5 (D-GT-53, GT-B78/79; the lock rules: harness/gametheory/pool_v4.py):
                      inclusion height (inclusion_height), never the current height
   --prove-tags all   follow mode proves blocks of EVERY registered tag (an outsider's work too), with the chunked
                      proofs of ALT-N9-a; default 'ours'. A documented join path, not a funded value channel
+R35 (child rft D-GT-86):
+  GT-B142 budget     every DERO deposit (Fund, the rollover make-whole Fund, Register, Lock, MakeWhole) is reserved from
+                     the ONE declared round budget harness/runtime/gt_round_budget_<round>.json first (gtlib.budget_reserve,
+                     PoolCycle.call); mainnet without a user-declared budget refuses (nothing sent); a Fund for an epoch
+                     nobody proves (--max-proofs 0 / --anchors 0) is refused (fund_scheduled); each record carries 'budget'
+  GT-B140 payout     a follow walk is made only while its marginal claim + prover-fee refund covers its fees
+                     (PoolCycle.payout_gate, gtlib.proof_payout_ok, event walk_payout); --operator-subsidy makes it anyway,
+                     labelled operator-subsidised
 Exit 0 ok · 3 the audit failed · 5 mainnet without --mainnet-confirm · 6 banned address · 7 refused (R4 gate, S
 without its source) · 1 error.
 """
@@ -469,7 +477,8 @@ def verify_daemon(a):
     """the second daemon of the two-node audit (host:port), or None. Pure."""
     v = getattr(a, 'verify_daemon', None)
     if v is None:
-        return VERIFY_DAEMON_MAINNET if getattr(a, 'network', None) == 'mainnet' else None
+        net = getattr(a, 'network', None)          # R35 GT-B134: testnet node1 is the testnet's second node
+        return VERIFY_DAEMON_MAINNET if net == 'mainnet' else gtlib.second_daemon(net) if net == 'testnet' else None
     return None if str(v).lower() in ('', 'none', 'off') else str(v)
 
 
@@ -758,10 +767,12 @@ def rollover_fund(c, e, sv, ours, payers, st, rh):
         st[key]['txid'] = t
         c.run.save()
     c._on_txid = keep
+    c.budget_kind = 'rollover_fund'       # R35 GT-B142: debited from the round budget as its own kind
     try:
         tx = c.call(payers[0], 'pool', 'Fund', [arg_u('e', f)], dero=amt)
     finally:
         c._on_txid = None
+        c.budget_kind = None
     st[key]['txid'] = tx
     c.run.save()
     state = rollover_fund_state(c, st[key], st)
@@ -778,8 +789,66 @@ def rollover_fund(c, e, sv, ours, payers, st, rh):
     return part
 
 
+def makewhole_state(c, sent, journal=None):
+    """R34e R2-F2 / R35 GT-B138: the state of a recorded make-whole deposit sent = {'txid', 'h', 'payer', 'scope'}.
+    Its txids are the recorded one, else (a crash before the txid reached the run state) every txid the write-ahead
+    journal (`journal`, default c.journal) holds for (payer, pool.MakeWhole, scope). 'final' when one is final,
+    'pending' / 'unknown' while one is in the pool or unread, 'lost' once none can change the escrow; with no txid
+    anywhere: 'pending' for MW_SEND_STALE blocks after h, then 'lost'. Read-only (DERO.GetTransaction)."""
+    sent = sent or {}
+    txs = [str(sent['txid'])] if sent.get('txid') else []
+    jr = journal if journal is not None else getattr(c, 'journal', None)    # False: no journal to consult
+    if not txs and jr and sent.get('payer') and sent.get('scope'):
+        txs = jr.txids_of(sent['payer'], 'pool.MakeWhole', tuple(sent['scope']))
+    if not txs:
+        return 'lost' if c.height() - int(sent.get('h') or 0) >= MW_SEND_STALE else 'pending'
+    self = c
+
+    def one(t):
+        try:
+            tx = ((self.daemon('DERO.GetTransaction', {'txs_hashes': [t]}) or {}).get('txs') or [{}])[0]
+            return gt_cycle.tx_state(tx, self.topoheight())     # R34f-P3-F3: block_height is a topoheight
+        except Exception:  # noqa: BLE001 — unread: neither paid nor safe to resend
+            return 'unknown'
+    states = [one(t) for t in txs]
+    for st in ('final', 'pending', 'unknown'):
+        if st in states:
+            return st
+    return 'lost'
+
+
 class R4Refused(RuntimeError):
     """the R4 operator-neutral gate refused an operator Lock"""
+
+
+POOL_DEPOSIT_KIND = {'Fund': 'pool_fund', 'Register': 'register', 'Lock': 'lock', 'MakeWhole': 'makewhole'}
+
+
+def budget_round():
+    """the round the deposits are debited to: GT_BUDGET_ROUND (a KAT / a pre-flight) or harness/round.json current."""
+    return os.environ.get('GT_BUDGET_ROUND') or gtlib.round_id()
+
+
+def fund_scheduled(a):
+    """R35 GT-B142: (ok, reason) a Fund only for an epoch somebody will prove (mainnet epoch 19,854 was funded 100,000
+    with 0 proofs and 0 claims, gt_pool_mainnet_20261123T070654). Follow modes need --max-proofs > 0; the fixed-depth
+    mode needs --anchors > 0 and --depth >= 0. Pure."""
+    if getattr(a, 'follow', False):
+        if int(getattr(a, 'max_proofs', 0) or 0) <= 0:
+            return False, 'follow mode with --max-proofs 0: no proof is scheduled for the epoch'
+        return True, f'follow mode, up to {a.max_proofs} proofs'
+    if int(getattr(a, 'anchors', 0) or 0) <= 0:
+        return False, 'fixed-depth mode with --anchors 0: no proof is scheduled for the epoch'
+    return True, f'fixed depth: {a.anchors} anchors x depth {getattr(a, "depth", 0)}'
+
+
+def budget_record(network):
+    """R35 GT-B142: {'round', 'declared', 'spent', 'by_kind', 'problem'} for the epoch record (spent vs declared)."""
+    rid = budget_round()
+    b, why = gtlib.load_round_budget(rid)
+    sp = gtlib.budget_spent(rid, network=network)
+    return {'round': rid, 'network': network, 'declared': b['budget_atomic'] if b else None, 'spent': sp['total'],
+            'by_kind': sp['by_kind'], 'problem': why}
 
 
 class PoolCycle(gt_cycle.Cycle):
@@ -795,6 +864,19 @@ class PoolCycle(gt_cycle.Cycle):
         self.locks = parse_locks(a.lock, self.pool_version)
         self.lockex = {'pool_version': self.pool_version, 'who': getattr(a, 'lock_exercise', None), 'locks': [], 'epochs': [],
                        'periods': getattr(a, 'lock_periods', 1), 'r4': None} if (getattr(a, 'lock_exercise', None) or self.locks) else None
+
+    def call(self, n, key, entry, args=(), dero=0, asset=None):
+        """R35 GT-B142 (D-GT-54, R8): every DERO deposit of the pool cycle (Fund, the rollover make-whole Fund, Register,
+        Lock, MakeWhole) is first reserved from the ONE declared round budget (gtlib.budget_reserve; mainnet without a
+        declared budget refuses: gtlib.BudgetRefused, nothing sent). A reserve is never released automatically: a send
+        that raised may still have left the wallet, so the ledger over-counts rather than under-counts."""
+        if dero and int(dero) > 0:
+            kind = getattr(self, 'budget_kind', None) or POOL_DEPOSIT_KIND.get(entry, 'pool_fund')
+            net = getattr(self.a, 'network', 'sim')
+            st = gtlib.budget_reserve(budget_round(), kind, int(dero), net, note=f'{key}.{entry} by {n}')
+            self.ev('budget_debit', budget_kind=kind, amount=int(dero), entry=f'{key}.{entry}', who=n,
+                    declared=st.get('declared'), spent_before=(st.get('spent') or {}).get('total'), reason=st.get('reason'))
+        return gt_cycle.Cycle.call(self, n, key, entry, args, dero, asset)
 
     @gt_cycle.sending                             # R34 GT-B93: no failover read inside a send
     def install(self):
@@ -816,7 +898,11 @@ class PoolCycle(gt_cycle.Cycle):
                 self.code_versions[key] = dict(gtlib.code_version(f), guard=self.code_check(key, code, f), reused=True)
                 continue
             gt_cycle.manifest_require(code, f)  # R34 GT-B21: only an audited, listed source is installed (else nothing sent)
-            txid = self.send(m, {'sc': base64.b64encode(code.encode()).decode(), 'ringsize': 2, 'transfers': [], **({'sc_rpc': extra} if extra else {})}, f'{key}.install')
+            # R35 GT-B138 (TN-02): scoped (install, key, source): a crash between this send and the SCID write below
+            # (wait_height(+2) sat in between) made a relaunch install a second copy; the journal now answers the txid
+            with gt_cycle.action_scope(('install', key, f)):
+                txid = self.send(m, {'sc': base64.b64encode(code.encode()).decode(), 'ringsize': 2, 'transfers': [], **({'sc_rpc': extra} if extra else {})},
+                                 f'{key}.install')
             self.wait_height(self.height() + 2)
             self.run.state['scids'][key] = txid
             self.run.state.setdefault('install_h', {})[key] = self.inclusion_height(txid)
@@ -1272,6 +1358,38 @@ class PoolCycle(gt_cycle.Cycle):
             out[h] = ids
         return out
 
+    def payout_gate(self, e, todo, mb, walk_fee):
+        """R35 GT-B140 (R35-GT15): the payout side of one walk, from the pool storage: (ok, label, net, parts). The walk
+        is made only while the claim our tags gain from its mb credits (gtlib.marginal_claim: with one credited member
+        the 30 % cap binds from the first credit, so a further credit gains 0) plus the prover-fee refund of its
+        crediting proofs (gtlib.prover_refund: pfee per crediting proof inside pcap % of the epoch inflow; v5: pfee per
+        walk step, at most wmax steps per crediting proof) covers its fees. --operator-subsidy makes a negative walk
+        anyway and labels it 'operator-subsidised' (the operator's money, never a member's EV). Off mainnet (no real
+        DERO) the gate is computed and labelled 'sim-unenforced: ...', never refused, so sim pre-flights keep their walks."""
+        v = self.vars('pool')[0]
+        tags = getattr(self, 'tags', None) or {}
+        ours = {tags[n] for n in (getattr(self, 'members', None) or getattr(self, 'names', None) or []) if n in tags}
+        pre = f'W{e}_'
+        W = {k[len(pre):]: int(x or 0) for k, x in v.items() if k.startswith(pre)}
+        P = int(v.get(f'P{e}', 0) or 0)
+        pv = getattr(self, 'pool_version', 4) or 4
+        cap, ver = int(v.get('cap', 30) or 30), int(v.get('ver', pv) or pv)
+        crediting = sum(1 for h in todo if self.member_mb(h) > 0)
+        mine = sorted(ours & set(W), key=lambda t: -W[t]) or sorted(ours)
+        base = 10000 if ver >= 5 else 100            # the credit() weight base: v4 100, v5 10,000 (gt_pool_v5.bas credit line 50)
+        add = {mine[0]: base * int(mb)} if mine and mb else {}
+        gain = gtlib.marginal_claim(P, W, add, ours, cap, ver)
+        inflow = sum(int(v.get(f'{k}{e}', 0) or 0) for k in ('Ff', 'Fs', 'Fr'))
+        steps = len(todo) if ver >= 5 else None
+        refund = gtlib.prover_refund(crediting, int(v.get('pfee', 2000) or 0), inflow, int(v.get(f'Fp{e}', 0) or 0),
+                                     int(v.get('pcap', 50) or 0), P, steps=steps, wmax=int(v.get('wmax', 8) or 8))
+        ok, label, net = gtlib.proof_payout_ok(walk_fee, gain, refund, subsidised=bool(getattr(self.a, 'operator_subsidy', False)),
+                                               claim_weight=float(getattr(self.a, 'payout_claim_weight', 1.0)))
+        if getattr(self.a, 'network', 'sim') != 'mainnet' and not ok:
+            ok, label = True, f'sim-unenforced: {label}'
+        return ok, label, net, {'claim_gain': gain, 'refund': refund, 'fee': int(walk_fee), 'crediting_proofs': crediting,
+                                'pot': P, 'credited_tags': len(W), 'version': ver}
+
     def proof_cap(self):
         """r34 GT-B34: the fees-per-credit cap from the measured mainnet proof fee (gtlib.proof_fee_cap over the pool
         records, the tree and the record outbox), else the default measured constant."""
@@ -1399,6 +1517,9 @@ class PoolCycle(gt_cycle.Cycle):
             per = gtlib.fee_per_proof_measured([{'network': 'mainnet', 'proofs': self.proofs}]) or gtlib.PROOF_FEE_MEASURED
             ok, why = gtlib.proof_budget_ok(spent, self.epoch_credits, sum(self.proof_price_of(h, per) for h in todo), mb, self.proof_cap())
             self.ev('event_walk', event_h=m, anchor_h=H, lag=H - m, proofs=len(todo), member_mb=mb, ok=ok, reason=why)
+            if ok and todo:                              # R35 GT-B140: the payout side, after the cost cap
+                ok, label, net, parts = self.payout_gate(e, todo, mb, sum(self.proof_price_of(x, per) for x in todo))
+                self.ev('walk_payout', event_h=m, ok=ok, label=label, net=net, **parts)
             if not ok or not todo:
                 continue
             self.epoch_credits += mb
@@ -1441,6 +1562,10 @@ class PoolCycle(gt_cycle.Cycle):
             spent = proof_spent(self.proofs, getattr(self, 'stage_abandoned', ()), getattr(self, 'reverted_copies', ()))   # R34d AUD-P5 / audit round 2 R2-A: Stage fees included
             per = gtlib.fee_per_proof_measured([{'network': 'mainnet', 'proofs': self.proofs}]) or gtlib.PROOF_FEE_MEASURED
             ok, why = gtlib.proof_budget_ok(spent, self.epoch_credits, sum(self.proof_price_of(h, per) for h in todo), mb, self.proof_cap())
+            if ok and todo:                              # R35 GT-B140: the payout side, after the cost cap
+                ok, label, net, parts = self.payout_gate(e, todo, mb, sum(self.proof_price_of(x, per) for x in todo))
+                self.ev('walk_payout', h=H, target=target, ok=ok, label=label, net=net, **parts)
+                why = f'{why}; payout {label}'
             if not ok:
                 self.ev('proof_skip_budget', h=H, target=target, proofs=len(todo), member_mb=mb, reason=why)
                 seen = max(seen, H)
@@ -1656,10 +1781,19 @@ class PoolCycle(gt_cycle.Cycle):
                 if bad:
                     self.ev('makewhole_refused', epoch=e, tag=x[:8], owed=int(v['owed']), why=bad[:3])
                     continue
-                self.run.state.setdefault('makewhole_sent', {})[key] = {'txid': None, 'h': self.height()}
+                mw_scope = ('mw', int(e), x)       # R35 GT-B138: once-only per (epoch, tag) across relaunches
+                if sent and getattr(self, 'journal', None) is not None:
+                    # a recorded deposit that is final with the escrow still short (reverted) or lost: a NEW action
+                    self.journal.release(sent.get('payer') or payers[0], 'pool.MakeWhole', mw_scope, why='escrow short after the deposit')
+                self.run.state.setdefault('makewhole_sent', {})[key] = {'txid': None, 'h': self.height(), 'payer': payers[0],
+                                                                        'scope': list(mw_scope)}
                 self.run.save()                   # before the send: a crash mid-call is never read as "not sent"
-                txid = self.call(payers[0], 'pool', 'MakeWhole', [arg_u('e', e), arg_s('x', x)], dero=rem)
-                self.run.state['makewhole_sent'][key] = {'txid': txid, 'h': self.height()}
+
+                def keep(t, key=key):             # R35 GT-B138 (TN-02): the txid persisted as the wallet answers,
+                    self.run.state['makewhole_sent'][key]['txid'] = t     # before call() waits for it to be final
+                    self.run.save()
+                txid = self.scall(mw_scope, payers[0], 'pool', 'MakeWhole', [arg_u('e', e), arg_s('x', x)], dero=rem, hook=keep)
+                self.run.state['makewhole_sent'][key].update(txid=txid)
                 self.run.save()
                 mw2 = int(self.vars('pool')[0].get(f'mw{e}_{x}', 0) or 0)     # R34e R2-F2: what the escrow holds now
                 if mw2 < int(v['owed']):          # reverted (e.g. Insufficient Storage Gas: the fee is kept)
@@ -1667,8 +1801,9 @@ class PoolCycle(gt_cycle.Cycle):
                     self.ev('makewhole_unconfirmed', epoch=e, tag=x[:8], owed=int(v['owed']), mw=mw2, txid=txid[:12])
                     continue
             else:                           # v3: a private transfer (only the recipient's wallet sees the amount)
-                txid = self.send(payers[0], {'transfers': [{'destination': addr, 'amount': int(v['owed'])}], 'ringsize': 16},
-                                 f'makewhole.{e}.{x[:8]}')
+                with gt_cycle.action_scope(('mw3', int(e), x)):     # R35 GT-B138: once-only
+                    txid = self.send(payers[0], {'transfers': [{'destination': addr, 'amount': int(v['owed'])}], 'ringsize': 16},
+                                     f'makewhole.{e}.{x[:8]}')
             paid[x], txids[x] = int(v['owed']), txid
             done[key] = {'paid': int(v['owed']), 'txid': txid}
             self.run.save()
@@ -1780,14 +1915,7 @@ class PoolCycle(gt_cycle.Cycle):
         gt_cycle.tx_state (DERO.GetTransaction, read-only): 'pending' while in the pool or shallow, 'final' / 'lost' once
         it can no longer change the escrow; 'unknown' when it cannot be read. Without a txid (a crash between the record
         and the send) it is 'pending' for MW_SEND_STALE blocks after h, then 'lost' (resent)."""
-        txid = (sent or {}).get('txid')
-        if not txid:
-            return 'lost' if self.height() - int((sent or {}).get('h') or 0) >= MW_SEND_STALE else 'pending'
-        try:
-            tx = ((self.daemon('DERO.GetTransaction', {'txs_hashes': [str(txid)]}) or {}).get('txs') or [{}])[0]
-            return gt_cycle.tx_state(tx, self.topoheight())     # R34f-P3-F3: block_height is a topoheight
-        except Exception:  # noqa: BLE001 — unread: neither paid nor safe to resend
-            return 'unknown'
+        return makewhole_state(self, sent)
 
     def note_unlocks(self, v):
         """R34e-A6: record into lockex 'unlocks' the Unlock of a tag of ours that storage proves: s_ == 0 with since_
@@ -1959,7 +2087,7 @@ def lock_plan(a):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--network', choices=['sim', 'mainnet'], default='sim')
+    ap.add_argument('--network', choices=list(gtlib.NETWORKS), default='sim')   # R35 GT-B134: + testnet
     ap.add_argument('--run-id', default=None)
     ap.add_argument('--wallets', default='m1,m2,m3')
     ap.add_argument('--sponsor', type=int, default=100000, help='atomic funded into the epoch by the first wallet (1 DERO)')
@@ -1972,6 +2100,10 @@ def main(argv):
     ap.add_argument('--chunks', action='store_true', help='v3: prove blocks of <= 704 bytes with ProveBlockC/ProveParentC (raw Hash chunks, ALT-N9-a)')
     ap.add_argument('--follow', action='store_true', help='GT-B34: prove only around blocks with member work')
     ap.add_argument('--max-proofs', type=int, default=40, help='proof budget per epoch (follow mode)')
+    ap.add_argument('--operator-subsidy', action='store_true', help='R35 GT-B140: make a walk whose claim + prover-fee '
+                    'refund is below its fees anyway, labelled operator-subsidised (default: refused on mainnet)')
+    ap.add_argument('--payout-claim-weight', type=float, default=1.0, help='R35 GT-B140: the share of the marginal claim the '
+                    'payout gate counts: 1 = the claim as it stands, 0 = safe (a walk only when its refund covers its fees)')
     ap.add_argument('--anchor-source', choices=['headers', 'miner-log'], default='headers', help='r34 close GT-B34: follow '
                     'mode anchors on member blocks seen in headers (20 s poll) or on our miner\'s found-miniblock log events')
     ap.add_argument('--miner-log', default=None, help='miner log file(s), comma list (default gtlib.miner_log(network): '
@@ -2085,12 +2217,19 @@ def main(argv):
                         bad = _pool_v4().deposit_precheck(c.vars('pool')[0], 'Fund', c.height(), e, amount=a.sponsor)
                     else:
                         bad = []
+                    sched_ok, sched_why = fund_scheduled(a)          # R35 GT-B142: never fund an epoch nobody proves
+                    if not sched_ok:
+                        bad = list(bad) + [sched_why]
                     if bad:
                         c.ev('fund_refused', epoch=e, why=bad[:3])      # nothing sent; the epoch runs unfunded
                     else:
-                        c.call(c.names[0], 'pool', 'Fund', [arg_u('e', e)], dero=a.sponsor)
-                        done[str(e)] = {'funded': True}
-                        c.run.save()
+                        try:
+                            c.call(c.names[0], 'pool', 'Fund', [arg_u('e', e)], dero=a.sponsor)
+                        except gtlib.BudgetRefused as ex:              # R35 GT-B142 (D-GT-54): outside the round budget
+                            c.ev('fund_refused', epoch=e, why=[str(ex)[:300]], budget=True)
+                        else:
+                            done[str(e)] = {'funded': True}
+                            c.run.save()
                 else:
                     c.ev('fund_skip', epoch=e, reason='funded before a relaunch')
                 lates, claims, au, prove_error = measure_epoch(c, a, e, epochlen, grace, m)     # R34f R3-F1
@@ -2119,7 +2258,8 @@ def main(argv):
                    'start_atomic': e0, 'end_atomic': end, 'wall_s': round(time.time() - c.t0), 'loop_index': k,
                    'code_versions': getattr(c, 'code_versions', {}),       # r34 GT-B9 / GT-B3: file + sha12 per contract
                    'setup_calls': setup_calls if k == 0 else [],             # r34c: the setup's calls, once (first record)
-                   'setup_fees_atomic': sum(int(r.get('fee') or 0) for r in setup_calls) if k == 0 else 0}
+                   'setup_fees_atomic': sum(int(r.get('fee') or 0) for r in setup_calls) if k == 0 else 0,
+                   'budget': budget_record(a.network)}           # R35 GT-B142: spent vs declared, this round
             # R34g-A1-F2: a record the label rule refuses (labeled_record: RuntimeError for a full id left, ValueError
             # for two 64-hex ids sharing 12 hex digits) is not written, but never stops the loop: the epoch is marked
             # refused (a relaunch does not re-play it) and the next epochs, their make-whole included, still run

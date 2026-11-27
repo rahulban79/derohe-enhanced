@@ -25,7 +25,7 @@
       linear; Fund smoothing feeds only epochs at or after the deposit
   E11 ALT-N9-a/b: fee = gas + 200; chunk fees 1381 / 1378 vs hex 1740 / 1929; prover margin 71 -> 619; two proofs
       exceed 10M compute
-  E12 the CRIT-10 ranking: every GO-CANDIDATE once; tip to members = 1.23 % of B, Fund = 80 %; r34 WS4: the miners
+  E12 the CRIT-10 ranking: every GO-CANDIDATE once; tip to members = W13_MEMBER_SHARE of B (R35: measured), Fund = 80 %; r34 WS4: the miners
       column weighted by the measured outside member share (0: a Fund reaches no outside miner today, the unweighted
       80,000 kept), and the shared BLOCKS_PER_DAY 4,653.2: break-even 409,162 atomic/day (324,752 with ALT-N9-a)
   E13 gt_gate G35 in a temporary tree: a ledger entry with an unregistered check fails it ('ledger:'), a failing
@@ -194,8 +194,8 @@ def kat_e7(over):
     v = e.n4b_variance(10 ** 6, 8, 0.1, trials=300, seed=3)
     t_, p_, ratio = e.n4c_efficiency(10 ** 5)
     ok = (mirror and s0 == (3075, 0) and s1 == (3382, 5) and s1[0] - s0[0] == 307 and s1[0] * 10 + s1[1] == 33825
-          and s2 == (3085, 0) and abs(v['var_lump'] / v['var_spread'] - 8) < 1e-9 and abs(t_ - 1230) < 1e-6 and p_ == 80000
-          and round(ratio) == 65)
+          and s2 == (3085, 0) and abs(v['var_lump'] / v['var_spread'] - 8) < 1e-9 and abs(t_ - e.W13_MEMBER_SHARE * 10 ** 5) < 1e-6
+          and p_ == 80000 and round(ratio) == round(80000 / (e.W13_MEMBER_SHARE * 10 ** 5)))   # R35 GT-B147: the measured share
     return ok, mirror, s1, s2, round(ratio, 1)
 
 
@@ -252,7 +252,7 @@ def kat_e12(over):
     rk = res['r34']['ranking']
     by = {r['id']: r for r in rk}
     be = res['r34']['pool_breakeven']
-    ok = (sorted(by) == sorted(GO18) and len(rk) == 19 and by['ALT-N4-a']['member_atomic_day'] == 1230
+    ok = (sorted(by) == sorted(GO18) and len(rk) == 19 and by['ALT-N4-a']['member_atomic_day'] == round(e.W13_MEMBER_SHARE * 10 ** 5)
           and by['ALT-N4-a']['miners_atomic_day'] == 100000 and by['ALT-N4-c']['member_atomic_day'] == 80000
           and by['ALT-N4-c']['miners_atomic_day'] == 0 and by['ALT-N4-c']['miners_atomic_day_unweighted'] == 80000
           and by['ALT-N5-b']['miners_atomic_day'] == 0 and by['ALT-N4-c']['hashrate_gain'] == 0
@@ -281,7 +281,7 @@ def kat_e15(over):
     free_init = e.lock_boost_free_option(10 ** 5, 10 ** 5, 1000, 21000, 15000, T1, 'initial')
     half = e.lock_boost(5 * 10 ** 4, 10 ** 5, 20000, T1)
     cap = max(e.m5_payout(10 ** 6, W, 10 ** 6) for W in (0, 10 ** 5, 5 * 10 ** 5, 10 ** 6))
-    lv, sb = e.lock_leverage(), e.lock_supply_bound()
+    lv, sb = e.lock_leverage(x=0.0123), e.lock_supply_bound()     # R35 GT-B147: the pin keeps the R34 input share
     r100 = [r for r in lv['rows'] if r['table'] == 'v3' and r['S'] == 100000][0]
     ok = (all(v['ok'] for v in tb.values()) and not k3['ok'] and not k4['ok'] and k3['tiers'][0]['transfer'] == 0.2679
           and k4['tiers'][0]['transfer'] == 0.3333 and abs(closed - (3 - 2 * 2 ** 0.5)) < 1e-12 and abs(num - closed) < 1e-4

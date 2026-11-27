@@ -58,7 +58,7 @@ def sha16(b):
 
 
 def git(root, *a):
-    return subprocess.run(['git', '-C', str(root), *a], capture_output=True, text=True, check=True).stdout
+    return subprocess.run(['git', '-C', str(root), *a], capture_output=True, text=True, check=True, timeout=300).stdout
 
 
 def model(track):

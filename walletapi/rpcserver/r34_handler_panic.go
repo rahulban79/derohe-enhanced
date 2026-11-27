@@ -19,6 +19,10 @@ var handler_panic_log = func(r interface{}, method, id string, stack []byte) {
 	globals.Logger.WithName("wallet-rpc").Error(fmt.Errorf("%v", r), "wallet RPC handler recovered a panic", "method", method, "id", id, "stack", string(stack))
 }
 
+// HandlerPanic is handler_panic for the XSWD dispatcher (r35 B359 WA-02): the stack goes to the log, the caller gets
+// the method and an id.
+func HandlerPanic(method string, r interface{}) error { return handler_panic(method, r) }
+
 func handler_panic(method string, r interface{}) error {
 	var b [6]byte
 	id := "000000000000" // a failed random read still answers without the stack (the id is only a log key)

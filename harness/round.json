@@ -1,6 +1,6 @@
 {
  "_doc": "r23c round registry: the one place a round's ids live (read by harness/pipeline/fix_build_verify.py and harness/pipeline/benchlock.py, checked by harness/kat/test_round_registry_r23c.py). The literal string 'pending' means not known yet: never replace it with a guess. Protocol: artifacts/dero-rft.md and harness/README.md.",
- "current": "r34",
+ "current": "r35",
  "upstream_base": "bf274e5",
  "benchlock": "~/derohe-persist/bench.lock",
  "rounds": [
@@ -300,18 +300,40 @@
    "new_rpc_methods": {},
    "github_sync": {
     "base": "b7659611",
+    "target": "fb639d93",
+    "public_commit": "4bc4eb7"
+   },
+   "tracks": {
+    "miner": "paused",
+    "node": "active"
+   },
+   "evidence": "R34 READINESS (child rft D-GT-34, §8.4; the user 2026-11-18 18:20: \"once all this is ready, notify me to start ahead with R34\"), base 885a527b (the R33 contract sources frozen, D-GT-37). Delegated to the child rft artifacts/dero-game-theory-rft.md only (D-GT-18/D-GT-24; the parent stays parked, D-37). Discovery: 27 agents (26 completed), reports gametheory/research/r34/ (scrubbed copies); implementation in agent clones merged by branch (W34-1..W34-11), then the full pipeline as a harness-tracked background run, then the user is notified. Status stays 'planned' with phase 'readiness' until the user starts R34 (D-GT-40: the registry statuses are planned/in-progress/implemented/shipped/measured; mainnet spends wait for the user's start). The pipeline-owned gt miner runs; the user's own miner stays off. | 2026-11-19 14:07:42 the user restarted derod onto +22102026.r34 (bin/derod; pipeline_20261119T045224 S1-S6 PASS, certifying project-only pipeline_20261119T115219 PASS) and started R34 ('start R34'); RPC GetInfo 14:08: version +22102026.r34, height 7,926,379 at the tip (tip block 7 s old), 15 in / 12 out peers | 2026-11-22 D-GT-75 (the user): every defect found in R34 fixed in R34, W1-W3 worktrees + W4, then full pipeline runs 5..5l, each failure fixed in place (GT-B115 S3 chunks, GT-B117 W13 follow variants, GT-B118 S3k collect-all, GT-B119 decode, GT-B120 go_mutate worktree pool, GT-B121 G36 audit file, GT-B122/B123 step budgets). | MEASURED 2026-11-23: full pipeline_20261123T115502 (run 5l at b463b1c4) S1-S6 + install PASS: S3a 417 tests 0 flaky, 234 KATs, go mutations 1763/1763, race 27 packages 0 races, shadow 120/120 per node 0 treehash mismatches; the user restarted node 1 16:41:33 and node 2 16:42:08 (launchd) onto it: both +22102026.r34 at the same tip, tip age 1 s; its project stage failed G36 alone (GT-B121, fixed at 6c7cf663: G36 PASS); the certifying project-only run follows. | 2026-11-24 00:17 the certifying project-only pipeline_20261123T222248 at cf4a2bfe ok: KATs 35/35, mutations 34/34, gates 35/38 + 3 PAUSED (miner), failing none (G36 PASS), closing regen + tree check PASS (GT-B125); its S7 PASS predecessor pipeline_20261123T194337 failed only the regen close; 13 rows carried to R35 (D-GT-75/79/84/85). | 2026-11-24 03:49 public sync: staged from b7659611 -> fb639d93 (check 0 hits; 302 new, 123 modified, 0 deleted; scrubbed game-theory page, PDF and rft), pushed by the user as public 4bc4eb7 (1758bb3..4bc4eb7).",
+   "delegated_page": "artifacts/dero-enhanced-game-theory.html",
+   "pipeline_project": "pipeline_20261123T222248"
+  },
+  {
+   "id": "r35",
+   "status": "measured",
+   "version_suffix": "22102026.r35",
+   "new_tests_base": "e1547acc",
+   "merge_commit": "6459b601",
+   "head_after": "6459b601",
+   "pipeline_full": "pipeline_20261126T094455",
+   "go_mutations": "1960/1960",
+   "new_rpc_methods": {},
+   "github_sync": {
+    "base": "pending",
     "target": "pending"
    },
    "tracks": {
     "miner": "paused",
     "node": "active"
    },
-   "evidence": "R34 READINESS (child rft D-GT-34, §8.4; the user 2026-11-18 18:20: \"once all this is ready, notify me to start ahead with R34\"), base 885a527b (the R33 contract sources frozen, D-GT-37). Delegated to the child rft artifacts/dero-game-theory-rft.md only (D-GT-18/D-GT-24; the parent stays parked, D-37). Discovery: 27 agents (26 completed), reports gametheory/research/r34/ (scrubbed copies); implementation in agent clones merged by branch (W34-1..W34-11), then the full pipeline as a harness-tracked background run, then the user is notified. Status stays 'planned' with phase 'readiness' until the user starts R34 (D-GT-40: the registry statuses are planned/in-progress/implemented/shipped/measured; mainnet spends wait for the user's start). The pipeline-owned gt miner runs; the user's own miner stays off. | 2026-11-19 14:07:42 the user restarted derod onto +22102026.r34 (bin/derod; pipeline_20261119T045224 S1-S6 PASS, certifying project-only pipeline_20261119T115219 PASS) and started R34 ('start R34'); RPC GetInfo 14:08: version +22102026.r34, height 7,926,379 at the tip (tip block 7 s old), 15 in / 12 out peers | 2026-11-22 D-GT-75 (the user): every defect found in R34 fixed in R34, W1-W3 worktrees + W4, then full pipeline runs 5..5l, each failure fixed in place (GT-B115 S3 chunks, GT-B117 W13 follow variants, GT-B118 S3k collect-all, GT-B119 decode, GT-B120 go_mutate worktree pool, GT-B121 G36 audit file, GT-B122/B123 step budgets). | MEASURED 2026-11-23: full pipeline_20261123T115502 (run 5l at b463b1c4) S1-S6 + install PASS: S3a 417 tests 0 flaky, 234 KATs, go mutations 1763/1763, race 27 packages 0 races, shadow 120/120 per node 0 treehash mismatches; the user restarted node 1 16:41:33 and node 2 16:42:08 (launchd) onto it: both +22102026.r34 at the same tip, tip age 1 s; its project stage failed G36 alone (GT-B121, fixed at 6c7cf663: G36 PASS); the certifying project-only run follows. | 2026-11-24 00:17 the certifying project-only pipeline_20261123T222248 at cf4a2bfe ok: KATs 35/35, mutations 34/34, gates 35/38 + 3 PAUSED (miner), failing none (G36 PASS), closing regen + tree check PASS (GT-B125); its S7 PASS predecessor pipeline_20261123T194337 failed only the regen close; 13 rows carried to R35 (D-GT-75/79/84/85).",
-   "delegated_page": "artifacts/dero-enhanced-game-theory.html",
-   "pipeline_project": "pipeline_20261123T222248"
+   "evidence": "R35 OVERHAUL (the user 2026-11-25, parent rft §2.31): resume the broad node / forensics / harness / core-quality tracks parked since R31 and continue R34's game-theory track over node 1 and node 2; the miner track stays PAUSED. Planned 2026-11-25 from workflow wf_b6c10027-d24 (40 agents, 247 verified findings, ledger harness/runtime/r35_overhaul_findings.json): parent §8.0 rows B336-B395 (D-42), child §8.5 rows GT-B126-GT-B160 (D-GT-86). Current since the plan so the R35 work runs under its own round (D-GT-43 precedent); base e1547acc (the head after R34's publish commit). Node build unchanged (+22102026.r34) until an R35 build passes the full pipeline.",
+   "pipeline_project": "pipeline_20261127T015925"
   },
   {
-   "id": "r35",
+   "id": "r36",
    "status": "planned",
    "version_suffix": "pending",
    "new_tests_base": "pending",
@@ -328,7 +350,7 @@
     "miner": "paused",
     "node": "active"
    },
-   "evidence": "listed when r34 became the current round (D-GT-43): the registry keeps a next planned round after the current one (B90); nothing is planned for it yet",
+   "evidence": "listed when r35 became the current round (B90: the registry keeps a next planned round); nothing is planned for it yet",
    "pipeline_project": "pending"
   }
  ]

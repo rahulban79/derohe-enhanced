@@ -68,7 +68,7 @@ def fetch(url, cache):
         st, body = 0, f'fetch-error {type(e).__name__}: {e}'
     if st != 200:   # some hosts refuse Python's HTTP client but serve curl (e.g. quay.io's API): one curl retry
         import subprocess
-        r = subprocess.run(['curl', '-sSL', '-m', '30', '-w', '\n%{http_code}', url], capture_output=True, text=True)
+        r = subprocess.run(['curl', '-sSL', '-m', '30', '-w', '\n%{http_code}', url], capture_output=True, text=True, timeout=90)
         if r.returncode == 0 and r.stdout.rstrip().endswith('200'):
             st, body = 200, r.stdout.rstrip()[:-3]
     if cf:

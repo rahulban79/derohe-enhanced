@@ -54,7 +54,7 @@ every 10 s while a step runs ({t, step, idx, out_bytes}); the plan prints the st
 harness/runtime/r30_ceiling_{cpu,gpu}_*.json (bench records for G34 / hashrate_objective, schema B236: kind bench,
 quiet true, contention), harness/runtime/r30_qw/results.json (every step's parsed verdict).
 """
-import argparse, json, os, re, shutil, statistics, subprocess, sys, threading, time, urllib.request
+import argparse, json, os, re, shutil, signal, statistics, subprocess, sys, threading, time, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -311,6 +311,24 @@ def e_core_verdict(e_recs, p_recs):
 
 
 # ── running ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+def stop_group(p, grace=10.0):
+    """R35 (HK-12): TERM the process group of `p` (it leads its own), wait up to `grace` s, then KILL it; reap p."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            break
+        try:
+            p.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            continue
+        try:
+            os.killpg(p.pid, 0)                              # the leader is gone; a grandchild may still hold the group
+        except (ProcessLookupError, PermissionError):
+            break
+        time.sleep(min(grace, 1.0))
+
+
 class Runner:
     def __init__(self, a, root=ROOT):
         self.a, self.root = a, Path(root)
@@ -349,7 +367,9 @@ class Runner:
             lf.write(f"\n# {time.strftime('%H:%M:%S')} {' '.join(map(str, cmd))} env={sorted((env or {}).items())}\n")
             lf.flush()
             start = lf.tell()
-            p = subprocess.Popen(full, cwd=cwd or self.root, env=e, stdout=lf, stderr=subprocess.STDOUT)
+            # R35 (B371, HK-12): its own process group, so a timeout stops the whole step (benchlock forwards the TERM
+            # to the bench's group and releases its lock only after it is gone), never only the benchlock wrapper
+            p = subprocess.Popen(full, cwd=cwd or self.root, env=e, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
             stop = threading.Event()
 
             def beat():
@@ -360,9 +380,13 @@ class Runner:
             try:
                 rc = p.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                p.kill()
+                stop_group(p)
                 rc = 124
-            stop.set()
+            except BaseException:
+                stop_group(p)                                # an interrupted window leaves no step running
+                raise
+            finally:
+                stop.set()
         with open(logp) as lf:
             lf.seek(start)
             return rc, lf.read()

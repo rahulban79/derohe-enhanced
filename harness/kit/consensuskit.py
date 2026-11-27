@@ -9,7 +9,7 @@ threshold stated), NORMAL, NO-DATA. Participants are salted pseudonyms; this nod
 """
 import json
 
-GRADE_COL = {'OBSERVED': 'var(--gap)', 'ANOMALY': 'var(--warn)', 'NORMAL': 'var(--ok)', 'NO-DATA': 'var(--mut)'}
+GRADE_COL = {'OBSERVED': 'var(--gap)', 'ANOMALY': 'var(--warn)', 'NORMAL': 'var(--ok)', 'NO-DATA': 'var(--mut)', 'EXPECTED': 'var(--mut)'}
 TILES = ['window_blocks', 'block_time_mean_s', 'participants', 'nakamoto_regular', 'nakamoto_final', 'top1_final_share',
          'difficulty_rule_mismatches', 'finality_reorgs']
 
@@ -67,7 +67,8 @@ def render(by, A, H, h):
         f"{win.get('window_hours', '?')} h) from the running node over read-only JSON-RPC, plus the daemon's own log, and checks them "
         'against the consensus rules read from the lines of this tree that declare them. Miners and integrators appear only as salted '
         'pseudonyms; this node is `this-node`. A detector is **OBSERVED** only when a rule line is violated (the rule is cited), '
-        '**ANOMALY** when a stated statistical test crosses its threshold, otherwise **NORMAL** or **NO-DATA**. '
+        '**ANOMALY** when a stated statistical test crosses its threshold, **EXPECTED** when that crossing is by design '
+        '(harness/intel/consensus_expected.json names the detector, its reason and the predicate that must hold), otherwise **NORMAL** or **NO-DATA**. '
         f"Capture {E(r0.get('captured'))}, binary {E(r0.get('version'))} ({E(r0.get('binary_round'))}). Gate **G26** re-checks it."))
     t = [(str(K[x]['value']), K[x]['title']) for x in TILES if x in K]
     g = summ.get('grades') or {}
@@ -83,7 +84,7 @@ def render(by, A, H, h):
     dets = [r for r in rows if r['kind'] == 'detector']
     if dets:
         A('<h3>Detectors: rule violations, anomalies, normal</h3>')
-        order = {'OBSERVED': 0, 'ANOMALY': 1, 'NO-DATA': 2, 'NORMAL': 3}
+        order = {'OBSERVED': 0, 'ANOMALY': 1, 'EXPECTED': 2, 'NO-DATA': 3, 'NORMAL': 4}   # R35 B341
         dets = sorted(dets, key=lambda r: (order.get(r['grade'], 4), r['det']))
         tr = [[f"<span class=\"mono\">{E(r['det'])}</span><br><b>{E(r['title'])}</b>", chip(r['grade'].lower(), GRADE_COL.get(r['grade'], 'var(--mut)')),
                E(str(r['value'])), md(r['test'][:260]), _ev_short(r, E) + (f"<br><span class=\"mut\">{E(r['note'][:220])}</span>" if r.get('note') else ''),

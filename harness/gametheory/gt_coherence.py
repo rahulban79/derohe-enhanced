@@ -99,8 +99,8 @@ RULES = {
     'R3': ('burn on inflow only', 'gt_pool burns on Register / Fund / penalty paths only; Claim and Unlock never burn; Unlock returns the stake in full', ('OC3',)),
     'R4': ('operator stands aside', 'operator stake = 0 while external members are credited; boost <= 2x and 30 % per-member cap on proven-work credits', ('OC6',)),
     'R5': ('ours / external split', 'every lock, value and auditor figure carries the ours / external split', ('OC4',)),
-    'R6': ('detection, not prevention', 'the audit bounty pays for detection; an independent re-check of headers and emission is recorded (WS3 verify)', ()),
-    'R7': ('costly, independent auditors', 'auditor identity costs a bond or lock, and collusion is detected (WS3 identity record)', ()),
+    'R6': ('detection, not prevention', 'the audit bounty pays for detection; an independent re-check of headers and emission is recorded (WS3 verify)', ('OC9',)),
+    'R7': ('costly, independent auditors', 'auditor identity costs a bond or lock, and collusion is detected (WS3 identity record)', ('OC10',)),
     'R8': ('circulating, not emission', 'locks hold circulating supply for their duration and burns remove it; neither changes the emission schedule or total_supply (consensus, D-21)', ('OC7',)),
     'R9': ('measured, not assumed', 'a hashrate effect is claimed only with the WS2 detectability >= its threshold; a missing record is UNMEASURED', ('OC8',)),
 }
@@ -131,14 +131,14 @@ PAIRS = {
     'O4-O6': ('N', 'independent'),
     'O4-O7': ('C', 'the audit and the chain audit check the same numbers'),
     'O4-O8': ('T', 'a paid detector can be faked by colluding or Sybil auditors', 'R6/R7',
-              (('field', 'audit_verify', 'ok', 'true'), ('field', 'auditor_identity', 'ok', 'true'))),
+              (('field', 'audit_verify', 'ok', 'true'), ('field', 'auditor_identity', 'ok', 'true'), ('check', 'OC9'), ('check', 'OC10'))),
     'O4-O9': ('C', 'locked balances stay inside the supply invariant the audit checks'),
     'O5-O6': ('N', 'independent'),
     'O5-O7': ('C', 'the burned balance is auditable (balance >= burned)'),
     'O5-O8': ('N', 'independent'),
     'O5-O9': ('T', 'both are called supply reduction; only burns are permanent and neither changes emission', 'R8', (('check', 'OC7'),)),
     'O6-O7': ('C', 'the boost is computed from proven credits the re-audit recomputes'),
-    'O6-O8': ('T', 'stake-weighted auditors drift to the largest holder', 'R7', (('field', 'auditor_identity', 'ok', 'true'),)),
+    'O6-O8': ('T', 'stake-weighted auditors drift to the largest holder', 'R7', (('field', 'auditor_identity', 'ok', 'true'), ('check', 'OC10'))),
     'O6-O9': ('T', 'longer locks favour the largest holder, the operator first', 'R4', (('field', 'pool', 'r4.ok', 'true'), ('check', 'OC6'))),
     'O7-O8': ('C', 'auditors check the honest accounting'),
     'O7-O9': ('T', 'a lock reward paid by moving our own coins would look like value', 'R2',
@@ -149,7 +149,7 @@ KPI_DEFS = {   # kind decides the checks: value_to_miners (OC1), lock / value / 
     'K1': {'name': 'recurring value to miners', 'kind': 'value_to_miners', 'unit': '% of the block reward', 'counts': ('fees', 'external_payouts'),
            'record': 'omv', 'objective': 'O2', 'value_is': 'sum'},
     'K2': {'name': 'DERO locked in our contracts (circulating supply held)', 'kind': 'lock', 'unit': 'atomic', 'record': 'supply_lock', 'objective': 'O9', 'value_is': 'sum'},
-    'K3': {'name': 'burned per day against one day\'s emission', 'kind': 'value', 'unit': '% of one day\'s emission', 'record': 'supply_lock', 'objective': 'O5', 'value_is': 'sum'},
+    'K3': {'name': 'burned-held to date against one day\'s emission (a stock; the rate is K3.rate)', 'kind': 'value', 'unit': '% of one day\'s emission', 'record': 'supply_lock', 'objective': 'O5', 'value_is': 'sum'},
     'K4': {'name': 'external auditors', 'kind': 'auditor', 'unit': 'identities', 'record': 'auditor_identity', 'objective': 'O8', 'value_is': 'external'},
     'K5': {'name': 'external participation', 'kind': 'value', 'unit': 'outside account(s)', 'record': 'external', 'objective': 'O3', 'value_is': 'external'},
 }
@@ -477,6 +477,213 @@ def oc6(playbooks, r4):
     return res(probs, pending=pend)
 
 
+# ───────────────────────────── R35 GT-B143 (R35-GT18): PROVEN / VACUOUS, R6 / R7 checks, attainment ─────────────────
+# A rule that holds with ZERO exercised instances (no stake, no external member, every auditor weight 0, no transfer)
+# proves nothing: its tension is VACUOUS, counted apart from PROVEN, and G37 reports it (PENDING, never PASS).
+def _verified_rounds(av):
+    """R6 instances: VERIFIED audit rounds re-checked on >= 2 distinct nodes (0 when the nodes are not distinct). Pure."""
+    if not isinstance(av, dict):
+        return UNM
+    n = (av.get('summary') or {}).get('VERIFIED')
+    d = av.get('verifier_nodes_distinct')
+    if not isnum(n) or not isnum(d):
+        return UNM
+    return int(n) if d >= 2 else 0
+
+
+def _weighted_auditors(ai):
+    """R7 instances: auditor identities (role auditor) with weight > 0 over every round of the record. Pure."""
+    if not isinstance(ai, dict):
+        return UNM
+    return sum(1 for r in ai.get('rounds') or [] for a in r.get('auditors') or []
+               if a.get('role') == 'auditor' and isnum(a.get('weight')) and a['weight'] > 0)
+
+
+def _staked_members(status):
+    stakes = dig(status, 'contracts.pool.stakes')
+    if not isinstance(stakes, list):
+        return UNM
+    return sum(1 for x in stakes if isnum(x.get('stake')) and x['stake'] > 0)
+
+
+def _transfers(sl):
+    tb = dig(sl, 'transfer_bound')
+    if not isinstance(tb, dict):
+        return UNM
+    if isnum(tb.get('exercised')):
+        return int(tb['exercised'])
+    m = tb.get('max_share_transfer')
+    return 1 if isnum(m) and m > 0 else 0
+
+
+def exercised(name, path, recs, r4):
+    """the number of exercised instances behind one field proof, UNM when unknown, None when the proof is not an
+    instance count (a parameter bound with no stake is still a count: 0 staked members). Pure."""
+    if name == 'pool' and path == 'r4.ok':
+        v = (r4 or {}).get('external_credited_members')
+        return int(v) if isnum(v) else UNM
+    if name == 'status' and path == 'contracts.pool.params.cap':
+        return _staked_members(recs.get('status'))
+    if name == 'supply_lock' and path == 'transfer_bound.ok':
+        return _transfers(recs.get('supply_lock'))
+    if name == 'audit_verify' and path == 'ok':
+        return _verified_rounds(recs.get('audit_verify'))
+    if name == 'auditor_identity' and path == 'ok':
+        return _weighted_auditors(recs.get('auditor_identity'))
+    return None
+
+
+def oc9(av):
+    """R6: an independent re-check is recorded and fails closed: audit_verify ok, >= 2 distinct verifier nodes that
+    agree on the chain; exercised = VERIFIED rounds on those nodes (0 = VACUOUS)."""
+    if not isinstance(av, dict):
+        return res([], pending='no audit_verify record (WS3)')
+    probs = []
+    if av.get('ok') is not True:
+        probs.append('audit_verify ok is not true')
+    d = av.get('verifier_nodes_distinct')
+    if not isnum(d) or d < 2:
+        probs.append(f'verifier_nodes_distinct {d} < 2 (one node is not an independent re-check)')
+    if av.get('verifier_chain_agree') is False:
+        probs.append('the verifier nodes disagree on the chain')
+    r = res(probs)
+    r['exercised'] = _verified_rounds(av)
+    return r
+
+
+def _cluster_score(root):
+    import importlib.util
+    for f in (Path(root) / 'harness/gametheory/audit_cluster.py', HERE / 'audit_cluster.py'):
+        if f.is_file():
+            spec = importlib.util.spec_from_file_location(f'audit_cluster_oc10_{abs(hash(str(f)))}', f)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            return m.score
+    return None
+
+
+def cluster_controls(score):
+    """(negative ok, positive ok): independent signers entering and revealing at spread offsets must NOT cluster; two
+    signers entering in the same block and revealing at the same delay every round MUST. Pure given score."""
+    rounds_n, rounds_p = [], []
+    for r in range(6):
+        st = 1000 * (r + 1)
+        rounds_n.append({'round': r, 'start': st, 'W': 20, 'R': 20,
+                         'enter': {s: (st + (r * 7 + i * 5 + i * i) % 20, None) for i, s in enumerate(('n1', 'n2', 'n3'))},
+                         'reveal': {s: (r * 3 + i * 6) % 20 for i, s in enumerate(('n1', 'n2', 'n3'))}, 'salt': {}})
+        rounds_p.append({'round': r, 'start': st, 'W': 20, 'R': 20, 'enter': {'p1': (st + r, None), 'p2': (st + r, None)},
+                         'reveal': {'p1': r % 20, 'p2': r % 20}, 'salt': {}})
+    neg = score(rounds_n)
+    pos = score(rounds_p)
+    return not neg['clusters'], any(set(c['members']) == {'p1', 'p2'} for c in pos['clusters'])
+
+
+def oc10(ai, status, score=None):
+    """R7: the identity record passes, it reads the LIVE pool generation, and the collusion detector passes both
+    controls (independent signers do not cluster, twins do); exercised = auditors with weight > 0 (0 = VACUOUS)."""
+    if not isinstance(ai, dict):
+        return res([], pending='no auditor_identity record (WS3)')
+    probs, pend = [], None
+    if ai.get('ok') is not True:
+        probs.append('auditor_identity ok is not true')
+    if score is None:
+        probs.append('audit_cluster.score is not available: the collusion detector cannot be controlled')
+    else:
+        neg, pos = cluster_controls(score)
+        if not neg:
+            probs.append('negative control: independent signers were clustered (false positive)')
+        if not pos:
+            probs.append('positive control: same-block twins were not clustered (the detector misses one operator)')
+    pv, live = ai.get('pool_version'), dig(status, 'contracts.pool.version')
+    if isnum(live) and pv != live:
+        pend = f'auditor_identity reads pool v{pv}, the live pool is v{live}: re-run auditor_identity on the live generation'
+    r = res(probs, pending=pend)
+    r['exercised'] = _weighted_auditors(ai)
+    return r
+
+
+ROUNDS = ('R32', 'R32A', 'R33', 'R34', 'R35', 'R36', 'R37', 'R38')   # upper case: _round_index normalises
+NEEDS_USER = 'child rft §8.5 Needs the user'
+# per objective: the target (text), its measured value from the evaluation, MET / PARTIAL, and the user decision that
+# blocks it. Every value is read from the evaluation (records); a missing one is UNMEASURED.
+TARGETS = {
+    'O1': ('>= 1 external member credited by the live pool', lambda E: E['r4'].get('external_credited_members', UNM), 1,
+           None, f'GT-B19 outside participation ({NEEDS_USER})'),
+    'O2': ('K1 external > 0 and a hashrate effect measured (detectability >= threshold)',
+           lambda E: E['kpis']['K1']['value'].get('external', UNM), 1e-9, lambda E: E.get('_detect_ok') is True, None),
+    'O3': ('K5 external >= 2 outside accounts (more than the first one)', lambda E: E['kpis']['K5']['value'].get('external', UNM), 2,
+           None, f'GT-B19 outside participation ({NEEDS_USER})'),
+    'O4': ('>= 1 VERIFIED audit round re-checked on >= 2 distinct nodes (OC9)', lambda E: _o4(E), 1, None, None),
+    'O5': ('burned-held > 0 (supply_lock K3.burned_held, atomic)', lambda E: E['_burned_held'], 1, None, None),
+    'O6': ('>= 1 member with stake > 0 while R4 holds', lambda E: E['_staked'], 1, None, f'a first real lock, a mainnet spend ({NEEDS_USER})'),
+    'O7': ('OC1 and OC4 PASS (fees + external payouts only; ours / external split)',
+           lambda E: int(E['checks']['OC1']['ok'] is True and E['checks']['OC4']['ok'] is True), 1, None, None),
+    'O8': ('K4 external >= 1 auditor identity with weight > 0', lambda E: E['kpis']['K4']['value'].get('external', UNM), 1,
+           None, f'GT-B19 outside participation ({NEEDS_USER})'),
+    'O9': ('K2 > 0 for >= 1 epoch with transfer_bound exercised (0 < max_share_transfer <= 0.171573)', lambda E: _o9(E), 1, None,
+           f'a first real lock, a mainnet spend ({NEEDS_USER})'),
+}
+
+
+def _o4(E):
+    """O4's value: OC9's exercised rounds only while OC9 itself PASSES (a failed re-check, e.g. ok false or the
+    verifier nodes disagreeing, attains nothing: 0); UNMEASURED without a record. Pure."""
+    c = E['checks']['OC9']
+    if c['ok'] is None:
+        return UNM
+    return c.get('exercised', UNM) if c['ok'] is True else 0
+
+
+def _o9(E):
+    k2, tr = E['kpis']['K2']['value'].get('value', UNM), E['_transfers']
+    return min(k2, tr) if isnum(k2) and isnum(tr) else UNM
+
+
+def _round_index(r):
+    r = str(r or '').upper().split('/')[0].rstrip('+')
+    return ROUNDS.index(r) if r in ROUNDS else None
+
+
+def decided_rows(root, oid):
+    """the D-GT decision rows (child rft §0.4) that name objective `oid`. Pure apart from the read."""
+    p = Path(root) / RFT
+    if not p.is_file():
+        return []
+    rx = re.compile(r'\b' + re.escape(oid) + r'\b')
+    return [m.group(1) for line in p.read_text().split('\n') if (m := re.match(r'^\| (D-GT-\d+) \|', line)) and rx.search(line)]
+
+
+def attainment(E, cur, root=ROOT):
+    """per objective: target, value, status MET / PARTIAL / UNMET / BLOCKED-ON-USER / UNMEASURED, rounds_open (the
+    objective's first round through the current one while not MET) and the D-GT rows that name it. Pure given E."""
+    out = {}
+    ci = _round_index(cur)
+    for o, (text, fn, need, extra, blocked) in TARGETS.items():
+        try:
+            v = fn(E)
+        except (KeyError, TypeError, AttributeError):
+            v = UNM
+        if not isnum(v):
+            st = 'UNMEASURED'
+        elif v >= need and (extra is None or extra(E)):
+            st = 'MET'
+        elif v > 0:
+            st = 'PARTIAL'
+        else:
+            st = 'BLOCKED-ON-USER' if blocked else 'UNMET'
+        si = _round_index(OBJECTIVES[o][2])
+        ro = (ci - si + 1) if st != 'MET' and ci is not None and si is not None else 0
+        out[o] = {'target': text, 'value': v, 'need': need, 'status': st, 'rounds_open': ro, 'blocked_by': blocked if st == 'BLOCKED-ON-USER' else None,
+                  'decided_by': decided_rows(root, o)}
+    return out
+
+
+def attainment_problems(att):
+    """the attainment gate: an objective UNMET (not blocked on the user) for >= 2 rounds with no D-GT row naming it. Pure."""
+    return [f"{o} UNMET for {a['rounds_open']} rounds with no D-GT decision naming it ({a['target']})"
+            for o, a in att.items() if a['status'] == 'UNMET' and a['rounds_open'] >= 2 and not a['decided_by']]
+
+
 REDUCE = r'(?:reduc\w*|lower\w*|cut\w*|shrink\w*|decreas\w*|cuts?|remov\w*|destroy\w*|contract\w*|deplet\w*|lessen\w*|fix\w*|solv\w*|curb\w*)'
 SUPPLY = (r'(?:emission|total[_ ]supply|issuance|inflation|money supply|coin supply|max(?:imum)? supply|'
           r'(?<!circulating )(?<!circulating_)(?<!float and )\bsupply)')
@@ -628,6 +835,72 @@ def rft_line(root, rx):
     return None
 
 
+BASE_REL = f'{RT}/gt_baselines_mainnet.json'   # R35 GT-B145: round-start K1..K5 baselines, frozen once per round
+_BPD = {}
+
+
+def blocks_per_day(root=ROOT):
+    """econsim.BLOCKS_PER_DAY of `root` (else of this module's tree): the ONE day length every K figure uses."""
+    for f in (Path(root) / 'harness/gametheory/econsim.py', HERE / 'econsim.py'):
+        if f.is_file():
+            if str(f) not in _BPD:
+                m = re.search(r'^BLOCK_S\s*=\s*([0-9.]+)', f.read_text(), re.M)
+                _BPD[str(f)] = round(86400 / float(m.group(1)), 1) if m else UNM
+            return _BPD[str(f)]
+    return UNM
+
+
+def frozen_entry(root=ROOT, rnd=None):
+    """the frozen baselines of round `rnd` (default: the current round), {} when none. Pure apart from the read."""
+    try:
+        rnd = rnd or current_round(root)
+    except Exception:  # noqa: BLE001 — a tree without a round registry has no frozen baseline
+        return {}
+    b = load(BASE_REL, root) or {}
+    e = (b.get('rounds') or {}).get(rnd) if rnd else None
+    return e if isinstance(e, dict) else {}
+
+
+def k3_rate(sl, anchor, bpd):
+    """K3r: burned-held change per day between the frozen round-start anchor and the supply_lock record, only over a
+    window of >= 1 day (blocks_per_day blocks); else UNMEASURED with the span and why. Pure."""
+    h, b = num(dig(sl, 'height')), num(dig(sl, 'K3.burned_held'))
+    out = {'unit': 'atomic per day', 'from_height': UNM, 'to_height': h, 'window_blocks': UNM, 'per_day': UNM,
+           'source': 'frozen K3.rate_anchor -> gt_supply_lock_mainnet.json K3.burned_held'}
+    if not isinstance(anchor, dict) or UNM in (h, b, bpd) or not isnum(anchor.get('height')) or not isnum(anchor.get('burned_held_atomic')):
+        out['why'] = 'no frozen rate anchor or no supply_lock height / burned_held'
+        return out
+    w = h - anchor['height']
+    out.update(from_height=anchor['height'], window_blocks=w)
+    if w < bpd:
+        out['why'] = f'window {w} blocks < one day ({bpd} blocks)'
+        return out
+    out['per_day'] = round((b - anchor['burned_held_atomic']) / (w / bpd), 1)
+    return out
+
+
+def freeze_baselines(ev, root=ROOT, rnd=None, now=None):
+    """write the current round's K1..K5 baselines once (refused when the round is already frozen). Returns (ok, why)."""
+    rnd = rnd or current_round(root)
+    if not rnd:
+        return False, 'no current round'
+    b = load(BASE_REL, root) or {'_doc': 'R35 GT-B145: round-start K1..K5 baselines, frozen ONCE per round by '
+                                          'gt_coherence.py --freeze-baselines and never recomputed', 'rounds': {}}
+    if rnd in (b.get('rounds') or {}):
+        return False, f'round {rnd} is already frozen at {b["rounds"][rnd].get("frozen_at")}'
+    sl = load(REC['supply_lock'], root) or {}
+    e = {'frozen_at': (now or datetime.datetime.now().astimezone()).isoformat(timespec='seconds'),
+         'status_height': dig(load(REC['status'], root), 'height')}
+    for k, v in ev['kpis'].items():
+        bl = {x: y for x, y in v['baseline'].items() if x not in ('frozen', 'frozen_at')}
+        e[k] = {'baseline': bl}
+    e['K3']['rate_anchor'] = {'height': sl.get('height'), 'burned_held_atomic': (sl.get('K3') or {}).get('burned_held'),
+                              'source': REC['supply_lock']}
+    b.setdefault('rounds', {})[rnd] = e
+    (Path(root) / BASE_REL).write_text(json.dumps(b, indent=1, sort_keys=True) + '\n')
+    return True, f'froze {rnd} at {e["frozen_at"]}'
+
+
 def kpis(R, root=ROOT):
     """K1..K5: the measured value (from its record, else UNMEASURED) and the honest baseline with its sources."""
     out = {}
@@ -638,21 +911,27 @@ def kpis(R, root=ROOT):
                  'baseline': {'value': 0.27 if ln else UNM, 'ours': 0.27 if ln else UNM, 'external': UNM, 'unit': '% of the block reward',
                               'source': [f'{RFT}:{ln}' if ln else 'rft line missing'], 'note': 'recurring game fees of the R32a ladder; no outside-miner payout measured'}}
     locked = num(dig(st, 'contracts.pool.decomposition.locked_stakes'))
+    pv = dig(st, 'contracts.pool.version')            # R35 GT-B145: the generation the baseline really reads
+    gen = f'v{pv}' if isnum(pv) else 'unknown-generation'
     out['K2'] = {'value': kpi_from(R['supply_lock'], 'K2'),
                  'baseline': {'value': locked, 'ours': locked, 'external': (0 if locked == 0 else UNM), 'unit': 'atomic',
-                              'source': [f"{REC['status']} locked_stakes"], 'note': 'the v3 pool holds no stake (total 0, so ours 0 and external 0)'}}
+                              'source': [f"{REC['status']} locked_stakes (contracts.pool.version {pv})"],
+                              'note': f'the {gen} pool holds {locked} atomic of stake' + (' (total 0, so ours 0 and external 0)' if locked == 0 else '')}}
     burned = num(dig(st, 'contracts.pool.decomposition.burned'))
-    reward, bt = num(dig(rw, 'reward_at.7504640')), num(dig(rw, 'constants.BLOCK_TIME'))
-    day = reward * 86400 // bt if UNM not in (reward, bt) else UNM
-    pool3 = next((c for c in (ext or {}).get('contracts', []) if c.get('contract') == 'pool' and str(c.get('generation', '')).startswith('v3')), None)
-    ext_in = dig(pool3, 'totals.external.dero_in') if pool3 else UNM
+    reward = num(dig(rw, 'reward_at.7504640'))
+    bpd = blocks_per_day(root)                         # R35 GT-B145: ONE day length, econsim.BLOCKS_PER_DAY (measured)
+    day = round(reward * bpd, 1) if UNM not in (reward, bpd) else UNM
+    poolg = next((c for c in (ext or {}).get('contracts', []) if c.get('contract') == 'pool' and str(c.get('generation', '')).startswith(gen + ' ')), None)
+    ext_in = dig(poolg, 'totals.external.dero_in') if poolg else UNM
     pct = round(100 * burned / day, 4) if UNM not in (burned, day) and day else UNM
     out['K3'] = {'value': kpi_from(R['supply_lock'], 'K3'),
                  'baseline': {'value': pct, 'ours': pct if ext_in == 0 else UNM, 'external': 0 if ext_in == 0 else UNM, 'unit': '% of one day\'s emission',
-                              'burned_to_date_atomic': burned, 'day_emission_atomic': day,
-                              'source': [f"{REC['status']} burned", f"{REC['reward']} 7504640", f"{REC['reward']} BLOCK_TIME (nominal 86400 / BLOCK_TIME blocks a day)",
-                                         f"{REC['external']} contracts (pool v3 external dero_in)"],
-                              'note': 'burned to date in the v3 pool against one nominal day of emission, not a daily rate'}}
+                              'burned_to_date_atomic': burned, 'day_emission_atomic': day, 'blocks_per_day': bpd,
+                              'source': [f"{REC['status']} burned (contracts.pool.version {pv})", f"{REC['reward']} 7504640",
+                                         'harness/gametheory/econsim.py BLOCKS_PER_DAY (measured; the one day length)',
+                                         f"{REC['external']} contracts (pool {gen} external dero_in)"],
+                              'note': f'burned to date in the {gen} pool against one measured day of emission: a stock, not a daily rate'}}
+    out['K3']['value']['rate'] = k3_rate(R.get('supply_lock'), frozen_entry(root).get('K3', {}).get('rate_anchor'), bpd)
     aud3 = next((c for c in (ext or {}).get('contracts', []) if c.get('contract') == 'audit' and str(c.get('generation', '')).startswith('v3')), None)
     out['K4'] = {'value': kpi_from(R['auditor_identity'], 'K4'),
                  'baseline': {'value': num(dig(aud3, 'totals.external.accounts')) if aud3 else UNM,
@@ -665,6 +944,14 @@ def kpis(R, root=ROOT):
     out['K5'] = {'value': k5, 'baseline': dict(k5, source=[f"{REC['external']} externals", f"{REC['external']} external_claims", f"{REC['external']} external_mat"],
                                                 note='the first outside account in our contracts (an outside miner with its own node)')}
     out['K5']['value']['source'] = [f"{REC['external']} summary"] if ext else []
+    fz = frozen_entry(root)
+    for k in out:                                      # R35 GT-B145: a frozen round-start baseline wins over the live one
+        if isinstance(fz.get(k), dict) and isinstance(fz[k].get('baseline'), dict):
+            out[k]['baseline'] = dict(fz[k]['baseline'], frozen=True, frozen_at=fz.get('frozen_at'))
+        else:
+            out[k]['baseline']['frozen'] = False
+        bv, vv = out[k]['baseline'].get('value'), out[k]['value'].get('value')
+        out[k]['trend'] = round(vv - bv, 4) if isnum(bv) and isnum(vv) else UNM
     for k in out:
         out[k]['name'], out[k]['kind'], out[k]['objective'] = KPI_DEFS[k]['name'], KPI_DEFS[k]['kind'], KPI_DEFS[k]['objective']
         out[k]['record'] = REC[KPI_DEFS[k]['record']] if R.get(KPI_DEFS[k]['record']) is not None else f"{REC[KPI_DEFS[k]['record']]} (missing)"
@@ -691,10 +978,12 @@ def evaluate(root=ROOT, inputs=None):
               'OC5': oc5(I['econsim'] if 'econsim' in I else econsim_checks(root)),
               'OC6': oc6(I['playbooks'] if 'playbooks' in I else playbook_sources(root), r4),
               'OC7': oc7(texts),
-              'OC8': oc8(texts, R.get('omv'))}
+              'OC8': oc8(texts, R.get('omv')),
+              'OC9': oc9(R.get('audit_verify')),
+              'OC10': oc10(R.get('auditor_identity'), R.get('status'), I['cluster_score'] if 'cluster_score' in I else _cluster_score(root))}
     refuse(K, checks)
     recs = dict(R, pool=dict(R.get('pool') or {}, r4=r4) if R.get('pool') is not None else None)
-    pairs, n_t, proven = {}, 0, 0
+    pairs, n_t, proven, vacuous = {}, 0, 0, 0
     for p, spec in PAIRS.items():
         e = {'v': spec[0], 'why': spec[1]}
         if spec[0] == 'T':
@@ -704,24 +993,43 @@ def evaluate(root=ROOT, inputs=None):
             for pr in spec[3]:
                 if pr[0] == 'check':
                     c = checks[pr[1]]
-                    ev.append({'proof': f'check {pr[1]}', 'holds': UNM if c['ok'] is None else c['ok']})
+                    ev.append({'proof': f'check {pr[1]}', 'holds': UNM if c['ok'] is None else c['ok'], 'exercised': c.get('exercised')})
                 else:
                     rel = R.get('pool_rel') if pr[1] == 'pool' else REC[pr[1]]
-                    ev.append({'proof': f'{rel or POOL_GLOB} {pr[2]}', 'holds': holds(dig(recs.get(pr[1]), pr[2]), pr[3])})
+                    ev.append({'proof': f'{rel or POOL_GLOB} {pr[2]}', 'holds': holds(dig(recs.get(pr[1]), pr[2]), pr[3]),
+                               'exercised': exercised(pr[1], pr[2], recs, r4)})
             e['evidence'] = ev
             hs = [x['holds'] for x in ev]
             e['holds'] = False if False in hs else (UNM if UNM in hs else True)
-            proven += e['holds'] is True
+            # R35 GT-B143: PROVEN only when every instance-count proof has >= 1 exercised instance
+            vac = [x['proof'] for x in ev if x['holds'] is True and x.get('exercised') is not None and x['exercised'] != UNM and x['exercised'] <= 0]
+            e['state'] = ('FAILED' if e['holds'] is False else 'UNMEASURED' if e['holds'] == UNM else 'VACUOUS' if vac else 'PROVEN')
+            if vac:
+                e['vacuous_proofs'] = vac
+            proven += e['state'] == 'PROVEN'
+            vacuous += e['state'] == 'VACUOUS'
         pairs[p] = e
     failed = [k for k, c in checks.items() if c['ok'] is False] + [p for p, e in pairs.items() if e.get('holds') is False]
     pending = [k for k, c in checks.items() if c['ok'] is None] + [p for p, e in pairs.items() if e.get('holds') == UNM]
+    vac_l = [p for p, e in pairs.items() if e.get('state') == 'VACUOUS']
+    E = {'r4': r4, 'kpis': K, 'checks': checks, '_staked': _staked_members(R.get('status')), '_transfers': _transfers(R.get('supply_lock')),
+         '_burned_held': num(dig(R.get('supply_lock'), 'K3.burned_held')),
+         '_detect_ok': (isnum(dig(R.get('omv'), 'detectability')) and isnum(dig(R.get('omv'), 'threshold'))
+                        and dig(R.get('omv'), 'detectability') >= dig(R.get('omv'), 'threshold'))}
+    try:
+        cur = I['round'] if 'round' in I else current_round(root)
+    except Exception:  # noqa: BLE001 — a tree without a round registry: rounds_open is 0
+        cur = None
+    att = attainment(E, cur, root)
     return {'objectives': {o: {'node': v[0], 'title': v[1], 'round': v[2], 'source': v[3]} for o, v in OBJECTIVES.items()},
             'branches': BRANCHES, 'extra_nodes': EXTRA_NODES, 'links': [list(l) for l in LINKS],
             'rules': {r: {'name': v[0], 'text': v[1], 'checks': list(v[2])} for r, v in RULES.items()},
             'pairs': pairs, 'checks': checks, 'kpis': K, 'r4': r4,
             'limits': {k: v for k, v in LIMITS},
-            'summary': {'pairs': len(pairs), 'tensions': n_t, 'tensions_proven': proven, 'failed': failed, 'pending': pending,
-                        'verdict': 'FAIL' if failed else ('PENDING' if pending else 'PASS')},
+            'attainment': att,
+            'summary': {'pairs': len(pairs), 'tensions': n_t, 'tensions_proven': proven, 'tensions_vacuous': vacuous, 'vacuous': vac_l,
+                        'failed': failed, 'pending': pending, 'attainment_problems': attainment_problems(att),
+                        'verdict': 'FAIL' if failed else ('PENDING' if pending or vac_l else 'PASS')},
             'records_present': {k: R.get(k) is not None for k in REC} | {'pool': R.get('pool') is not None}}
 
 
@@ -770,11 +1078,23 @@ def private_problems(text):
     return probs
 
 
+def _round_info(root):
+    """R35 B372 (HT-13): kit/roundtracks.round_info of `root`'s registry (the one current-round lookup), loaded from
+    `root`'s harness/kit/ or this module's own harness/kit/ (a KAT copy); None when neither has the kit."""
+    import importlib.util
+    for f in (Path(root) / 'harness/kit/roundtracks.py', Path(HERE.parent) / 'kit/roundtracks.py'):
+        if f.is_file():
+            spec = importlib.util.spec_from_file_location(f'roundtracks_for_{__name__}_{abs(hash(str(f)))}', f)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            return m.round_info(root=root)
+    return None
+
+
 def current_round(root=ROOT):
-    try:
-        return json.loads((Path(root) / 'harness/round.json').read_text())['current']
-    except (OSError, ValueError, KeyError):
-        return None
+    """the current round id, None when none. R35 B372 (HT-13): an adapter over kit/roundtracks.round_info."""
+    info = _round_info(root)
+    return (info['id'] or None) if info else None
 
 
 def record(ev, root=ROOT, now=None):
@@ -802,16 +1122,26 @@ def main(argv):
         print(__doc__)
         return 0
     ev = evaluate(ROOT)
+    if '--freeze-baselines' in argv:                   # R35 GT-B145: once per round, then re-evaluate against it
+        ok, why = freeze_baselines(ev, ROOT)
+        print(f'gt_coherence --freeze-baselines: {why}')
+        if not ok:
+            return 3
+        ev = evaluate(ROOT)
     sp = structure_problems(ev)
     s = ev['summary']
     for k, c in ev['checks'].items():
         print(f"{k} {'PASS' if c['ok'] else ('PENDING' if c['ok'] is None else 'FAIL')}" + (f" {c['problems'][:2]}" if c['problems'] else '') + (f" ({c['pending']})" if c['pending'] else ''))
     for p, e in ev['pairs'].items():
         if e['v'] == 'T':
-            print(f"{p} T -> {e['rule']}: {e['holds']} " + ', '.join(f"{x['proof']}={x['holds']}" for x in e['evidence']))
+            print(f"{p} T -> {e['rule']}: {e.get('state', e['holds'])} " + ', '.join(f"{x['proof']}={x['holds']}" + (f" (exercised {x['exercised']})" if x.get('exercised') is not None else '') for x in e['evidence']))
     for k, v in ev['kpis'].items():
         print(f"{k} {v['name']}: value {v['value']['value']} (ours {v['value']['ours']}, external {v['value']['external']}) · baseline {v['baseline']['value']}")
-    print(f"gt_coherence: {s['pairs']} pairs, {s['tensions']} tensions, {s['tensions_proven']} proven · {s['verdict']}"
+    for o, a in ev['attainment'].items():
+        print(f"{o} {a['status']}: value {a['value']} (target {a['target']}; rounds open {a['rounds_open']}; decided by {a['decided_by'] or 'none'})")
+    if s['attainment_problems']:
+        print(f"gt_coherence: attainment gate: {s['attainment_problems']}")
+    print(f"gt_coherence: {s['pairs']} pairs, {s['tensions']} tensions, {s['tensions_proven']} proven, {s['tensions_vacuous']} vacuous · {s['verdict']}"
           + (f" · structure {sp}" if sp else ''))
     out = dumps(record(ev))
     pp = private_problems(out)

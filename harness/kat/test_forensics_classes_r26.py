@@ -164,7 +164,7 @@ def cl3(B, t):
 def cl4(P):
     out = []
     import subprocess
-    show = lambda rel: subprocess.run(['git', '-C', str(ROOT), 'show', f'HEAD:{rel}'], capture_output=True).stdout.decode()
+    show = lambda rel: subprocess.run(['git', '-C', str(ROOT), 'show', f'HEAD:{rel}'], capture_output=True, timeout=300).stdout.decode()
     v, g, ip = show('cryptography/crypto/proof_verify.go'), show('cryptography/crypto/proof_generate.go'), show('cryptography/crypto/proof_innerproduct.go')
     s = P.transcript_summary(P.transcript(v, g, ip))
     for k, want in PIN_FQ4.items():

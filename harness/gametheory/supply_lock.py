@@ -21,7 +21,8 @@ Per contract (classes sum to the balance exactly; identities to the atomic unit)
             cumulative sum of Lock increments in the landed gt_pool_v4.bas, Unlock does not lower it)
 KPIs: K2 locked (ours / external), lock-DERO-blocks (elapsed, committed remaining), locked / formula supply;
       K3 burned-held / one day of emission (30,750 x econsim.BLOCKS_PER_DAY, the one shared blocks/day), burned-held /
-      formula supply, and the burn rate since the previous record.
+      formula supply, and the burn rate since the previous record (R35 GT-B145: only over a window of >= one day,
+      burn_rate_window_blocks states the span; a shorter window leaves burn_rate_per_day None).
 The record also carries econsim's lock_leverage table and supply bound (WS5 picks gt_pool v4's S and tiers from them),
 the outside share of pool members (econsim.OUTSIDE_MEMBER_SHARE must agree), and the SCID list as count + sha256 prefix
 (the same digest gt_cycle.turnstile_record keeps; --export-scids writes the full list to an operator file OUTSIDE the
@@ -46,6 +47,10 @@ exit 0 written / PASS · 2 bad input or node unreachable · 3 --check (or the bu
 """
 import argparse, hashlib, json, os, re, sys, time, urllib.request
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -56,7 +61,7 @@ ATOMIC = 100000
 CIRC_LABEL = ('formula total_supply never drops: burned-held DERO stays in contract balances, unspendable, and locked '
               'DERO returns at its unlock; this adjusts the formula for our game contracts only (ours-adjusted)')
 APR_RX = re.compile(r'(?i)\b(?:apr|apy)\b|annual percentage|per annum|%\s*(?:a|per)\s*year|guaranteed\s+(?:return|yield)')
-PRIV_RX = (re.compile(r'(?<![0-9a-f])(?:[0-9a-f]{64}|[0-9a-f]{66})(?![0-9a-f])'), re.compile(r'\bde[rt]o1[0-9a-z]{50,}'))
+PRIV_RX = privkit.PRIV_RX
 SRC = {'v3 (R34)': 'gametheory/contracts/gt_{n}.bas', 'v2 (R33)': 'gametheory/contracts/r33/gt_{n}.bas'}
 
 
@@ -186,9 +191,15 @@ def kpis(rows, height, calc, econsim, prev=None):
           'daily_emission': day, 'burned_over_daily_emission': tot['burned_held'] / day,
           'burned_over_formula_supply': tot['burned_held'] / F, 'burn_rate_per_day': None, 'since_height': None}
     if prev and prev.get('height') and prev['height'] < height and (prev.get('totals') or {}).get('burned_held') is not None:
-        d = (height - prev['height']) / econsim.BLOCKS_PER_DAY
-        k3['burn_rate_per_day'] = round((tot['burned_held'] - prev['totals']['burned_held']) / d, 1)
+        # R35 GT-B145 (R35-GT20): a per-day rate only over a window of >= one day (econsim.BLOCKS_PER_DAY blocks);
+        # a shorter window (the 41-block regen-to-regen span) keeps the rate None and states its span
+        w = height - prev['height']
         k3['since_height'] = prev['height']
+        k3['burn_rate_window_blocks'] = w
+        if w >= econsim.BLOCKS_PER_DAY:
+            k3['burn_rate_per_day'] = round((tot['burned_held'] - prev['totals']['burned_held']) / (w / econsim.BLOCKS_PER_DAY), 1)
+        else:
+            k3['burn_rate_note'] = f'window {w} blocks < one day ({econsim.BLOCKS_PER_DAY} blocks): no per-day rate'
     circ = {'formula_total_supply': F, 'minus_burned_held': tot['burned_held'], 'minus_locked': tot['locked'],
             'circulating_ours_adjusted': F - tot['burned_held'] - tot['locked'], 'label': CIRC_LABEL}
     return tot, k2, k3, circ

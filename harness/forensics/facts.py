@@ -797,9 +797,9 @@ def dataset_at(root, version, manifest_sha):
     if not manifest_sha or not (cur / 'manifest.json').exists() or \
             hashlib.sha256((cur / 'manifest.json').read_bytes()).hexdigest() == manifest_sha:
         return cur
-    log = subprocess.run(['git', '-C', str(root), 'log', '--all', '--format=%H', '--', rel], capture_output=True, text=True)
+    log = subprocess.run(['git', '-C', str(root), 'log', '--all', '--format=%H', '--', rel], capture_output=True, text=True, timeout=300)
     for c in log.stdout.split():
-        b = subprocess.run(['git', '-C', str(root), 'show', f'{c}:{rel}'], capture_output=True)
+        b = subprocess.run(['git', '-C', str(root), 'show', f'{c}:{rel}'], capture_output=True, timeout=300)
         if b.returncode or hashlib.sha256(b.stdout).hexdigest() != manifest_sha:
             continue
         tag = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:12]   # one cache per tree: the base links point into it
@@ -808,7 +808,7 @@ def dataset_at(root, version, manifest_sha):
         prune_dataset_cache(base)                                  # r29 (B167): never this entry while its tree lives
         d = cache / 'forensics' / version
         if not (d / 'manifest.json').exists():
-            arc = subprocess.run(['git', '-C', str(root), 'archive', '--format=tar', c, f'forensics/{version}'], capture_output=True)
+            arc = subprocess.run(['git', '-C', str(root), 'archive', '--format=tar', c, f'forensics/{version}'], capture_output=True, timeout=900)
             if arc.returncode:
                 break
             cache.mkdir(parents=True, exist_ok=True)

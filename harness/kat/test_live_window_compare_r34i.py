@@ -11,9 +11,15 @@ without any fault). Offline: two fake nodes, a temp --out; nothing is written to
      (tips differ)", never compared (with different tips they are not even read); the headers still decide
   W4 GetEmissionAudit differs in one field at the same tip: state differ, the field NAME only, agree False
   W4b a per-process counter (audited, verdicts) that differs is node_local_differ context, not a difference
+  W4c R35 D-47: GetMonetaryIntegrity whose finality.last (the last reorg THIS node saw) differs at one shared tip is
+      node-local context (agree); a chain field (finality.final_violations) that differs next to it is still a difference
+  W4d R35 D-48: audit segments that start at different heights (nodes restarted at different tips): the segment-scoped
+      totals are segment_differ context (agree); with the SAME segment start a total that differs is a difference; a
+      segment-independent field (formula_supply) that differs while the segments differ is still a difference
   W5 --start under node 2's floor (7,930,057): refused (gtlib.BelowFloor) before any header range is read
   W6 the CLI writes --out and exits 0 (agree) / 4 (a difference) / 2 (refused)
-Planted defects: the lower floor; the node-local counters counted as differences; the floor check dropped; the audits compared at different tips; the after-read tip
+Planted defects: the lower floor; the node-local counters counted as differences; finality.last narrowed to its seq; node_local
+exact-match only; segment totals never / always compared; every field segment-scoped; the floor check dropped; the audits compared at different tips; the after-read tip
 check dropped; an absent header counted as a match; agree ignores the audits.
   python3 -I harness/kat/test_live_window_compare_r34i.py      exit 0 all pass · 1 a KAT failed or a defect survived
 """
@@ -37,9 +43,10 @@ def load(src=None):
 
 
 class Node:
-    def __init__(self, pruned, tip=TIP, txdiff=(), absent=(), emission=None, tips=None):
+    def __init__(self, pruned, tip=TIP, txdiff=(), absent=(), emission=None, tips=None, monetary=None):
         self.pruned, self.tip, self.txdiff, self.absent = pruned, tip, set(txdiff), set(absent)
         self.emission = emission or {}
+        self.monetary = monetary
         self.tips = list(tips or [])           # successive GetInfo topoheights (then self.tip)
         self.asked = []
 
@@ -59,7 +66,7 @@ class Node:
         if m == 'DERO.GetEmissionAudit':
             return dict({'formula_supply': 100, 'blocks': 5, 'series': {'last': []}}, **self.emission)
         if m == 'DERO.GetMonetaryIntegrity':
-            return {'ok': True, 'checked': 7}
+            return self.monetary if self.monetary is not None else {'ok': True, 'checked': 7}
         return {'_err': f'no {m}'}
 
 
@@ -92,6 +99,29 @@ def kats(m):
                         sleep=lambda s: None)
     e = r['tip_audits']['methods']['DERO.GetEmissionAudit']
     out.append(('W4b', e['state'] == 'match' and r['agree'] and sorted(e['node_local_differ']) == ['audited', 'verdicts.ok'], e))
+    last = lambda fork, h: {'seq': 5, 'fork_topoheight': fork, 'old_topoheight': fork, 'new_topoheight': fork + 1,  # noqa: E731
+                            'lowest_replaced_height': fork, 'final_height_before': fork - 9, 'new_top_hash': h * 64, 'old_hashes': [h * 64]}
+    mon = lambda fork, h, viol=0: {'ok': True, 'finality': {'final_violations': viol, 'last': last(fork, h)}}  # noqa: E731
+    r = m.compare_nodes(Node(7498540, monetary=mon(7958407, 'a')), Node(7930057, monetary=mon(7958671, 'b')), window=50,
+                        sleep=lambda s: None)
+    g = r['tip_audits']['methods']['DERO.GetMonetaryIntegrity']
+    rv = m.compare_nodes(Node(7498540, monetary=mon(7958407, 'a')), Node(7930057, monetary=mon(7958671, 'b', 1)), window=50,
+                         sleep=lambda s: None)
+    gv = rv['tip_audits']['methods']['DERO.GetMonetaryIntegrity']
+    out.append(('W4c', g['state'] == 'match' and r['agree'] and len(g['node_local_differ']) == 7
+                and gv['state'] == 'differ' and gv['fields_differ'] == ['finality.final_violations'] and not rv['agree'], (g, gv)))
+    seg = lambda frm, ver, extra=None: dict({'segment_from': frm, 'segment_to': 7960099, 'verified_heights': ver,  # noqa: E731
+                                             'observed_emission': ver * 7, 'payees': ver * 3, 'emission_consistent': True}, **(extra or {}))
+    run = lambda a, b: m.compare_nodes(Node(7498540, emission=a), Node(7930057, emission=b), window=50,  # noqa: E731
+                                       sleep=lambda s: None)
+    ra, rb, rc = run(seg(7959990, 110), seg(7959992, 108)), run(seg(7959990, 110), seg(7959990, 109)), \
+        run(seg(7959990, 110), seg(7959992, 108, {'formula_supply': 101}))
+    ea, eb, ec = (x['tip_audits']['methods']['DERO.GetEmissionAudit'] for x in (ra, rb, rc))
+    out.append(('W4d', ea['state'] == 'match' and ra['agree'] and ea['segments'] == 'differ'
+                and sorted(ea['segment_differ']) == ['observed_emission', 'payees', 'segment_from', 'verified_heights']
+                and eb['state'] == 'differ' and eb['segments'] == 'same' and not rb['agree']
+                and sorted(eb['fields_differ']) == ['observed_emission', 'payees', 'verified_heights']
+                and ec['state'] == 'differ' and ec['fields_differ'] == ['formula_supply'] and not rc['agree'], (ea, eb, ec)))
     n2 = Node(7930057)
     try:
         m.compare_nodes(Node(7498540), n2, start=7929000, sleep=lambda s: None)
@@ -121,8 +151,17 @@ MUTANTS = [
     ("            d = ['absent'] if a is None or b is None else", "            d = [] if a is None or b is None else",
      'an absent header counted as a match'),
     ("    tip_ok = not tips['comparable'] or all(", "    tip_ok = True or all(", 'agree ignores the tip audits'),
-    ("                    chain_d = [k for k in d if not node_local(k)]\n", "                    chain_d = list(d)\n",
+    ("                    chain_d = [k for k in d if not node_local(k) and k not in seg_d]\n", "                    chain_d = list(d)\n",
      'the node-local counters counted as differences'),
+    ("'finality.replaced_total', 'finality.last',", "'finality.replaced_total', 'finality.last.seq',",
+     'finality.last narrowed back to its seq (R35 run 13 S7, D-47)'),
+    ("    return any(p == x or p.startswith(x + '.') for x in NODE_LOCAL)", "    return any(p == x for x in NODE_LOCAL)",
+     'node_local matches exact paths only (no prefix)'),
+    ("                    same_seg = segment_start(lx) == segment_start(ly)\n", "                    same_seg = False\n",
+     'segment-scoped totals never compared (D-48)'),
+    ("                    same_seg = segment_start(lx) == segment_start(ly)\n", "                    same_seg = True\n",
+     'segment-scoped totals compared across different segments (D-48)'),
+    ("    return p in SEGMENT_SCOPED\n", "    return True\n", 'every field treated as segment-scoped (D-48)'),
 ]
 
 

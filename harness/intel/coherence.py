@@ -504,7 +504,7 @@ def check_registry(c):
         v = c.rcur.get(k)
         if v not in (None, 'pending') and (c.root / '.git').exists():
             c.fact()
-            if subprocess.run(['git', '-C', str(c.root), 'cat-file', '-e', f'{v}^{{commit}}'], capture_output=True).returncode:
+            if subprocess.run(['git', '-C', str(c.root), 'cat-file', '-e', f'{v}^{{commit}}'], capture_output=True, timeout=300).returncode:
                 c.drift('registry', 'harness/round.json', None, f'{k} a commit of this repository', v, 'git')
 
 
@@ -945,7 +945,7 @@ def is_generated(path):
 
 
 def git(c, *a):
-    r = subprocess.run(['git', '-C', str(c.root), *a], capture_output=True, text=True)
+    r = subprocess.run(['git', '-C', str(c.root), *a], capture_output=True, text=True, timeout=300)
     return r.stdout if r.returncode == 0 else None
 
 

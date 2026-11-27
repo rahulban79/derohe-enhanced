@@ -57,7 +57,7 @@ func drop_rpc_client() {
 	rpc_client_mu.Unlock()
 	// r23 merge: no client means offline. Callers gated only on Connected (xswd's DERO.* proxy) would otherwise
 	// dereference the cleared client while Connect redials.
-	Connected = false
+	setConnected(false)
 	if ws != nil { // first: jrpc2's Close waits for its reader, which only returns once the socket is closed
 		ws.Close(websocket.StatusNormalClosure, "")
 	}
@@ -100,16 +100,16 @@ func Connect(endpoint string) (err error) {
 	// notify user of any state change
 	// if daemon connection breaks or comes live again
 	if err == nil {
-		if !Connected {
+		if !IsConnected() {
 			logger.V(1).Info("Connection to RPC server successful", "address", "ws://"+Daemon_Endpoint+"/ws")
 			fmt.Printf("successfully connected\n")
-			Connected = true
+			setConnected(true)
 		}
 	} else {
-		if Connected {
+		if IsConnected() {
 			logger.V(1).Error(err, "Connection to RPC server Failed", "endpoint", "ws://"+Daemon_Endpoint+"/ws")
 		}
-		Connected = false
+		setConnected(false)
 		fmt.Printf("connection to endpoint failed.err %s\n", err)
 		return
 	}

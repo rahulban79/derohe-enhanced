@@ -91,6 +91,11 @@ RULES = {
                      'this reading (regression_claims refused; gate G20)',
     'cpu_starved_unattributed': 'WARN: the miner got less than 80 % of its core budget while the census finds no foreign '
                                 'contention — the limit is inside the miner (throttle, cgo yield, GPU feed), not the box',
+    'emission_alert': 'ALERT: the emission auditor counted an ALERT block (dero_emission_audit_alerts_total > 0 or '
+                      'blocks_total{verdict="ALERT"} > 0; r35 B339)',
+    'emission_metrics_absent': 'WARN: derod exports no value for an emission-auditor family (verified_heights, errors_total, '
+                               'blocks_total{verdict}, alerts_total, consistent): absent is not 0 (r35 B339)',
+    'emission_stalled': 'WARN: the chain tip advanced over the sample while the emission auditor audited no block (r35 B339)',
     'dvm_handler_panics': 'WARN: the DVM /metrics handler (glue/dvmobs) recovered a panic of its own '
                           '(sc_metrics_handler_panics_total > 0; r31 B288: must stay 0)',
 }
@@ -177,6 +182,36 @@ def dvm_card(d0, d1, dt):
             'executions_per_min': None if d0 is None or dt <= 0 else round((execs(d1) - execs(d0)) / dt * 60, 2)}
 
 
+# r35 (rft §7 B339, FX35-04): the emission auditor's families (cmd/derod/rpc/emission_audit.go). 184 of 184 scrapes
+# held only alerts_total 0 / consistent 1 — a bare 0 with no denominator. A family derod does not export is ABSENT
+# (None + listed), never 0, and 'alerts 0' is read against the blocks audited and the heights verified.
+EMISSION_FAMILIES = {'alerts': 'dero_emission_audit_alerts_total', 'consistent': 'dero_emission_audit_consistent',
+                     'verified_heights': 'dero_emission_audit_verified_heights',
+                     'errors': 'dero_emission_audit_errors_total', 'audited': 'dero_emission_audit_blocks_total'}
+
+
+def emission_card(d0, d1):
+    """the emission-auditor card; None when derod is down. Pure."""
+    if d1 is None:
+        return None
+    card = {k: (val(d1, name) if name in d1 else None) for k, name in EMISSION_FAMILIES.items()}
+    card['absent'] = [k for k, name in EMISSION_FAMILIES.items() if name not in d1]
+    card['by_verdict'] = {dict(lb).get('verdict'): v for lb, v in sorted((d1.get(EMISSION_FAMILIES['audited']) or {}).items())
+                          if dict(lb).get('verdict') is not None}
+    card['alert_blocks'] = card['by_verdict'].get('ALERT', 0) if card['audited'] is not None else None
+    a0 = val(d0, EMISSION_FAMILIES['audited']) if d0 is not None and EMISSION_FAMILIES['audited'] in d0 else None
+    h0 = val(d0, 'dero_chain_height') if d0 is not None else None
+    h1 = val(d1, 'dero_chain_height')
+    card['audited_delta'] = None if a0 is None or card['audited'] is None else card['audited'] - a0
+    card['height_delta'] = None if h0 is None or h1 is None else h1 - h0
+    # advancing: True when the auditor audited a block in the sample; False only when the tip moved and it did not;
+    # None (no data) when the tip did not move, a reading is absent or the counter went DOWN (a derod restart resets
+    # blocks_total, so a negative delta is no evidence of auditing)
+    card['advancing'] = (True if (card['audited_delta'] or 0) > 0 else
+                         False if card['audited_delta'] == 0 and (card['height_delta'] or 0) > 0 else None)
+    return card
+
+
 HS_KEY = 'dero_miner_hashes_effective_total'    # r30 B26 (cmd/dero-miner/hsreport_r30.go)
 
 
@@ -209,6 +244,7 @@ def derive(d0, d1, m0, m1, dt, cpu_max=None):
         card = dvm_card(d0, d1, dt)
         if card is not None:
             out['dvm'] = card
+        out['emission'] = emission_card(d0, d1)
     if m1 is not None:
         hashed, dropped = val(m1, 'dero_miner_split_hashed_total', 0), val(m1, 'dero_miner_split_dropped_total', 0)
         hashes, up = val(m1, 'dero_miner_hashes_total'), val(m1, 'dero_miner_uptime_seconds')
@@ -313,6 +349,15 @@ def rules(agg, up):
             out.append(('tip_age', 'ALERT', f"tip is {d['tip_age_s']:.0f} s old"))
         if d.get('recovered_panics'):
             out.append(('recovered_panics', 'WARN', f"{d['recovered_panics']:.0f} recovered panic(s)"))
+    e = agg.get('emission') or {}
+    if e:
+        if (e.get('alerts') or 0) > 0 or (e.get('alert_blocks') or 0) > 0:
+            out.append(('emission_alert', 'ALERT', f"emission auditor alerts {n(e.get('alerts'))}, ALERT blocks {n(e.get('alert_blocks'))} "
+                                                   f"of {n(e.get('audited'))} audited"))
+        if e.get('absent'):
+            out.append(('emission_metrics_absent', 'WARN', f"absent: {', '.join(e['absent'])}"))
+        if e.get('advancing') is False:
+            out.append(('emission_stalled', 'WARN', f"tip +{n(e.get('height_delta'))} heights, auditor +0 blocks"))
     v = agg.get('dvm') or {}
     if v.get('handler_panics'):
         out.append(('dvm_handler_panics', 'WARN', f"{v['handler_panics']:.0f} DVM /metrics handler panic(s) recovered"))
@@ -393,6 +438,13 @@ def facts(agg, alerts):
                  f"panic_recovered={v['panic_recovered']} handler_panics={v['handler_panics']} "
                  f"gas_compute_mean={v['gas_compute_mean']} exec_seconds_mean={v['exec_seconds_mean']} "
                  f"executions_per_min={v['executions_per_min']} revert_by_reason={v['revert_by_reason']}")
+    e = agg.get('emission')
+    if e:
+        ab = lambda x: 'absent' if x is None else n(x)  # noqa: E731 — absent is not 0
+        f.append(f"live emission alerts={ab(e['alerts'])} of audited={ab(e['audited'])} verified_heights={ab(e['verified_heights'])} "
+                 f"errors={ab(e['errors'])} consistent={ab(e['consistent'])} "
+                 f"by_verdict={ {k: n(x) for k, x in e['by_verdict'].items()} } audited_delta={ab(e['audited_delta'])} "
+                 f"height_delta={ab(e['height_delta'])} advancing={e['advancing']} absent={e['absent']}")
     if agg.get('contention') and agg['contention'].get('contended') is not None:
         f.append(CT.fact(agg['contention']))
     f.append(f"live dashboard alerts={sum(1 for a in alerts if a['level'] == 'ALERT')} "

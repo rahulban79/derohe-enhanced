@@ -15,13 +15,12 @@ derod writes a lumberjack-rotated JSON log at level -1 (V(1)) for the whole run:
   python3 harness/intel/log_intel.py [--files a.log b.log] [--json-only]
 """
 import argparse, collections, datetime, glob, json, re, statistics, sys, urllib.request
-import os
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HARNESS = HERE.parent
 ROOT = HARNESS.parent
-DEFAULT_GLOBS = [os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '/logs/derod*.log', str(ROOT / 'bin/derod*.log')]
+DEFAULT_GLOBS = [str(Path.home() / 'dero-data/logs/derod*.log'), str(ROOT / 'bin/derod*.log')]
 # the start-up line is recognised by its TEXT from derod's main.go: the caller line moves between builds
 # (main.go:160 through r17, main.go:182 in r18), and matching the line number merged every r18 run into the r17 run
 # before it — the page then labelled the live r18 daemon "r17" and G15 judged a run that had ended (Round 19)
@@ -50,6 +49,10 @@ RULES = {
     'own_mb_fail': 'more than 25 % of the peers we sent our own miniblocks to failed to ack them, over at least 10 miniblocks '
                    '(r18 live: 1 failure of 13 peers, reason "duplicate")',
     'getwork_exposed': 'derod warned that getwork is reachable from the network without authentication (r18 bind policy)',
+    # R35 B343 (FX35-15): a run whose start-up banner carries no argument map (or no --log-dir) is either a mis-split
+    # or a derod started without the usual flags (another data directory: node 2 / a test node logging into bin/)
+    'startup_banner_missing': 'a run with no start-up Arguments record, or with no --log-dir in it (every node-1 run since '
+                              '2026-10-21 has --log-dir and --min-peers 20)',
 }
 
 
@@ -107,6 +110,43 @@ def sort_key(d):
         return float('-inf')
 
 
+def stream_of(path):
+    """R35 B343 (FX35-15): the log STREAM a file belongs to = its directory. derod's lumberjack writes one stream per
+    --log-dir (node 1: <datadir>/logs; a derod without --log-dir writes <exe dir>/derod.log, e.g. node 2's fastsync
+    on 2026-11-20 into bin/). Runs are split per stream: merging two daemons' lines by time cut node 1's 11-19 run at
+    node 2's start-up line (logintel run 2026-11-20T08:14:51: log_dir None, first_height 0). Pure."""
+    return str(Path(path).parent)
+
+
+def split_runs(recs):
+    """runs of one stream's time-ordered records, split at each start-up line. Pure."""
+    runs, cur = [], []
+    for d in recs:
+        if is_start(d) and cur:
+            runs.append(cur)
+            cur = []
+        cur.append(d)
+    if cur:
+        runs.append(cur)
+    return runs
+
+
+def runs_by_stream(paths, primary=None):
+    """[(stream, run)] over every stream, each stream's runs split on their own, ordered by run start, with the
+    PRIMARY stream's runs (node 1: the directory of DEFAULT_GLOBS[0]) last, so runs[-1], which G15 / area_intel /
+    mine_intel read as the current run, is node 1's even when another daemon started later. Pure apart from reading."""
+    groups = {}
+    for p in paths:
+        groups.setdefault(stream_of(p), []).append(p)
+    out = []
+    for st, ps in groups.items():
+        for r in split_runs(lines(ps)):
+            out.append((st, r))
+    prim = primary if primary is not None else str(Path(DEFAULT_GLOBS[0]).parent)
+    out.sort(key=lambda x: (x[0] == prim, sort_key(x[1][0])))
+    return out
+
+
 def classify(d):
     e = str(d.get('error', '')) + ' ' + str(d.get('r', '')) + ' ' + str(d.get('peer_error', ''))
     return next((n for n, p in CLASSES if p in e), 'other')
@@ -116,14 +156,18 @@ def profile(run):
     first, last = run[0]['T'], run[-1]['T']
     p = {'start': first, 'end': last, 'hours': round((ts(last) - ts(first)) / 3600, 2), 'lines': len(run),
          'levels': dict(collections.Counter(d.get('L') for d in run))}
+    p['arguments_seen'] = False
     for d in run:
         if str(d.get('C', '')).startswith(START_FILE) and d.get('Version'):
             p['version'] = d['Version']
         if str(d.get('C', '')).startswith(START_FILE) and isinstance(d.get('Arguments'), dict):
             a = d['Arguments']
+            p['arguments_seen'] = True                       # R35 B343 (FX35-15)
             p['priority_nodes'] = a.get('--add-priority-node') or []
             p['log_dir'] = a.get('--log-dir')
             p['min_peers'] = a.get('--min-peers')
+            dd = str(a.get('--data-dir') or '')
+            p['data_dir'] = re.sub(r'^/(?:Users|home)/[^/]+', '~', dd) if dd else None
     # cadence: the first time each height is reached
     seen, heights = set(), []
     for d in run:
@@ -256,6 +300,10 @@ def rules(p):
         out.append(('own_mb_fail', 'WARN', f"{om['failed']} of {om['peers']} own-miniblock sends failed: {om['failed_by_reason']}"))
     if p.get('getwork_exposed'):
         out.append(('getwork_exposed', 'WARN', 'getwork listens beyond loopback without authentication'))
+    if not p.get('arguments_seen') or not p.get('log_dir'):    # R35 B343 (FX35-15)
+        out.append(('startup_banner_missing', 'WARN',
+                    'no start-up Arguments record in the run (a mis-split or a fragment)' if not p.get('arguments_seen') else
+                    f"started without --log-dir (data dir {p.get('data_dir')}, stream {p.get('stream')}): not the node-1 launch"))
     return out
 
 
@@ -296,21 +344,16 @@ def main():
     ap.add_argument('--no-metrics', action='store_true', help='do not read derod /metrics (read-only GET)')
     a = ap.parse_args()
     paths = files(a.files)
-    recs = lines(paths)
-    runs, cur = [], []
-    for d in recs:
-        if is_start(d) and cur:
-            runs.append(cur)
-            cur = []
-        cur.append(d)
-    if cur:
-        runs.append(cur)
+    sruns = runs_by_stream(paths)                     # R35 B343: per log stream (directory), never merged across daemons
+    runs = [r for _, r in sruns]
+    recs = [d for r in runs for d in r]
     report = {'captured': datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
               'files': [str(p) for p in paths], 'records': len(recs), 'rules': RULES, 'runs': [], 'facts': []}
     for i, r in enumerate(runs):
         if len(r) < 50:                            # a crash-at-start fragment carries no profile
             continue
         p = profile(r)
+        p['stream'] = re.sub(r'^/(?:Users|home)/[^/]+', '~', sruns[i][0])
         p['alerts'] = [{'rule': k, 'level': lv, 'what': w} for k, lv, w in rules(p)]
         report['runs'].append(p)
         b = p['blocks']

@@ -106,7 +106,17 @@ func TestNotifyINVPassesTxWant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(src), "want := new_tx_want(need.Tx_list)\n\t\t\tif err = c.process_object_response_want(oresponse, request.Sent, false, want)") {
+	// r35 (B351): new_object_want(need) is new_tx_want(need.Tx_list) plus the requested chunk ids
+	if !strings.Contains(string(src), "want := new_object_want(need) // r35 (B351): the asked-for chunk ids too\n\t\t\tif err = c.process_object_response_want(oresponse, request.Sent, false, want)") ||
+		!strings.Contains(r35_read(t, "chain_sync.go"), "w := new_tx_want(need.Tx_list)") {
 		t.Fatal("NotifyINV no longer restricts the GetObject reply to the requested txids")
 	}
+}
+
+func r35_read(t *testing.T, name string) string {
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

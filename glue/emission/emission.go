@@ -177,12 +177,14 @@ type Report struct {
 	// coinbase share and registration), "right_only" (a block with SC calls: SC payouts credit Left by amounts the
 	// block does not publish per account, so only Right is pinned per account), "unresolved" (a ring pointer did not
 	// resolve to one key: the aggregate checks still apply)
-	PerAccount    string   `json:"per_account,omitempty"`
-	AccountsExact int      `json:"accounts_exact"`
-	Verdict       string   `json:"verdict"`
-	Alerts        []string `json:"alerts,omitempty"`
-	Notes         []string `json:"notes,omitempty"`
-	Micros        int64    `json:"micros"`
+	PerAccount    string `json:"per_account,omitempty"`
+	AccountsExact int    `json:"accounts_exact"`
+	// R35 B338: the accounts the block's SC payout was attributed to (splitPayout), 0 when not attributed
+	PayoutAccounts int      `json:"payout_accounts,omitempty"`
+	Verdict        string   `json:"verdict"`
+	Alerts         []string `json:"alerts,omitempty"`
+	Notes          []string `json:"notes,omitempty"`
+	Micros         int64    `json:"micros"`
 }
 
 var valueBase = crypto.NewElGamal().G // the base ElGamal.Plus credits plaintext on
@@ -635,6 +637,14 @@ func AuditBlock(src Source, blid crypto.Hash, p Params) (r Report, err error) {
 			}
 		}
 		sort.Strings(all)
+		// R35 B338 (archive 7,498,541..7,953,643: 5 of 3,129,180 payees unexplained, all in OK_SC blocks): in a block
+		// with SC calls the Left check is only reported (right_only), so an account that received an SC payout (a
+		// coinbase payee among them) read as unexplained although the aggregate check had matched the payout P. The
+		// accounts whose Right is exact but whose Left is not are now attributed: each residual Left - (rings + share)
+		// is solved as v_i*G with 0 < v_i <= P (splitPayout); when every one solves and the v_i sum to P exactly, all of
+		// them are explained (the aggregate already proved P; this proves who received which part of it).
+		var payoutTo []string
+		var payoutRes []*bn256.G1
 		for _, k := range all {
 			if replaced[k] {
 				continue
@@ -661,6 +671,18 @@ func AuditBlock(src Source, blid crypto.Hash, p Params) (r Report, err error) {
 			if okR && okL {
 				exact[k] = true
 				r.AccountsExact++
+			} else if okR && r.SCCalls > 0 && r.SCPayout > 0 {
+				payoutTo = append(payoutTo, k)
+				payoutRes = append(payoutRes, new(bn256.G1).Add(a.L, new(bn256.G1).Neg(wantL)))
+			}
+		}
+		if len(payoutTo) > 0 {
+			if _, ok := splitPayout(payoutRes, r.SCPayout); ok {
+				for _, k := range payoutTo {
+					exact[k] = true
+				}
+				r.AccountsExact += len(payoutTo)
+				r.PayoutAccounts = len(payoutTo)
 			}
 		}
 	}
@@ -696,6 +718,49 @@ func AuditBlock(src Source, blid crypto.Hash, p Params) (r Report, err error) {
 		r.Verdict = VerdictAlert
 	}
 	return r, nil
+}
+
+// splitPayoutMax bounds the payout splitPayout attributes (baby-step table of sqrt(P) points: 65,536 at the bound).
+const splitPayoutMax = 1 << 32
+
+// splitPayout solves each residual as v_i*G (valueBase) with 0 < v_i <= P by baby-step giant-step and reports the v_i
+// when every residual solves and they sum to P exactly; otherwise false. R35 B338. Pure.
+func splitPayout(res []*bn256.G1, P uint64) ([]uint64, bool) {
+	if P == 0 || P > splitPayoutMax || len(res) == 0 {
+		return nil, false
+	}
+	m := uint64(1)
+	for m*m <= P {
+		m++
+	}
+	baby := make(map[string]uint64, m)
+	cur := zeroPoint()
+	for j := uint64(0); j < m; j++ {
+		baby[string(cur.Marshal())] = j
+		cur = new(bn256.G1).Add(cur, valueBase)
+	}
+	step := new(bn256.G1).Neg(mulBaseU(m))
+	var out []uint64
+	var sum uint64
+	for _, r := range res {
+		g := new(bn256.G1).Set(r)
+		found := false
+		for i := uint64(0); i <= P/m; i++ {
+			if j, ok := baby[string(g.Marshal())]; ok {
+				v := i*m + j
+				if v == 0 || v > P {
+					return nil, false
+				}
+				out, sum, found = append(out, v), sum+v, true
+				break
+			}
+			g.Add(g, step)
+		}
+		if !found || sum > P {
+			return nil, false
+		}
+	}
+	return out, sum == P
 }
 
 // matchPayout finds P = sum(selected deposits) - scDelta >= 0 with residual == P*G, trying every subset of deposits

@@ -39,13 +39,17 @@ Exit 0 · 2 no record found · 6 an address would be written.
 """
 import argparse, glob, json, re, statistics, sys
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 RUNTIME = ROOT / 'harness/runtime'
 OUT = RUNTIME / 'gt_gas_census_mainnet.json'
 PATTERNS = ('gt_cycle_mainnet_*.json', 'gt_pool_*_*.json', 'gt_call_plan_mainnet_*.json')   # R34e: + the call-plan runs
 LISTS = ('calls', 'proofs', 'setup_calls')   # r34c: + the pool cycle's setup calls (Register, Lock)
-ADDR_RX = re.compile(r'de[rt]o1[0-9a-z]{20,}')
+ADDR_RX = privkit.ADDR_RX
 STATE_SPREAD = 2          # atomic: a stateless entrypoint's estimate varies by at most this much (records: +-2)
 COMPUTE_LIMIT = 10000000  # the DVM's compute-gas limit per call (dvm/sc.go)  # literal-ok: the fixed DVM limit
 HEADROOM_FRAC = 0.8       # r34 DVM-I4: alarm when an entrypoint's measured max compute is above 80 % of the limit

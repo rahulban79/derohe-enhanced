@@ -19,9 +19,16 @@ import (
 )
 
 // refuse_on_consensus_env_overrides runs after report_consensus_env_overrides; it calls exit(1) and returns true when
-// any consensus Settings field differs from its envDefault (the variables are named, their values are not echoed),
-// or when the check itself failed.
-func refuse_on_consensus_env_overrides(exit func(int)) bool {
+// a consensus Settings field the network does not allow to move differs from its envDefault (the variables are
+// named, their values are not echoed), or when the check itself failed.
+//
+// r35 (dero-rft §7 B367, GL35-03): the check ran BEFORE globals.Initialize (InitNetwork) and refused any override on
+// any network, so the documented testnet recipe TESTNET_MINIMUM_DIFFICULTY=1 TESTNET_BOOTSTRAP_DIFFICULTY=1 could
+// not start a testnet node. main now runs it after Initialize: on mainnet every override is still refused; on
+// testnet the TESTNET_* fields (the only ones blockchain/difficulty.go reads there) are allowed and stay reported by
+// report_consensus_env_overrides (one ERROR line each, gauge config_consensus_env_overrides); any other override is
+// refused there too.
+func refuse_on_consensus_env_overrides(exit func(int), mainnet bool) bool {
 	if consensus_env_check_failed {
 		logger.Error(nil, "refusing to start: the consensus settings could not be checked")
 		fmt.Fprintln(os.Stderr, "derod: refusing to start: the consensus settings could not be checked")
@@ -34,7 +41,15 @@ func refuse_on_consensus_env_overrides(exit func(int)) bool {
 	ov, _ := consensus_setting_overrides(config.Settings)
 	names := make([]string, 0, len(ov))
 	for _, o := range ov {
+		if !mainnet && strings.HasPrefix(o.Env, TESTNET_SETTING_PREFIX) {
+			continue // allowed on testnet (reported above)
+		}
 		names = append(names, o.Env)
+	}
+	if len(names) == 0 {
+		logger.Info("testnet: TESTNET_* consensus overrides allowed (this node computes a different difficulty than the public testnet)",
+			"overrides", consensus_env_overrides)
+		return false
 	}
 	msg := fmt.Sprintf("refusing to start: the environment overrides consensus parameter(s) %s; unset them (this node would compute a different difficulty than the network)", strings.Join(names, ", "))
 	logger.Error(nil, msg)
@@ -42,3 +57,6 @@ func refuse_on_consensus_env_overrides(exit func(int)) bool {
 	exit(1)
 	return true
 }
+
+// TESTNET_SETTING_PREFIX names the Settings fields only a testnet node reads.
+const TESTNET_SETTING_PREFIX = "TESTNET_"

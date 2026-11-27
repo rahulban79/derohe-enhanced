@@ -58,7 +58,7 @@ def kat_ev1(over):
     with tempfile.TemporaryDirectory() as d:
         env = {**os.environ, 'GIT_AUTHOR_NAME': 'k', 'GIT_AUTHOR_EMAIL': 'k@k', 'GIT_COMMITTER_NAME': 'k',
                'GIT_COMMITTER_EMAIL': 'k@k', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.devnull}
-        r = lambda *a: subprocess.run(['git', *a], cwd=d, capture_output=True, text=True, env=env).stdout
+        r = lambda *a: subprocess.run(['git', *a], cwd=d, capture_output=True, text=True, env=env, timeout=300).stdout
         r('init', '-q', '-b', 'main')
         for name, br in (('a', None), ('b', 'side'), ('c', None)):
             if br:
@@ -90,7 +90,7 @@ def kat_ev3(over):
 def kat_sc1(over):
     import json, re
     r = subprocess.run(['git', 'diff', '--name-status', '--diff-filter=A', 'bf274e5', '--', 'cryptography/'], cwd=ROOT,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, timeout=300)
     n = sum(1 for l in r.stdout.splitlines() if l.endswith('_test.go'))
     d = json.loads(P(over, 'claims').read_text(encoding='utf-8'))
     wants = [b['want']['added_tests'] for u in d.get('claims', []) for b in u.get('backing', [])

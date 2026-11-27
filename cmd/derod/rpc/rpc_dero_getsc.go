@@ -158,7 +158,12 @@ func GetSC_Paged(ctx context.Context, pp GetSC_Paged_Params) (iresult GetSC_Inst
 					}
 				}
 				if p.Variables { // user requested all variables (r34: the listing is getsc_list_variables, r34_getsc_paging.go)
-					if iresult.NextCursor, err = getsc_list_variables(sc_data_tree, &page, result, topoheight); err != nil {
+					page.cache_tag = fmt.Sprintf("%x|%d", scid[:], toporecord.State_Version) // r35 RPC35-07 cursor cache
+					iresult.NextCursor, err = getsc_list_variables(sc_data_tree, &page, result, topoheight)
+					if took := charge_caller_debt(ctx, getsc_scan_cost(page.scanned)); took > 0 { // r35: the scan is paid
+						getsc_scan_tokens.Add(took)
+					}
+					if err != nil {
 						return
 					}
 				}
@@ -170,7 +175,7 @@ func GetSC_Paged(ctx context.Context, pp GetSC_Paged_Params) (iresult GetSC_Inst
 
 					var value_bytes []byte
 					if value_bytes, err = sc_data_tree.Get(key); err != nil {
-						result.ValuesUint64 = append(result.ValuesUint64, fmt.Sprintf("NOT AVAILABLE err: %s", err))
+						result.ValuesUint64 = append(result.ValuesUint64, fmt.Sprintf("NOT AVAILABLE err: %s", remote_text(ctx, err.Error()))) // r35 RPC35-10
 						continue
 					}
 					if err = v.UnmarshalBinary(value_bytes); err != nil {
@@ -193,7 +198,7 @@ func GetSC_Paged(ctx context.Context, pp GetSC_Paged_Params) (iresult GetSC_Inst
 					var value_bytes []byte
 					if value_bytes, err = sc_data_tree.Get(key); err != nil {
 						//fmt.Printf("Getting key %x\n", key)
-						result.ValuesString = append(result.ValuesString, fmt.Sprintf("NOT AVAILABLE err: %s", err))
+						result.ValuesString = append(result.ValuesString, fmt.Sprintf("NOT AVAILABLE err: %s", remote_text(ctx, err.Error()))) // r35 RPC35-10
 						continue
 					}
 					if err = v.UnmarshalBinary(value_bytes); err != nil {

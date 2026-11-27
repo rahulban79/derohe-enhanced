@@ -75,8 +75,7 @@ func writePrometheusMetrics(w io.Writer) {
 
 	write_os_process_metrics(w) // r20: process_* on darwin (the vendored exporter writes them on Linux/Windows only)
 
-	usage := new_disk_usage(disk_usage_path()) // r20: the datadir's volume once SetDiskPath ran, not the cwd's
-	fmt.Fprintf(w, "free_disk_space_bytes %d\n", usage.Available())
+	write_free_disk(w, new_disk_usage(disk_usage_path())) // r20: the datadir's volume once SetDiskPath ran, not the cwd's
 	write_file_sizes(w)
 
 	// write kcp metrics, see https://github.com/xtaci/kcp-go/blob/v5.4.20/snmp.go#L9
@@ -101,6 +100,41 @@ var dump_interval = 2 * time.Second
 
 var dump_posts_ok = Set.NewCounter(`metrics_dump_posts_total{result="ok"}`)
 var dump_posts_err = Set.NewCounter(`metrics_dump_posts_total{result="error"}`)
+
+// r35 (dero-rft §7 B364, GL35-06, the B153 residual): a reply that is not 2xx (the import endpoint refused or failed
+// the push) was counted result="ok" because only the transport error was checked.
+var dump_posts_http_err = Set.NewCounter(`metrics_dump_posts_total{result="http_error"}`)
+
+// count_dump_post books one push: ok only for a 2xx reply, http_error for any other status, error for no reply.
+func count_dump_post(resp *http.Response, err error) {
+	switch {
+	case err != nil:
+		dump_posts_err.Inc()
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		resp.Body.Close()
+		dump_posts_ok.Inc()
+	default:
+		resp.Body.Close()
+		dump_posts_http_err.Inc()
+	}
+}
+
+// r35 (dero-rft §7 B364, GL35-09): a failed Statfs wrote free_disk_space_bytes 0, which reads as a full disk. The
+// gauge is now absent on a failed measurement and disk_usage_errors_total counts the failures.
+var disk_usage_errors = Set.NewCounter("disk_usage_errors_total")
+
+type disk_usage_reader interface {
+	Available() uint64
+	Err() error
+}
+
+func write_free_disk(w io.Writer, usage disk_usage_reader) {
+	if usage.Err() != nil {
+		disk_usage_errors.Inc()
+		return
+	}
+	fmt.Fprintf(w, "free_disk_space_bytes %d\n", usage.Available())
+}
 
 // dump_job_name is <hostname>_<binary>[_<specificname>], as upstream built it.
 func dump_job_name(specificnamei interface{}) string {
@@ -158,12 +192,7 @@ func dump_metrics_loop(logger logr.Logger, server string, specificnamei interfac
 		writePrometheusMetrics(databuffer)
 
 		resp, err := netClient.Post(metrics_url, "text/plain", databuffer)
-		if err == nil {
-			resp.Body.Close()
-			dump_posts_ok.Inc()
-		} else {
-			dump_posts_err.Inc()
-		}
+		count_dump_post(resp, err)
 	}
 }
 

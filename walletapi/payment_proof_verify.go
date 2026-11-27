@@ -33,7 +33,9 @@ package walletapi
 // RECEIVED amount is amount - burn (r23 merge: without the burn term an honest proof of a transfer with Burn > 0 was
 // refused as restated).
 //
-// Status: API only. No wallet RPC or CLI command calls VerifyReceivedPaymentProof yet.
+// Status (r35 B361): reachable as the wallet RPC method VerifyPaymentProof (rpcserver/rpc_verify_payment_proof.go) and
+// the dero-wallet-cli command verify_payment_proof; VerifyPaymentProofByTxid fetches the tx and its ring from the
+// daemon. The explorer states that it cannot authenticate the amount and points here.
 
 import (
 	"bytes"
@@ -155,4 +157,30 @@ func (w *Wallet_Memory) VerifyReceivedPaymentProof(proof_str, tx_hex string, rin
 	}
 	amount, _, err = verify_received_proof(blinder, amount, &tx, keys, w.account.Keys.Secret.BigInt())
 	return amount, err
+}
+
+// MAX_PAYMENT_PROOF_LEN bounds a proof string given to the verifier (a deroproof is a few hundred characters).
+const MAX_PAYMENT_PROOF_LEN = 4096
+
+// VerifyPaymentProofByTxid is VerifyReceivedPaymentProof on the transaction txid and its ring as the connected daemon
+// gives them (r35 B361). The tx must be mined: the daemon gives the ring members of mined transactions only.
+func (w *Wallet_Memory) VerifyPaymentProofByTxid(proof_str, txid string) (amount uint64, err error) {
+	if len(proof_str) == 0 || len(proof_str) > MAX_PAYMENT_PROOF_LEN {
+		return 0, fmt.Errorf("payment proof: must be 1..%d characters", MAX_PAYMENT_PROOF_LEN)
+	}
+	txid = strings.TrimSpace(txid)
+	if h, herr := hex.DecodeString(txid); herr != nil || len(h) != 32 {
+		return 0, fmt.Errorf("payment proof: txid must be 64 hex characters")
+	}
+	var r rpc.GetTransaction_Result
+	if err = rpc_client.Call("DERO.GetTransaction", rpc.GetTransaction_Params{Tx_Hashes: []string{txid}}, &r); err != nil {
+		return 0, err
+	}
+	if len(r.Txs_as_hex) != 1 || r.Txs_as_hex[0] == "" || len(r.Txs) != 1 {
+		return 0, fmt.Errorf("payment proof: the daemon does not know tx %s", txid)
+	}
+	if r.Txs[0].In_pool || len(r.Txs[0].Ring) == 0 {
+		return 0, fmt.Errorf("payment proof: tx %s is not mined yet (its ring is not known)", txid)
+	}
+	return w.VerifyReceivedPaymentProof(proof_str, r.Txs_as_hex[0], r.Txs[0].Ring)
 }

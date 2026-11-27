@@ -8,7 +8,8 @@
   IP5 GT-B12: earn lifetime 0 = none; a finished ladder removes earn_targets.json
   IP6 the ladder retries a failed step instead of moving on to step n + 1
   IP7 the earn job's error path stops every recorded miner (the pool half: the pool workstream's KAT)
-  IP8 --network testnet refuses instead of starting the simulator under the testnet label
+  IP8 --network testnet never starts the simulator under the testnet label: with no node answering at the testnet
+      daemon it refuses (SystemExit); R35 GT-B134: a node answering testnet=true is adopted, still with no process started
 
   python3 -I harness/kat/test_infra_playbooks_r34.py [--root DIR]   (--root: the tree whose playbooks are tested)
 Exit 0 all ok · 1 a KAT failed.
@@ -167,7 +168,11 @@ def _ip8():
                               mine_seconds=0, cmd='chain', sub=None)
     pb = gp.Playbook(a)
     pb.height = lambda: (_ for _ in ()).throw(RuntimeError('no chain in a KAT'))   # never wait on a real RPC
+    saved = gp.gtlib.rpc_call
 
+    def down(hp, m, p=None, **k):            # R35: no real RPC in a KAT (a live testnet on 47502 was adopted)
+        raise RuntimeError('connection refused')
+    gp.gtlib.rpc_call = down
     try:
         pb.chain_start()
         refused = False
@@ -175,6 +180,8 @@ def _ip8():
         refused = True
     except Exception:  # noqa: BLE001 — the old path fails later, after start_proc
         refused = False
+    finally:
+        gp.gtlib.rpc_call = saved
     return refused and not started, f'refused {refused}, processes started {len(started)}'
 
 

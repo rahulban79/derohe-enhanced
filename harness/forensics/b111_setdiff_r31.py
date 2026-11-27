@@ -63,10 +63,10 @@ def sha(p):
 def run_keydiff(binary, archive, regkeys):
     with tempfile.TemporaryDirectory(prefix='b111-clone-', dir=os.environ.get('TMPDIR')) as d:
         clone = Path(d) / 'balances'
-        subprocess.run(['cp', '-c', '-R', str(archive), str(clone)], check=True)       # APFS clone: no data copied
+        subprocess.run(['cp', '-c', '-R', str(archive), str(clone)], check=True, timeout=1800)       # APFS clone: no data copied
         env = {**os.environ, 'FORENSICS_STORE_COPY_OK': str(clone.resolve())}
         p = subprocess.run([str(binary), '-balances', str(clone), '-version', str(VERSION), '-regkeys', str(regkeys)],
-                           capture_output=True, text=True, env=env)
+                           capture_output=True, text=True, env=env, timeout=7200)
         out = json.loads(p.stdout or '{}')
     return out                                                                          # the clone is gone here
 
@@ -113,7 +113,7 @@ def main(argv=None):
     if not binary:
         tmp = tempfile.mkdtemp(prefix='keydiff-bin-', dir=os.environ.get('TMPDIR'))
         binary = str(Path(tmp) / 'keydiff')
-        subprocess.run(['go', 'build', '-mod=vendor', '-trimpath', '-o', binary, './tools/forensics/keydiff/'], cwd=a.root, check=True)
+        subprocess.run(['go', 'build', '-mod=vendor', '-trimpath', '-o', binary, './tools/forensics/keydiff/'], cwd=a.root, check=True, timeout=1800)
     try:
         kd = run_keydiff(binary, a.archive, a.regkeys)
     finally:

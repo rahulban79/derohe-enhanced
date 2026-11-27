@@ -35,6 +35,10 @@ exit 0 written (or the node unreachable and the previous record kept) or --check
 """
 import argparse, hashlib, json, os, re, sys, time
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gt_external as gx  # noqa: E402
@@ -459,7 +463,7 @@ def check(rec):
     if not rec.get('contracts'):
         bad.append('no contract')
     blob = json.dumps(rec)
-    if re.search(r'(?<![0-9a-f])(?:[0-9a-f]{64}|[0-9a-f]{66})(?![0-9a-f])', blob) or re.search(r'\bde[rt]o1[0-9a-z]{50,}', blob) or '/Users/' in blob:
+    if privkit.HEX_KEY_RX.search(blob) or privkit.ADDR_RX.search(blob) or '/Users/' in blob:
         bad.append('a full id or key, an address or a local path in the record')
     seen = set()
     for c in rec.get('contracts', []):

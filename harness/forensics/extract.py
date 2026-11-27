@@ -23,6 +23,9 @@ from pathlib import Path
 ARCH_TOPO_FIRST = 7453290  # replaywall_topo_7453290_7467921.bin: topo.map records from this topo (disc:124)
 ARCH_NAME = 'archive:replaywall-20260819 (APFS clone in the scratchpad; the datadir itself is never opened)'
 FORBIDDEN_ROOTS = [Path.home() / 'dero-data']  # live and archived datadirs: never opened by this tool
+# R35 B377 (FX-01): node 2's live store and any DERO_LIVE_STORES root, as tools/internal/storeguard
+FORBIDDEN_ROOTS += [Path.home() / 'derohe-persist' / 'node2' / 'data'] + \
+    [Path(x) for x in os.environ.get('DERO_LIVE_STORES', '').split(os.pathsep) if x.strip()]
 
 
 class IntegrityError(Exception):

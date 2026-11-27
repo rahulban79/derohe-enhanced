@@ -37,7 +37,7 @@ def load(base, name):
 
 def commit_ok(v):
     return subprocess.run(['git', 'rev-parse', '--verify', '-q', f'{v}^{{commit}}'], cwd=ROOT,
-                          capture_output=True).returncode == 0
+                          capture_output=True, timeout=300).returncode == 0
 
 
 def version_now(m):

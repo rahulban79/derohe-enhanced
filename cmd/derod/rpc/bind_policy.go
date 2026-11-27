@@ -12,6 +12,7 @@ package rpc
 // cache, then VerifyMiniblockPoW). That is upstream's design for LAN/pool mining, so it stays, but it is now
 // announced at startup.
 
+import "fmt"
 import "net"
 import "strings"
 
@@ -41,4 +42,16 @@ func pprof_allowed(bind string, getenv func(string) string) bool {
 		return false
 	}
 	return bind_is_loopback(bind) || getenv("ENABLE_PUBLIC_RUNTIME_PROFILE") == "1"
+}
+
+// getwork_default_bind is the getwork listen address when --getwork-bind is not given (R35 GT-B135(d), testnet
+// findings TN/CMD): mainnet keeps upstream's 0.0.0.0:<port>; every other network listens on loopback only, because
+// config.Testnet.GETWORK_Default_Port is 10100, the mainnet getwork port, and a testnet node on a mining host must not
+// offer testnet jobs to the network (nor to a mainnet miner aimed at this host). --getwork-bind still binds anywhere.
+// Pure.
+func getwork_default_bind(mainnet bool, port int) string {
+	if mainnet {
+		return fmt.Sprintf("0.0.0.0:%d", port)
+	}
+	return fmt.Sprintf("127.0.0.1:%d", port)
 }

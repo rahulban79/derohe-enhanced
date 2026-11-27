@@ -25,7 +25,8 @@ the progress file, so harness/kit/stallwatch.py can judge liveness by work.
                   pairs, R1..R9, K1..K5 -> harness/runtime/gt_objectives_mainnet.json) and the KAT
                   test_gt_objective_coherence_r34.py; the stage PASSES when the record is sound and the KAT passes
                   (gt_coherence exit 0 or 6); G37's own verdict (it also needs every tension proven) is stored as
-                  'g37' in the record and judged by gt_gate.py --g37
+                  'g37' in the record and judged by gt_gate.py --g37; R35: 'g_fresh' (G-FRESH, with the read-only refresh
+                  plan of every STALE feed) and 'g_attain' (the attainment gate) are recorded with it
 
   python3 -I harness/gametheory/gt_pipeline.py [--sim] [--run-id ID] [--stages a,b,...]   exit 0 PASS · 4 a stage FAILED
 """
@@ -39,6 +40,7 @@ RUNTIME = ROOT / 'harness' / 'runtime'
 sys.path.insert(0, str(GT))
 import banguard  # noqa: E402
 import econsim  # noqa: E402
+import sc_lint  # noqa: E402 (R35 GT-B151: parser / interpreter footguns)
 
 STAGES = ['research', 'discovery', 'implementation', 'debug', 'enhancement', 'playbook', 'report', 'coherence']
 MINER_WORDS = re.compile(r'miner|coinbase|integrator|reward', re.I)
@@ -151,6 +153,11 @@ def lint_contract(text, entrypoints):
         s = line.strip()
         if s and s[0].isdigit() and not re.match(r'^\d+\s+\S', s):
             issues.append(f'line {i}: empty numbered line')
+    # R35 GT-B151 (R35-GT26): on the lines the DVM parses (REM / ; truncation, comment-only empty lines and DVM-S1
+    # jumps to them, ! on a Uint64, SUBSTR start+length wrap, unary minus); error-severity hits fail the contract
+    for h in sc_lint.lint(text):
+        if h['severity'] == 'error':
+            issues.append(f"{h['rule']}: {h['function']} line {h['line']}: {h['detail']}")
     return funcs, issues
 
 
@@ -293,11 +300,22 @@ def st_coherence(p):
     rc_k, out_k = sh([sys.executable, '-I', 'harness/kat/test_gt_objective_coherence_r34.py'], timeout=300)
     import gt_gate
     ok37, det37 = gt_gate.g37(ROOT, kat=rc_k)
+    # R35 GT-B143 / GT-B144: the attainment gate and G-FRESH over the same records, recorded with step G (report: the
+    # stage verdict is unchanged; run_gates and the coordinator judge them). The refresh plan names the read-only
+    # command of every STALE feed (the regen tail runs them after the live probe is announced)
+    okf, detf = gt_gate.gfresh(ROOT)
+    oka, deta = gt_gate.gattain(ROOT)
+    try:
+        import gt_fresh
+        plan = gt_fresh.gate(ROOT)['plan']
+    except Exception as x:  # noqa: BLE001 — the plan is advisory
+        plan = [f'gt_fresh could not run: {type(x).__name__}']
     ok = rc_f == 0 and rc_c in (0, 6) and rc_k == 0
     last = (out_c.strip().splitlines() or [''])[-2:]
     p.event('coherence', 'PASS' if ok else 'FAIL', coherence_rc=rc_c, kat_rc=rc_k, g37='PASS' if ok37 else 'FAIL')
     return ok, {'feeds_rc': rc_f, 'coherence_rc': rc_c, 'kat_rc': rc_k, 'summary': last, 'kat': (out_k.strip().splitlines() or [''])[-1],
-                'g37': {'ok': ok37, 'detail': det37}}
+                'g37': {'ok': ok37, 'detail': det37}, 'g_fresh': {'ok': okf, 'detail': detf, 'refresh_plan': plan},
+                'g_attain': {'ok': oka, 'detail': deta}}
 
 
 def main(argv):

@@ -33,14 +33,42 @@ type Chunks_Per_Block_Data struct {
 	Sent            int64                    // at what time, the original send sent it
 	bl              *block.Block             // this is used internally
 	compact_tried   bool                     // receiver-side reconstruction from local pools was attempted (compact_block.go)
-	sync.Mutex
+	sync.Mutex                               // r35 (B353): guards ChunkCollection and Created against lock-free readers
+}
+
+// r35 (B353, P2P-10): feed_chunk writes slots and Created under chunk_lock, but is_chunk_exist (NotifyINV, GetObject,
+// broadcast_Chunk), chunks_clean_up and the chunk_map scans read them without it: an unsynchronised pointer
+// read/write. Every write to a POOLED entry now also takes the entry's own mutex, and every reader outside chunk_lock
+// takes it too (feed_chunk's own reads are ordered by chunk_lock, which every writer holds).
+func (d *Chunks_Per_Block_Data) slot(i int) *Block_Chunk {
+	d.Lock()
+	defer d.Unlock()
+	return d.ChunkCollection[i]
+}
+
+func (d *Chunks_Per_Block_Data) set_slot(i int, c *Block_Chunk) {
+	d.Lock()
+	d.ChunkCollection[i] = c
+	d.Unlock()
+}
+
+func (d *Chunks_Per_Block_Data) created() time.Time {
+	d.Lock()
+	defer d.Unlock()
+	return d.Created
+}
+
+func (d *Chunks_Per_Block_Data) slots() (out [MAX_CHUNKS]*Block_Chunk) {
+	d.Lock()
+	defer d.Unlock()
+	return d.ChunkCollection
 }
 
 // cleans up chunks every minute
 func chunks_clean_up() {
 	chunk_map.Range(func(key, value interface{}) bool {
 		chunks_per_block := value.(*Chunks_Per_Block_Data)
-		if time.Now().Sub(chunks_per_block.Created) > time.Second*180 {
+		if time.Now().Sub(chunks_per_block.created()) > time.Second*180 {
 			chunk_map.Delete(key)
 		}
 		return true
@@ -55,7 +83,7 @@ func is_chunk_exist(hhash [32]byte, cid uint8) *Block_Chunk {
 		return nil
 	}
 	chunks_per_block := chunksi.(*Chunks_Per_Block_Data)
-	return chunks_per_block.ChunkCollection[cid]
+	return chunks_per_block.slot(int(cid))
 }
 
 // feed a chunk until we are able to fully decode a chunk
@@ -103,7 +131,9 @@ func (connection *Connection) feed_chunk(chunk *Block_Chunk, sent int64) error {
 	}
 
 	chunks_per_block := new(Chunks_Per_Block_Data)
-	if chunksi, ok := chunk_map.LoadOrStore(fmt.Sprintf("%x", chunk.HHash), chunks_per_block); ok {
+	key := fmt.Sprintf("%x", chunk.HHash)
+	chunksi, loaded := chunk_map.LoadOrStore(key, chunks_per_block)
+	if loaded {
 		chunks_per_block = chunksi.(*Chunks_Per_Block_Data)
 
 		// make sure we are matching what is stored already
@@ -127,13 +157,27 @@ func (connection *Connection) feed_chunk(chunk *Block_Chunk, sent int64) error {
 	}
 
 	if chunks_per_block.bl == nil {
+		// r35 (B351, P2P-03): an entry this call created is removed again when the block fails a check below, so a
+		// rejected chunk leaves chunk_map as it found it (it used to keep an empty entry, zero Created, until the
+		// next 10 s sweep). chunk_lock is held, so no other writer can have filled it meanwhile.
+		fresh := !loaded
+		drop := func() {
+			if fresh {
+				chunk_map.CompareAndDelete(key, chunks_per_block)
+			}
+		}
 
 		var bl block.Block
 		if err := bl.Deserialize(chunk.BLOCK); err != nil {
 			logger.V(1).Error(err, "error deserializing block")
+			drop()
+			// r35: HHash binds the header to BLOCK and an honest relay stores (and so re-announces) a chunk only after
+			// this decode succeeded, so the sender built it: the decode-failure score of every other path
+			connection.penalize("undecodable")
 			return nil
 		}
 		if bl.GetHash() != chunk.BLID {
+			drop()
 			return fmt.Errorf("Corrupted Chunk. bad block data")
 		}
 
@@ -141,10 +185,12 @@ func (connection *Connection) feed_chunk(chunk *Block_Chunk, sent int64) error {
 		if int64(bl.Height) >= chain.Get_Height()-3 && int64(bl.Height) <= chain.Get_Height()+3 {
 
 		} else {
+			drop()
 			return nil // we need not broadcast
 		}
 
 		if len(bl.Tips) == 0 || len(bl.MiniBlocks) < 5 {
+			drop()
 			return nil
 		}
 		// a chunk can arrive before the block it builds on (seen 2026-10-22 on a node one block behind):
@@ -155,12 +201,14 @@ func (connection *Connection) feed_chunk(chunk *Block_Chunk, sent int64) error {
 			// r18: say which block and which peer, so a count can be told apart (startup catch-up vs a tip we missed)
 			logger.V(1).Info("chunk dropped: block builds on a tip we do not have", "blid", chunk.BLID, "height", bl.Height,
 				"our_height", chain.Get_Height(), "peer", Address(connection))
+			drop()
 			return nil
 		}
 
 		// r28 (L24-21): the same calls in the same order, counted (r28_chunk_pow.go)
 		if !chunk_pow_valid(bl.MiniBlocks, chain.MiniBlocks.IsCollision, func(mbl block.MiniBlock) bool { return chain.VerifyMiniblockPoW(&bl, mbl) },
 			time.Now) {
+			drop()
 			connection.penalize("invalid_pow")
 			return errormsg.ErrInvalidPoW
 		}
@@ -172,10 +220,12 @@ func (connection *Connection) feed_chunk(chunk *Block_Chunk, sent int64) error {
 			note_block_seen(connection, blid, int64(bl.Height)) // r25 (CO24-C5): the first chunk is the first sighting
 		}
 
+		chunks_per_block.Lock()
 		chunks_per_block.Created = time.Now()
+		chunks_per_block.ChunkCollection[chunk.CHUNK_ID] = chunk
+		chunks_per_block.Unlock()
 		chunks_per_block.Sent = sent
 		chunks_per_block.bl = &bl
-		chunks_per_block.ChunkCollection[chunk.CHUNK_ID] = chunk
 	}
 
 	if chunks_per_block.Processed {
@@ -183,7 +233,7 @@ func (connection *Connection) feed_chunk(chunk *Block_Chunk, sent int64) error {
 	}
 
 	if chunks_per_block.ChunkCollection[chunk.CHUNK_ID] == nil {
-		chunks_per_block.ChunkCollection[chunk.CHUNK_ID] = chunk
+		chunks_per_block.set_slot(int(chunk.CHUNK_ID), chunk)
 		broadcast_Chunk(chunk, 0, sent) // broadcast chunk INV
 	}
 
@@ -265,7 +315,7 @@ func is_already_chunked_by_us(blid crypto.Hash, data_shard_count, parity_shard_c
 	chunk_map.Range(func(key, value interface{}) bool {
 
 		chunks_per_block := value.(*Chunks_Per_Block_Data)
-		for _, c := range chunks_per_block.ChunkCollection {
+		for _, c := range chunks_per_block.slots() {
 			if c != nil && c.BLID == blid && int(c.CHUNK_NEED) == data_shard_count && int(c.CHUNK_COUNT-c.CHUNK_NEED) == parity_shard_count && chunks_per_block.Complete {
 				hash = c.HeaderHash()
 				chunk_count = data_shard_count + parity_shard_count
@@ -347,7 +397,7 @@ func convert_block_to_chunks(cbl *block.Complete_Block, data_shard_count, parity
 	// loop through all the data chunks and overide from there
 	chunk_map.Range(func(key, value interface{}) bool {
 		chunk := value.(*Chunks_Per_Block_Data)
-		for _, c := range chunk.ChunkCollection {
+		for _, c := range chunk.slots() {
 			if c != nil && c.BLID == blid {
 				if data_shard_count != int(c.CHUNK_NEED) || parity_shard_count != int(c.CHUNK_COUNT-c.CHUNK_NEED) {
 					data_shard_count = int(c.CHUNK_NEED)

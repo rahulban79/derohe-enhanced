@@ -51,8 +51,23 @@ def advice(reason):
     return 'sync'
 
 
-REQUIRED = ('dero-game-theory-rft.md', 'dero-lock-supply-objective.md', 'dero-omv-value-to-miners.md', 'dero-audit-integrity-r34.md',
-            'dero-objective-coherence.md')   # = tools/memory-mirror/sync_mirror.REQUIRED_ENTRIES
+SYNC_MIRROR = 'tools/memory-mirror/sync_mirror.py'
+
+
+def required_entries(root=ROOT):
+    """R35 B372 (HT-13): sync_mirror.REQUIRED_ENTRIES of `root`, loaded from that file: the gate and the sync read ONE
+    list (this was a literal copy marked '# = sync_mirror.REQUIRED_ENTRIES'; a new required entry added to one file
+    only would make the gate and the sync disagree in silence). () when the tree has no sync_mirror.py."""
+    f = Path(root) / SYNC_MIRROR
+    if not f.is_file():
+        return ()
+    spec = importlib.util.spec_from_file_location(f'ms_sync_mirror_{abs(hash(str(f)))}', f)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return tuple(m.REQUIRED_ENTRIES)
+
+
+REQUIRED = required_entries(ROOT)
 
 
 def required_drift(root=ROOT, required=REQUIRED):

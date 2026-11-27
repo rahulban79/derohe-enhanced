@@ -31,6 +31,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"html/template"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -44,7 +45,6 @@ import (
 	"github.com/deroproject/derohe/cryptography/crypto"
 	"github.com/deroproject/derohe/globals"
 	"github.com/deroproject/derohe/glue/rwc"
-	"github.com/deroproject/derohe/proof"
 	"github.com/deroproject/derohe/rpc"
 	"github.com/deroproject/derohe/transaction"
 	"github.com/go-logr/logr"
@@ -262,16 +262,25 @@ func StartServer(loggerb logr.Logger, daemon_endpoint string, listen_address str
 	mux.HandleFunc("/", root_handler)
 	server := new_http_server(listen_address, mux) // timeouts, header/body caps, security headers (hardening.go)
 
+	return listen_and_serve(server, listen_address)
+}
+
+// listen_and_serve binds addr NOW and serves on it in a goroutine; the bind error is returned. r35 (dero-rft §7 B365,
+// CMD-13): StartServer ran ListenAndServe in a goroutine that wrote the named return err while StartServer read it
+// after a 50 ms sleep (a data race), so a port already in use was reported only if the goroutine lost the race.
+func listen_and_serve(server *http.Server, addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		logger.Error(err, "explorer cannot listen", "address", addr)
+		return err
+	}
 	go func() {
 		logger.Info("Listening for requests")
-		err = server.ListenAndServe()
-		logger.Error(err, "ListenAndServe failed")
-
+		if serr := server.Serve(ln); serr != http.ErrServerClosed {
+			logger.Error(serr, "explorer Serve failed")
+		}
 	}()
-
-	time.Sleep(50 * time.Millisecond)
-
-	return err
+	return nil
 }
 
 // all the tx info which ever needs to be printed
@@ -732,8 +741,8 @@ func tx_handler(w http.ResponseWriter, r *http.Request) {
 		logger.V(1).Info("Proving TX", "proof", tx_proof, "tx_hex", info.Hex, "ring", info.Ring)
 
 		// there may be more than 1 amounts, only first one is shown
-		addresses, amounts, raw, decoded, err := proof.Prove(tx_proof, info.Hex, info.Ring, mainnet)
-		if err == nil { //&& len(amounts) > 0 && len(indexes) > 0{
+		addresses, amounts, raw, decoded, err := prove_bounded(tx_proof, info.Hex, info.Ring, mainnet) // r35 B361
+		if err == nil && len(addresses) > 0 && len(amounts) > 0 && len(raw) > 0 && len(decoded) > 0 {
 			logger.V(1).Info("Successfully proved transaction", "txid", tx_hex, "payload_count", len(decoded))
 			info.Proof_address = addresses[0]
 			info.Proof_amount = globals.FormatMoney(amounts[0])

@@ -26,3 +26,14 @@ func TestPprofAllowed(t *testing.T) {
 		t.Fatalf("bind_is_loopback wrong")
 	}
 }
+
+// R35 GT-B135(d): with no --getwork-bind, a testnet (or simulator) node listens on loopback only; mainnet keeps upstream's
+// 0.0.0.0 default
+func TestR35GetworkDefaultBindLoopbackOffMainnet(t *testing.T) {
+	if got := getwork_default_bind(false, 10100); got != "127.0.0.1:10100" || !bind_is_loopback(got) {
+		t.Fatalf("testnet default getwork bind %q: want 127.0.0.1:10100", got)
+	}
+	if got := getwork_default_bind(true, 10100); got != "0.0.0.0:10100" {
+		t.Fatalf("mainnet default getwork bind %q: want upstream 0.0.0.0:10100", got)
+	}
+}

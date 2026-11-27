@@ -171,7 +171,10 @@ func main() {
 	logger.Info("Copyright 2017-2021 DERO Project. All rights reserved.")
 	logger.Info("", "OS", runtime.GOOS, "ARCH", runtime.GOARCH, "GOMAXPROCS", runtime.GOMAXPROCS(0))
 	logger.Info("", "Version", config.Version.String())
+	on_argv := apply_env_secrets(globals.Arguments, os.Getenv, os.Unsetenv) // r35 CMD-06: before anything reads them
 	log_startup_arguments(logger, globals.Arguments)
+	warn_argv_secrets(logger, on_argv)
+	install_exit_signals(logger)
 	globals.Initialize() // setup network and proxy
 	logger.V(0).Info("", "MODE", globals.Config.Name)
 
@@ -594,10 +597,10 @@ func read_line_with_prompt(l *readline.Instance, prompt_temporary string) string
 	if err == readline.ErrInterrupt {
 		if len(line) == 0 {
 			logger.Info("Ctrl-C received, Exiting")
-			os.Exit(0)
+			save_and_exit(0) // r35 CMD-06: was os.Exit without saving or closing the wallet
 		}
 	} else if err == io.EOF {
-		os.Exit(0)
+		save_and_exit(0)
 	}
 	l.SetPrompt(prompt)
 	return line

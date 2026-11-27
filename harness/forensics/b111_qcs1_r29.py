@@ -43,7 +43,7 @@ def derod_running(pgrep=None):
     """True when a process named exactly derod is running (pgrep -x derod exit 0)"""
     if pgrep is not None:
         return pgrep()
-    return subprocess.run(['pgrep', '-x', 'derod'], capture_output=True).returncode == 0
+    return subprocess.run(['pgrep', '-x', 'derod'], capture_output=True, timeout=60).returncode == 0
 
 
 def topo_record(buf, topo):
@@ -93,7 +93,7 @@ def cmd_clone(src, dst, pgrep=None, cp=None):
         if not (src / n).exists():
             raise SystemExit(f'refused: {src} has no {n} (expected DATADIR/mainnet)')
     dst.mkdir(parents=True)
-    run = cp or (lambda a, b: subprocess.run(['cp', '-c', '-R', str(a), str(b)], check=True))
+    run = cp or (lambda a, b: subprocess.run(['cp', '-c', '-R', str(a), str(b)], check=True, timeout=1800))
     run(src / 'balances', dst / 'balances')
     run(src / 'topo.map', dst / 'topo.map')
     if derod_running(pgrep):   # started while copying: the clone may be torn

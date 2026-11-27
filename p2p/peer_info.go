@@ -4,8 +4,8 @@ package p2p
 // console only; explorers, dashboards and operators had no machine-readable way to see who we are connected to,
 // how far ahead/behind each peer is, its latency, or how often it delivers new blocks first.
 //
-// Data-race note: Peer_ID, DaemonVersion, Tag and Port are plain fields written by the handshake AFTER
-// Connection_Add (rpc_handshake.go), and the last write of the handshake is State.Store(ACTIVE). Only connections
+// Data-race note: DaemonVersion, Tag and Port are plain fields written by the handshake AFTER Connection_Add
+// (rpc_handshake.go; Peer_ID is written before it since r35), and the last write of the handshake is State.Store(ACTIVE). Only connections
 // whose State loads as ACTIVE are read here, so the atomic load orders those plain writes before our reads.
 
 import (

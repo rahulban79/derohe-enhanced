@@ -445,9 +445,60 @@ def row_status(rows, prom=()):
     return out
 
 
-def summarise(rows, prom=(), restart_note=None):
+PEER_SERIES = Path(__file__).resolve().parent.parent / 'runtime' / 'peer_series.jsonl'   # peer_intel's per-read KPIs
+PEER_READ_AFTER_S = 900.0     # R35 B314: a peer_intel read up to 15 min after the last sample still closes this window
+
+
+def _epoch_of(ts):
+    """epoch seconds of an ISO time stamp with its offset ('2026-11-23T22:28:10-08:00'), else None. Pure."""
+    import datetime
+    try:
+        d = datetime.datetime.fromisoformat(str(ts))
+    except (TypeError, ValueError):
+        return None
+    return d.timestamp() if d.tzinfo is not None else None
+
+
+def read_peer_series(path=PEER_SERIES):
+    """[peer_intel series record] (captured, peers, latency_median_ms, ...); unreadable lines skipped, [] if absent."""
+    out = []
+    try:
+        text = Path(path).read_text(errors='replace')
+    except OSError:
+        return out
+    for line in text.splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict):
+            out.append(r)
+    return out
+
+
+def latency_line(rows, peer_reads=()):
+    """R35 B314: 'latency median <ms> ms' of the window's LAST peer read: the newest peer_intel record (its
+    GetPeerInfo RTT median; this tool never reads GetPeerInfo, it carries peer addresses) captured between the first
+    sample and PEER_READ_AFTER_S after the last one. No read in that span (or no number in it) is 'pending', never a
+    number from another window. Pure."""
+    ep = [r['epoch'] for r in rows if isinstance(r.get('epoch'), (int, float))]
+    if not ep:
+        return 'latency median pending (no sample time in the series)'
+    lo, hi = min(ep), max(ep) + PEER_READ_AFTER_S
+    inside = [(t, r) for r in peer_reads for t in [_epoch_of(r.get('captured'))] if t is not None and lo <= t <= hi]
+    if not inside:
+        return f'latency median pending (no peer_intel read between the first sample and {PEER_READ_AFTER_S:g} s after the last)'
+    t, r = max(inside, key=lambda x: x[0])
+    v = r.get('latency_median_ms')
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return f"latency median pending (the window's last peer read {r.get('captured')} has no latency)"
+    return f"latency median {float(v):g} ms (the window's last peer read: peer_intel {r.get('captured')}, {r.get('peers')} peers)"
+
+
+def summarise(rows, prom=(), restart_note=None, peer_reads=None):
     """the window's capture lines from the series rows and the /metrics scrape texts (first, last). Pure: no RPC, no
-    peer address, no payee key (only counts and public chain values)."""
+    peer address, no payee key (only counts and public chain values). R35 B314: peer_reads (peer_intel series records)
+    add the 'latency median' line; None leaves it out (callers before B314)."""
     good = [r for r in rows if ok(r.get('sync')) and ok(r.get('cs'))]
     if not good:
         return None
@@ -494,6 +545,8 @@ def summarise(rows, prom=(), restart_note=None):
                 w(f"  {k} {d0.get(k, 'absent')} -> {d1.get(k, 'absent')}")
     L += event_lines(rows, prom)                             # r28: pending events with their denominators
     L += invariant_lines(rows, prom)                         # r30: B61 B141 B152 graded as invariants
+    if peer_reads is not None:
+        L.append(latency_line(rows, peer_reads))             # R35 B314: r30_section.parse_live_window reads it
     return L
 
 
@@ -509,9 +562,38 @@ NOT_COMPARABLE = 'not comparable (tips differ)'
 # 'recent' and 'series.last' are the node's own last-N audited blocks / series points: they shift when one node's
 # asynchronous auditor is one block behind the other's (measured the same day: recent and series.last differed while
 # segment_to, verified_heights and both emissions were equal), so they are progress windows, not chain state.
+# 'finality.last' is the last reorg event THIS node observed (cmd/derod/rpc/reorg_events.go: r.st.Last = &cp on each
+# reorg the node itself saw): two healthy nodes race different tips, so its heights and hashes differ by construction
+# (R35 D-47, measured 2026-11-26 at 4 shared tips 7958685..7958689: node 1's last reorg at topo 7958407, node 2's at
+# 7958671, every other GetMonetaryIntegrity field equal); before, only its seq was node-local and run 13's S7 failed.
 NODE_LOCAL = ('audited', 'cpu_micros_total', 'max_micros', 'mean_micros', 'reorgs', 'verdicts', 'series.path',
-              'series.records', 'recent', 'series.last', 'finality.observed', 'finality.reorgs', 'finality.replaced_total', 'finality.last.seq',
+              'series.records', 'recent', 'series.last', 'finality.observed', 'finality.reorgs', 'finality.replaced_total', 'finality.last',
               'finality.lifetime')
+
+
+# R35 D-48: the emission auditor's SEGMENT-SCOPED totals (cmd/derod/rpc/emission_audit.go): a process starts its
+# segment at (its tip when it began auditing) - EMISSION_BACKFILL + 1, and again after a gap or a deep rewind
+# (a.segFrom, a.segTo = 0, 0); verified_heights, the three emissions and the flow totals (fees, SC deposits / payouts,
+# burns, payees) are summed over that segment. Two healthy nodes restarted at different tips therefore differ in every
+# one of them (measured 2026-11-26 19:45-20:05 after the user's r35 restarts 40 s apart: segment_from 7959990 vs
+# 7959992, both status OK, emission_consistent and issued_matches_formula true, 0 alerts, 0 gaps). They are compared
+# only when segment_from is equal on both nodes; otherwise they are segment_differ context, never a difference. The
+# segment-independent fields (status, emission_consistent, issued_matches_formula, alerts, segment_to, formula_supply
+# at the shared tip, finality violations) are compared either way.
+SEGMENT_SCOPED = ('segment_from', 'verified_heights', 'unverified_heights', 'observed_emission', 'formula_emission',
+                  'issued_emission', 'fees_redistributed', 'sc_deposits', 'sc_payouts', 'burns', 'payees',
+                  'payees_verified', 'payees_explained')
+
+
+def segment_scoped(path):
+    """True for a segment-scoped total (SEGMENT_SCOPED; GetMonetaryIntegrity mirrors them under emission.). Pure."""
+    p = path[len('emission.'):] if path.startswith('emission.') else path
+    return p in SEGMENT_SCOPED
+
+
+def segment_start(leaves):
+    """the audit segment's first height in one answer's leaves (segment_from or emission.segment_from), or None. Pure."""
+    return leaves.get('segment_from', leaves.get('emission.segment_from'))
 
 
 def _leaves(d, pre=''):
@@ -562,9 +644,12 @@ def tip_compare(rpc1, rpc2, tries=3, sleep=time.sleep):
                     lx, ly = _leaves(x), _leaves(y)
                     ks = sorted(set(lx) | set(ly))
                     d = [k for k in ks if lx.get(k) != ly.get(k) or (k in lx) != (k in ly)]
-                    chain_d = [k for k in d if not node_local(k)]
+                    same_seg = segment_start(lx) == segment_start(ly)
+                    seg_d = [] if same_seg else [k for k in d if segment_scoped(k) and not node_local(k)]
+                    chain_d = [k for k in d if not node_local(k) and k not in seg_d]
                     out[m] = {'state': 'differ' if chain_d else 'match', 'fields': len(ks), 'fields_differ': chain_d[:50],
-                              'node_local_differ': [k for k in d if node_local(k)][:50]}
+                              'node_local_differ': [k for k in d if node_local(k)][:50],
+                              'segments': 'same' if same_seg else 'differ', 'segment_differ': seg_d[:50]}
                 return {'comparable': True, 'state': 'compared', 'topoheight': t1, 'methods': out}
         if i + 1 < int(tries):
             sleep(2)
@@ -898,6 +983,7 @@ def main(argv=None):
     s.add_argument('--out')
     s.add_argument('--live', action='store_true')
     s.add_argument('--restart-note')
+    s.add_argument('--peer-series', default=str(PEER_SERIES), help='R35 B314: peer_intel series (latency median)')
     s.add_argument('--rpc', default=RPC_URL)
     w = sub.add_parser('watch', help='r30: the low-rate sampler (masked records, progress.json, status.txt, DONE)')
     w.add_argument('--dir', required=True)
@@ -995,7 +1081,7 @@ def main(argv=None):
     prom = [open(x).read() for x in sorted(glob.glob(glob.escape(base) + '_metrics_*.prom'))]
     if not prom:                                         # r30: a watch series keeps compact scrapes in its records
         prom = [prom_of(r) for r in rows if (r.get('m') or {}).get('series') is not None]
-    L = summarise(rows, prom, a.restart_note)
+    L = summarise(rows, prom, a.restart_note, read_peer_series(a.peer_series))
     if L is None:
         print('no usable sample in the series', file=sys.stderr)
         return 3

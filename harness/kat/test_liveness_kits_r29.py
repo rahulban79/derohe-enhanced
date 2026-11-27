@@ -155,7 +155,9 @@ MUTATIONS = [
      'r29 liveness: the bounded step shares our process group (its grandchildren survive)'),
     ('hangkit', "        diag = leaf_frames(p.pid)\n        _stop_group(p)\n", "        diag = leaf_frames(p.pid)\n        p.kill()\n",
      'r29 liveness: only the direct child is stopped'),
-    ('hangkit', "        diag = leaf_frames(p.pid)\n", "        diag = ''\n", 'r29 liveness: a hang is reported without frames'),
+    # R35 (B371, HK-15): the frames now also come from the other members of the group (group_extra); no frames = both gone
+    ('hangkit', "        more = group_extra(p.pid)                       # R35 (HK-15): the grandchild that hung, not only its waiting parent\n        diag = leaf_frames(p.pid)\n",
+     "        more = ''\n        diag = ''\n", 'r29 liveness: a hang is reported without frames'),
     ('hangkit', "    return max(3 * b, b + 300)", "    return b", 'r29 liveness: the hard limit is the budget itself'),
     ('coproc', "        w.start()\n", "        w.run()\n", 'r29 liveness: the co-process input is written before its output is read'),
     ('coproc', "                line = self.q.get(timeout=left)", "                line = self.q.get()",

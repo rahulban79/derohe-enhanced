@@ -51,6 +51,10 @@ previous record · 3 --check failed · 1 error.
 """
 import argparse, base64, glob, hashlib, json, os, re, secrets, sys, time, urllib.request
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 RT = ROOT / 'harness' / 'runtime'
@@ -699,7 +703,7 @@ def check(rec):
     if 'external_mat_by_scid' in sm and sum(sm['external_mat_by_scid'].values()) != sm.get('external_mat'):
         bad.append('external MAT per SCID does not add up to the gross count')
     blob = json.dumps(rec)
-    if re.search(r'(?<![0-9a-f])(?:[0-9a-f]{64}|[0-9a-f]{66})(?![0-9a-f])', blob) or re.search(r'\bde[rt]o1[0-9a-z]{50,}', blob) or '/Users/' in blob:
+    if privkit.HEX_KEY_RX.search(blob) or privkit.ADDR_RX.search(blob) or '/Users/' in blob:
         bad.append('a full id or key, an address or a local path in the record')
     for e in rec.get('externals', []):
         if not re.fullmatch(r'external #\d+', e.get('label', '')) or not re.fullmatch(r'[0-9a-f]{12}', e.get('id', '')):

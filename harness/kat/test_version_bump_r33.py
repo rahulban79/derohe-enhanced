@@ -94,9 +94,9 @@ def _commit(repo, files, msg):
         f = Path(repo) / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(text)
-    subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True, capture_output=True)
+    subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True, capture_output=True, timeout=300)
     subprocess.run(['git', '-C', str(repo), '-c', 'user.name=kat', '-c', 'user.email=kat@localhost', 'commit', '-q', '-m', msg],
-                   check=True, capture_output=True)
+                   check=True, capture_output=True, timeout=300)
     return git(repo, 'rev-parse', 'HEAD')[1].strip()
 
 
@@ -110,7 +110,7 @@ def kat_vb2(chk):
         env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
         os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
         try:
-            subprocess.run(['git', 'init', '-q', d], check=True, capture_output=True, env=env)
+            subprocess.run(['git', 'init', '-q', d], check=True, capture_output=True, env=env, timeout=300)
             c0 = _commit(d, {VERSION_FILE: _ver('22102026.r1'), 'README': 'x', 'dvm/sc.go': 'package dvm', 'blockchain/a.go': 'package b'}, 'base')
             c1 = _commit(d, {'blockchain/a.go': 'package b // change'}, 'consensus change, no bump')
             c2 = _commit(d, {VERSION_FILE: _ver('22102026.r2')}, 'bump')

@@ -2854,4 +2854,27 @@ mutation in place in one of four scratch git worktrees, because an overlay chang
 test that reads a source file from disk saw the pristine file (GT-B120, 1,763 / 1,763); output is decoded with
 replacement (GT-B119); the audit file gate G36 reads is written only for a cycle that played the game (GT-B121).
 
-<!-- doc-current-through: r34 -->
+## 55. ★ Round 35: the overhaul round — core stack, harness, forensics, testnet and game theory (2026-11-25 .. 2026-11-26)
+
+> From the parent rft (`artifacts/dero-rft.md` §2.31, §8.0, §7 B336-B395, decisions D-42..D-49), the child rft
+> (§8.5, GT-B126-GT-B160, D-GT-86..89) and the pipeline records `harness/loop/runs/pipeline_20261126T*.jsonl`.
+
+**55.1 One finding, one row.** The round's plan is a verified-findings ledger (247 findings plus 10 code-review
+candidates); every parent and child row carries its finding ids, and its status cell names what is still open. The
+miner track stays PAUSED; node 1 and node 2 serve the game-theory and two-node audit work.
+
+**55.2 Pipeline hardening found by the closing runs.** Tests that start a daemon on a fixed port are serialised across
+the mutation scratch worktrees; Go tests take kernel-chosen ports; the shared store guard tells a `go test` binary from a
+node; the miner benchmark always runs under the machine-wide bench lock; every round's build names the round.
+
+**55.3 Two nodes, compared fairly.** A two-node comparison now separates chain state from what each process observed:
+its own last reorg (finality.last) and the emission auditor's segment totals, which start at each process's own start
+tip, are context unless both nodes' segments start at the same height. Chain-derived fields (headers, segment-independent
+audit fields, finality violations) are always compared, and a planted difference next to a node-local one is still
+caught (KAT W4c, W4d).
+
+**55.4 No row left silently open.** The round-rows rule judges both rfts: a measured round owns no open row unless a
+decision carries it by an explicit `<id> -> R<n>` token, and every row belongs to an area. R35's close carries 94 parent
+and 31 child rows to R36 by name (D-49, D-GT-89) and puts 184 previously unowned parent rows into area backlogs.
+
+<!-- doc-current-through: r35 -->

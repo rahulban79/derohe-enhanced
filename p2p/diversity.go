@@ -187,26 +187,107 @@ func grey_admissible_locked(addr string) bool {
 
 // peer_add_gossip is Peer_Add for addresses a peer told us about (never for the peer's own connected address).
 func peer_add_gossip(addr string, from_ip string) bool {
-	if !gossip_address_acceptable(addr, from_ip) {
-		return false
+	return peer_add_gossip_batch([]string{addr}, from_ip) == 1
+}
+
+// peer_add_gossip_batch admits a gossiped list in one pass and returns how many entries were accepted (known or new).
+// r35 (B351, P2P-02): every entry used to cost clean_up (a full peer_map scan with an address parse and a pool lookup
+// per entry), grey_admissible_locked (a second full scan with a netgroup parse per entry) and Peer_Add's own clean_up
+// (a third), under peer_mutex: 31 entries x 3 scans of up to MAX_GREY_TOTAL entries for any message a peer sends.
+// Now: one clean_up and one counting scan per list, then O(1) per entry. Same rules as before, in the same order:
+// r21 merge (SP21-2 fix): purge first, as Peer_Add would. Otherwise a FailCount-8 grey entry still in the map reads
+// as known, skips the quarantine check, and Peer_Add's own clean_up purges (quarantines) and re-inserts it at
+// FailCount 0 in the same call.
+func peer_add_gossip_batch(addrs []string, from_ip string) (accepted int) {
+	var ok []string
+	for _, a := range addrs {
+		if gossip_address_acceptable(a, from_ip) {
+			ok = append(ok, a)
+		}
 	}
-	// r21 merge (SP21-2 fix): purge first, as Peer_Add would. Otherwise a FailCount-8 grey entry still in the map reads
-	// as known, skips the quarantine check, and Peer_Add's own clean_up purges (quarantines) and re-inserts it at
-	// FailCount 0 in the same call.
+	if len(ok) == 0 {
+		return 0
+	}
 	clean_up()
+	now := time.Now()
 	peer_mutex.Lock()
-	_, known := peer_map[ParseIPNoError(addr)]
-	ok := known || grey_admissible_locked(addr)
-	peer_mutex.Unlock()
-	if !ok {
-		return false
+	defer peer_mutex.Unlock()
+	total, groups := grey_counts_locked()
+	for _, addr := range ok {
+		key := ParseIPNoError(addr)
+		if v, known := peer_map[key]; known { // what Peer_Add does for a known address
+			v.Lock()
+			v.GoodCount++
+			v.Unlock()
+			accepted++
+			continue
+		}
+		g := netgroup(addr)
+		if total >= MAX_GREY_TOTAL || (g != "" && groups[g] >= MAX_GREY_PER_NETGROUP) { // grey_admissible_locked
+			continue
+		}
+		if grey_quarantined(key, now) { // purged for failures recently (grey_quarantine.go)
+			metrics.Set.GetOrCreateCounter("p2p_gossip_quarantine_refusals_total").Inc()
+			continue
+		}
+		peer_map[key] = &Peer{Address: addr, LastConnected: uint64(now.UTC().Unix())}
+		total++
+		if g != "" {
+			groups[g]++
+		}
+		accepted++
 	}
-	if !known && grey_quarantined(ParseIPNoError(addr), time.Now()) { // purged for failures recently (grey_quarantine.go)
-		metrics.Set.GetOrCreateCounter("p2p_gossip_quarantine_refusals_total").Inc()
-		return false
+	return
+}
+
+// grey_counts_locked is grey_admissible_locked's census, once: grey entries in total and per netgroup (caller holds
+// peer_mutex).
+func grey_counts_locked() (total int, groups map[string]int) {
+	groups = map[string]int{}
+	for _, v := range peer_map {
+		if v.Whitelist {
+			continue
+		}
+		total++
+		if g := netgroup(v.Address); g != "" {
+			groups[g]++
+		}
 	}
-	Peer_Add(&Peer{Address: addr, LastConnected: uint64(time.Now().UTC().Unix())})
-	return true
+	return
+}
+
+// PEERLIST_MIN_INTERVAL: a connection's gossiped PeerList (update() for every message type, and the Handshake
+// handler) is processed at most once per interval (r35, B351). Honest nodes attach one every 10th ping (ping_loop:
+// 10 s cadence, so every ~100 s); the handshake's own list (dispatch_test_handshake) is not charged.
+const PEERLIST_MIN_INTERVAL = 60 * time.Second
+
+var peerlist_throttled = metrics.Set.NewCounter("p2p_peerlist_throttled_total")
+
+// peerlist_allowed takes this connection's PeerList token (false: a list was processed less than
+// PEERLIST_MIN_INTERVAL ago, counted).
+func (c *Connection) peerlist_allowed(now time.Time) bool {
+	for {
+		last := c.peerlist_at.Load()
+		if last != 0 && now.UnixNano()-last < int64(PEERLIST_MIN_INTERVAL) {
+			peerlist_throttled.Inc()
+			return false
+		}
+		if c.peerlist_at.CompareAndSwap(last, now.UnixNano()) {
+			return true
+		}
+	}
+}
+
+// gossip_list feeds up to max entries of a peer-supplied list to peer_add_gossip_batch.
+func gossip_list(list []Peer_Info, max int, from_ip string) int {
+	var addrs []string
+	for i := range list {
+		if i >= max {
+			break
+		}
+		addrs = append(addrs, list[i].Addr)
+	}
+	return peer_add_gossip_batch(addrs, from_ip)
 }
 
 // inv_within_bounds: an INV may not announce more than GetObject would let us fetch in one request.

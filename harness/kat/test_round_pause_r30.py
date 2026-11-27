@@ -106,7 +106,7 @@ def kat_rp1(over):
         repo = mkrepo(Path(E['ROUND_CKPT_REPO']))
         tree = Path(E['ROUND_CKPT_SCRATCH']) / 'sess' / 'scratchpad' / 'r30' / 'dimA' / 'tree'
         tree.parent.mkdir(parents=True)
-        subprocess.run(['git', 'clone', '-q', '--shared', str(repo), str(tree)], check=True, capture_output=True)
+        subprocess.run(['git', 'clone', '-q', '--shared', str(repo), str(tree)], check=True, capture_output=True, timeout=900)
         g(tree, 'checkout', '-q', '-b', 'r30-dimA')
         (tree / 'b.txt').write_text('committed on the branch\n')
         g(tree, 'add', 'b.txt')

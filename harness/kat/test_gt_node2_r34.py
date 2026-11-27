@@ -83,8 +83,11 @@ class FakeNode:
             return {'block_header': hdr(int(p.get('height', 0)))}
         if method == 'DERO.GetSC':
             return {'code': 'Function X', 'balance': 5, 'balances': {}, 'stringkeys': {'k': p['scid'][:4]}, 'uint64keys': {}}
-        if method == 'DERO.GetPeerInfo':
-            return {'peers': [{'address': a} for a in self.peers], 'ban_count': self.bans}
+        if method == 'DERO.GetPeerInfo':     # R35 GT-B128 A8: node 1's hand-over bans hold node 2's fake peers
+            return {'peers': [{'address': a} for a in self.peers], 'ban_count': self.bans,
+                    'bans': [{'address': h, 'remaining_seconds': 10 ** 6} for h in ('198.51.100.7', '203.0.113.9', 'peer-b.example')]}
+        if method == 'DERO.GetEncryptedBalance':   # R35 GT-B128 A3: the tree hash at a pinned topoheight
+            return {'treehash': f"{int(p['topoheight']):064x}"}
         raise KeyError(method)
 
 

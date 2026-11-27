@@ -200,7 +200,7 @@ def kat_ps4(over):
         if quiet(m.do_print, r, ['nopdf'], chrome_fn=chrome(CLEAN), floor=[]) != 2 or (r / 'artifacts/nopdf.pdf').exists():
             bad.append('--print invented a PDF for a page without one')
         # head_required reads the manifest committed at HEAD of the tree's own git work tree
-        g = lambda *a: subprocess.run(['git', '-C', str(r), *a], capture_output=True, text=True)
+        g = lambda *a: subprocess.run(['git', '-C', str(r), *a], capture_output=True, text=True, timeout=300)
         g('init', '-q')
         g('add', 'artifacts/pdf_manifest.json')
         g('-c', 'user.name=k', '-c', 'user.email=k@example.org', 'commit', '-qm', 'm')

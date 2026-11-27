@@ -181,12 +181,16 @@ def kat_s2(over):
     r = {'sweep': sl.burn_rule(sweep), 'sent': sl.burn_rule(sent), 'dec': sl.burn_rule(dec)}
     ok = (set(with_counter) == {'gt_attest.bas', 'gt_audit.bas', 'gt_pool.bas', 'gt_prize.bas', 'r33/gt_pool.bas',
                                 'r34/gt_pool_v3.bas', 'r34/gt_pool_v4.bas', 'r34/gt_attest_v4.bas', 'r34/gt_audit_v34.bas',
-                                'r34/gt_prize_v32.bas', 'r34/gt_service_v31.bas'} and all(with_counter.values()) and not rules['r33/gt_pool.bas']['sweep_entrypoint']   # GT-B48/B49: v3.2 / v3.1 counters
+                                'r34/gt_prize_v32.bas', 'r34/gt_service_v31.bas',
+                                'r35/gt_pool_v5.bas',   # R35 GT-B141: the v5 design (NOT INSTALLED) keeps the burn unspendable
+                                'r35/gt_audit_v35.bas'}   # R35 GT-B152: the v3.5 candidate (NOT INSTALLED)
+          and all(with_counter.values()) and not rules['r33/gt_pool.bas']['sweep_entrypoint']   # GT-B48/B49: v3.2 / v3.1 counters
           and rules['r33/gt_pool.bas']['unspendable'] and sweep != pool_src and sent != pool_src and dec != pool_src
           and not r['sweep']['unspendable'] and not r['sweep']['sweep_refuses_dero'] and not r['sent']['unspendable']
           and not r['sent']['never_sent'] and not r['dec']['unspendable'] and not r['dec']['never_decreases']
           and rules['r34/gt_pool_v4.bas']['unspendable'] and rules['r34/gt_attest_v4.bas']['unspendable']   # R34c v4 (AUD-ATT4-R1-07)
           and rules['r34/gt_audit_v34.bas']['unspendable']   # R34 closure: gt_audit v3.4
+          and rules['r35/gt_audit_v35.bas']['unspendable']   # R35 GT-B152: the v3.5 candidate keeps the burn rule
           and not rules['gt_service.bas']['counter'])
     return ok, with_counter, {k: v['unspendable'] for k, v in r.items()}
 

@@ -298,7 +298,9 @@ MUTANTS = [
      'H6: the outsider window drops its final miniblocks'),
     ("        if i not in labels:\n            labels[i] = f'external #{nxt}'", "        if True:\n            labels[i] = f'external #{nxt}'",
      'labels renumbered every run'),
-    ("(?:[0-9a-f]{64}|[0-9a-f]{66})", "(?:[0-9a-f]{64})", 'the 66-hex key test dropped from the check'),
+    # R35 B375: the hex shape is privkit.HEX_KEY_RX now (shared); the mutant swaps the check back to a 64-only regex
+    ("privkit.HEX_KEY_RX.search(blob) or privkit.ADDR_RX.search(blob)",
+     "re.search(r'(?<![0-9a-f])(?:[0-9a-f]{64})(?![0-9a-f])', blob) or privkit.ADDR_RX.search(blob)", 'the 66-hex key test dropped from the check'),
     ("mine = v in ours or v in own or v in opset", "mine = v in ours", 'the owner not counted as ours'),
     ("    for c in contracts:\n        opset |= {v for k, v, r in roles(c['name'], c['sv']) if r['role'] == 'owner'}",
      "    for c in contracts[:1]:\n        opset |= {v for k, v, r in roles(c['name'], c['sv']) if r['role'] == 'owner'}",

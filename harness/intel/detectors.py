@@ -356,6 +356,15 @@ BOUND_RX = re.compile(r'len\(\s*p\.\w+\s*\)\s*>|\bp\.\w+\s*>\s*[A-Z_][A-Z0-9_]+|
                       r'\bclamp\w*\(|\bbudget\w*|_BUDGET\b|_LIMIT\b|\bMAX_\w+|\w+_MAX\b|limiter|\.Allow\(')
 P2P_BUDGET_RX = re.compile(r'\bheavy\(|acquire_heavy|budget|\blimiter\b|\.Allow\(|len\(\s*\w+(?:\.\w+)*\s*\)\s*>\s*\w+|'
                            r'\bpenali[sz]e\(|_BUDGET\b|_LIMIT\b|\bMAX_\w+|\w+_MAX\b|\b\w+\s*<\s*\d{2,}\b')
+# r35 (B351, R35-P8) budget-census v2: three columns per P2P handler. size = a bound on what one message may carry,
+# rate = a per-peer budget over time, concurrency = a cap on handlers of this peer in flight at once (registration
+# through heavy(...) or light(...), or a slot acquire in the body). A handler with a size or rate cap but no
+# concurrency cap is still a finding (p2p-no-concurrency-cap): one peer could run any number of them at once.
+P2P_SIZE_RX = re.compile(r'len\(\s*\w+(?:\.\w+)*\s*\)\s*>=?\s*\w+|\b\w+_within_bounds\(|\bMAX_\w+|\w+_MAX\b|'
+                         r'\b\w+\s*<\s*\d{2,}\b|gossip_list\([^)]*,\s*\d+')
+P2P_RATE_RX = re.compile(r'\blimiter\b|\.Allow\(|\bclip_inv\w*\(|_allowed\(|budget|_RATE\b|_INTERVAL\b')
+P2P_CONC_REG_RX = re.compile(r'\b(?:heavy|light)\(')
+P2P_CONC_BODY_RX = re.compile(r'\bacquire_\w+\(|\bsemaphore\b')
 
 
 def _handler_def(tree, files, fname):
@@ -496,18 +505,39 @@ def detect_budget_census(tree, ctx):
             if mfn:
                 break
         ev = []
+        regh = reg.split('})', 1)[0]
         if re.search(r'\bheavy\(', reg.split('})', 1)[0]):
             ev.append({'kind': 'per-peer heavy-call budget', 'at': f'{pc}:{i + 1}'})
+        if re.search(r'\blight\(', regh):
+            ev.append({'kind': 'per-connection light-handler cap', 'at': f'{pc}:{i + 1}'})
+        cols = {'size': [], 'rate': [], 'concurrency': []}
+        if P2P_CONC_REG_RX.search(regh):
+            cols['concurrency'].append(f'{pc}:{i + 1}')
         if mfn:
             for j, bl in enumerate(body(tree.lines(mf), mfn)):
                 if P2P_BUDGET_RX.search(code_only(bl)):
                     ev.append({'kind': 'in-handler budget/cap', 'at': f"{mf}:{mfn['start'] + j}", 'text': bl.strip()[:120]})
                     break
+            for j, bl in enumerate(body(tree.lines(mf), mfn)):
+                cl = code_only(bl)
+                at = f"{mf}:{mfn['start'] + j}"
+                for col, rx in (('size', P2P_SIZE_RX), ('rate', P2P_RATE_RX), ('concurrency', P2P_CONC_BODY_RX)):
+                    if rx.search(cl) and len(cols[col]) < 3:
+                        cols[col].append(at)
         state = 'budgeted' if ev else 'no-budget'
         argt = re.search(r'args\s+(\w+)', l)
         fixed = bool(argt) and argt.group(1) == 'Dummy'
+        if fixed and not cols['size']:
+            cols['size'].append('fixed-size Dummy argument')
         census.append({'surface': 'p2p', 'method': msg, 'args': argt.group(1) if argt else None, 'at': f"{mf}:{mfn['start']}" if mfn else f'{pc}:{i + 1}',
-                       'evidence': ev, 'state': state})
+                       'evidence': ev, 'state': state, 'size': cols['size'], 'rate': cols['rate'],
+                       'concurrency': cols['concurrency']})
+        if state == 'budgeted' and not cols['concurrency']:
+            af, al = (mf, mfn['start']) if mfn else (pc, i + 1)
+            findings.append(finding(det, tree, af, al, 'p2p-no-concurrency-cap', 'medium',
+                                    f"P2P handler {msg} has a size or rate bound but no per-connection concurrency cap: "
+                                    f"rpc2 runs every request on its own goroutine, so one peer may run any number at once",
+                                    key=msg, surface='p2p', methods=[msg]))
         if state == 'no-budget':
             af, al = (mf, mfn['start']) if mfn else (pc, i + 1)
             findings.append(finding(det, tree, af, al, 'p2p-no-budget', 'low' if fixed else 'medium',
@@ -517,12 +547,15 @@ def detect_budget_census(tree, ctx):
                                     surface='p2p', methods=[msg]))
     inputs = {'derod_rpc_methods': len(methods), 'wallet_rpc_handlers': len(wseen),
               'p2p_handlers': sum(1 for c in census if c['surface'] == 'p2p'),
+              'p2p_uncapped_concurrency': sum(1 for c in census if c['surface'] == 'p2p' and not c.get('concurrency')),
               'weights': len(weights), 'param_bounds': len(bounds)}
     rules = ['derod RPC: a method is budgeted by a per-method weight (remote_method_cost / foreign_method_cost), a '
              'param_bounds.go case, or an in-handler bound (BOUND_RX); a method whose params have no slice/map/range field '
              'is bounded by the generic per-key bucket (cost 1) and is no finding; one with such a field and no budget is '
              'a finding at its handler', 'wallet RPC: the same, with no generic bucket (no limiter in walletapi/rpcserver)',
-             'P2P: a handler registered through heavy(...) or whose body has a budget/cap token (P2P_BUDGET_RX) is budgeted']
+             'P2P: a handler registered through heavy(...) or whose body has a budget/cap token (P2P_BUDGET_RX) is budgeted',
+             'P2P v2 (r35): columns size / rate / concurrency per handler; a budgeted handler with no concurrency cap '
+             '(heavy/light registration or a slot acquire in its body) is a p2p-no-concurrency-cap finding']
     return census, findings, inputs, rules
 
 

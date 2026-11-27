@@ -239,8 +239,9 @@ MUTATIONS = [
     ('tool', "        if uid == me and match in cmd", "        if match in cmd", 'r29 stallwatch: another user\'s process is matched'),
     ('tool', "        if len(self.restarts) >= a.max_restarts:", "        if False:", 'r29 stallwatch: no restart cap'),
     ('tool', "        if a.done and Path(a.done).exists():", "        if False:", 'r29 stallwatch: the done marker is ignored'),
-    ('tool', "        if pids:\n            self.act.diagnose(pids)\n            self.act.stop(pids)",
-     "        if pids:\n            self.act.diagnose(pids)", 'r29 stallwatch: a stalled job is relaunched without stopping it'),
+    # R35 (B371): the diagnosis now sits in a try (a failed diagnosis never blocks the relaunch); same defect, new anchor
+    ('tool', "                self.act.log(f'DIAGNOSIS FAILED {type(e).__name__}: {str(e)[:200]}')\n            self.act.stop(pids)",
+     "                self.act.log(f'DIAGNOSIS FAILED {type(e).__name__}: {str(e)[:200]}')", 'r29 stallwatch: a stalled job is relaunched without stopping it'),
     ('tool', "            if Path(f).exists():\n                self.stopped_by = f\n                return 'STOPPED'",
      "            if False:\n                self.stopped_by = f\n                return 'STOPPED'", 'B257: a stop marker is ignored (a deliberate exit is relaunched)'),
     ('tool', "        for f in getattr(a, 'stop', None) or []:", "        for f in []:", 'B257: the --stop list is never read'),

@@ -24,13 +24,17 @@ Exit 0 · 2 no accepted window · 6 an address would be printed.
 """
 import argparse, datetime, json, re, sys
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import w13  # noqa: E402  (the exact binomial / chi-square helpers)
 
 ROOT = HERE.parent.parent
-ADDR_RX = re.compile(r'de[rt]o1[0-9a-z]{20,}')
+ADDR_RX = privkit.ADDR_RX
 MINER = 'mainnet-miner-'
 
 

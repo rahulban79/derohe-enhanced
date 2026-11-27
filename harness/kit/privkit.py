@@ -21,6 +21,16 @@ tracked output:
   prune_private(dir, ...)       the private raw captures: keep the newest N runs and at most max_bytes, every
                                 directory 0700 and every file 0600 (the observatories call it after each capture)
 
+R35 B375 (HK-04, HK-05, FX-GT-11): one shared recogniser.
+  IPV6 / reserved()             IPv6 is recognised next to IPv4 (bracketed [addr]:port, compressed forms, IPv4-mapped
+                                ::ffff:a.b.c.d) and pseudonymised, masked and leak-scanned like IPv4; reserved IPv6 =
+                                loopback ::1, unspecified ::, link-local fe80::/10 and the documentation net 2001:db8::/32
+  ADDR_RX / ADDR_PREFIX_RX /    the DERO address shapes every harness emitter refuses (de[rt]o1 AND integrated de[rt]oi1,
+  HEX_KEY_RX / PRIV_RX          any letter case) and a 64/66-hex id or key in any case; the 16 intel / gametheory tools
+                                that had their own lower-case de[rt]o1 regexes import these
+  private_terms()               fails closed: an absent terms file is the public-checkout case ([] + host name), a file
+                                that is present but unreadable or not a JSON object raises PrivateTermsError
+
 Read-only on the repository; prune_private only deletes inside the private directory it is given.
 """
 import hashlib, ipaddress, os, re, subprocess
@@ -33,6 +43,10 @@ TOKEN = '<peer>'
 TEST_NETS = [ipaddress.ip_network(n) for n in ('192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24', '198.18.0.0/15',
                                                  '240.0.0.0/4')]   # 240/4: reserved (RFC 1112); export scanners treat 233.252/24 as global
 SKIP_KEYS = ('file', 'abs', 'path', 'emitter', 'where')
+# R35 B375 (HK-04): an IPv6 candidate (2..7 colons, hex groups, an optional IPv4 tail); ipaddress decides validity, so a
+# clock time (10:20:30), a MAC address or a Go/C++ scope (pkg::name) is never taken for an address
+IPV6 = re.compile(r'(?<![\w:.+/])((?:[0-9A-Fa-f]{0,4}:){2,7}(?:[0-9A-Fa-f]{1,4}|(?:\d{1,3}\.){3}\d{1,3})?)(?![\w:]|\.\d)')
+TEST_NETS6 = [ipaddress.ip_network(n) for n in ('2001:db8::/32', 'fe80::/10')]   # documentation, link-local
 
 
 def reserved(ip):
@@ -42,6 +56,10 @@ def reserved(ip):
         x = ipaddress.ip_address(ip)
     except ValueError:
         return True
+    if x.version == 6:
+        if x.ipv4_mapped is not None:            # ::ffff:a.b.c.d names the IPv4 host a.b.c.d
+            return reserved(str(x.ipv4_mapped))
+        return x.is_loopback or x.is_unspecified or any(x in n for n in TEST_NETS6)
     return x.is_loopback or x.is_unspecified or any(x in n for n in TEST_NETS)
 
 
@@ -72,7 +90,28 @@ def pseudo_ip(ip, salt):
     return 'peer-' + hashlib.blake2b(f'{salt}|ip|{ip}'.encode(), digest_size=16).hexdigest()[:8]
 
 
+def ipv6_ok(s):
+    """True when s is a valid IPv6 literal that names a host: at least three non-empty hex groups (a routed prefix is
+    /32 or longer, so a peer address always has them) or an IPv4-mapped tail, or one of the reserved forms (::, ::1).
+    The group floor keeps base64 runs and hex fragments ('4b::', '::cd') of the pages out. Pure."""
+    if s.count(':') < 2:
+        return False
+    try:
+        x = ipaddress.IPv6Address(s)
+    except ValueError:
+        return False
+    if x.ipv4_mapped is not None or x.is_loopback or x.is_unspecified:
+        return True
+    return sum(1 for g in s.split(':') if g) >= 3
+
+
+def _sub6(s, fn):
+    """every valid IPv6 literal of s replaced by fn(address); IPv6 first, so a mapped ::ffff:a.b.c.d goes whole."""
+    return IPV6.sub(lambda m: fn(m.group(1)) if ipv6_ok(m.group(1)) else m.group(0), s)
+
+
 def pseudonymise_text(s, salt):
+    s = _sub6(s, lambda a: a if reserved(a) else pseudo_ip(a, salt))   # R35 B375 (HK-04): the peer_intel pseudonym
     return IPV4.sub(lambda m: m.group(1) if reserved(m.group(1)) else pseudo_ip(m.group(1), salt), s)
 
 
@@ -92,7 +131,14 @@ def pseudonymise_obj(o, salt, skip=SKIP_KEYS):
 # r26 B119: a process command line (mine_runtime --capture snapshots the derod argv) carries more than peer addresses:
 # the node tag, the integrator (payout) address and the home path. Each flag below has its value replaced by a token.
 ARGV_PRIVATE_FLAGS = {'--node-tag': '<node-tag>', '--integrator-address': '<address>'}
-ADDRESS_RX = re.compile(r'\b(?:dero|deto)[0-9a-z]{60,}\b')          # a DERO address shape (bech32, mainnet/testnet)
+ADDRESS_RX = re.compile(r'(?i)\bde[rt]oi?1[0-9a-z]{50,}\b')        # a DERO address shape (bech32, mainnet/testnet, integrated, any case)
+# R35 B375 (FX-GT-11): the shared output-guard shapes. ADDR_RX: an address (or a long fragment of one) anywhere, also
+# integrated (deroi1/detoi1) and upper case; ADDR_PREFIX_RX: the bare prefix (the strictest guard, reward_intel);
+# HEX_KEY_RX: a 64-hex id or 66-hex key in any case; PRIV_RX: the pair most record checks apply.
+ADDR_RX = re.compile(r'(?i)de[rt]oi?1[0-9a-z]{20,}')
+ADDR_PREFIX_RX = re.compile(r'(?i)de[rt]oi?1')
+HEX_KEY_RX = re.compile(r'(?<![0-9a-fA-F])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{66})(?![0-9a-fA-F])')
+PRIV_RX = (HEX_KEY_RX, ADDR_RX)
 HOME_RX = re.compile(r'/Users/[^/\s=:]+|/home/[^/\s=:]+')
 
 
@@ -130,12 +176,18 @@ def argv_scrubbed(line):
 
 def mask(s):
     """salt-free matching form: every non-reserved IPv4 and every peer pseudonym -> one token."""
-    s = IPV4.sub(lambda m: m.group(1) if reserved(m.group(1)) else TOKEN, str(s or ''))
+    s = _sub6(str(s or ''), lambda a: a if reserved(a) else TOKEN)
+    s = IPV4.sub(lambda m: m.group(1) if reserved(m.group(1)) else TOKEN, s)
     return PSEUDO.sub(TOKEN, s)
 
 
 def ips_in(text):
-    return [m.group(1) for m in IPV4.finditer(text)]
+    """the IPv4 and (R35 B375) IPv6 literals of text, in order of appearance."""
+    v6 = [(m.start(1), m.group(1)) for m in IPV6.finditer(text) if ipv6_ok(m.group(1))]
+    spans = [(m.start(1), m.end(1)) for m in IPV6.finditer(text) if ipv6_ok(m.group(1))]
+    v4 = [(m.start(1), m.group(1)) for m in IPV4.finditer(text)
+          if not any(a <= m.start(1) < b for a, b in spans)]     # the tail of ::ffff:a.b.c.d is part of the IPv6
+    return [ip for _, ip in sorted(v6 + v4)]
 
 
 def code_literal_ips(root):
@@ -160,7 +212,8 @@ def code_literal_ips(root):
 
 
 def page_ip_leaks(text, allowed=()):
-    """[address] of the IPv4 literals in `text` that are neither reserved nor in `allowed` (code literals)."""
+    """[address] of the IPv4 and (R35 B375) IPv6 literals in `text` that are neither reserved nor in `allowed` (code
+    literals)."""
     al = set(allowed)
     return sorted({ip for ip in ips_in(text) if not reserved(ip) and ip not in al})
 
@@ -205,18 +258,28 @@ def prune_private(d, keep=12, max_bytes=200 * 1024 * 1024, pattern=None):
 PUB_TERMS = Path(os.environ.get('DERO_PUB_TERMS') or (Path.home() / 'derohe-persist' / 'pub_private_terms.json'))
 
 
+class PrivateTermsError(ValueError):
+    """R35 B375 (HK-05): the private terms file exists but cannot be read or parsed: every publisher refuses."""
+
+
 def private_terms(path=None):
     """[(compiled regex, placeholder)] for the private names a public page must not show: every string of each
     placeholder key in the out-of-repo terms file (e.g. {"my-node": [...], "user": [...]}), plus this machine's short
     host name as 'my-node'. Terms shorter than 4 characters are ignored (too many false hits). [] apart from the
-    host name when the file is absent (a public checkout has nothing private to hide)."""
+    host name when the file is absent (a public checkout has nothing private to hide). R35 B375 (HK-05): a file that is
+    present but unreadable, not JSON or not a JSON object raises PrivateTermsError (it used to read as absent, so every
+    private name was silently dropped from the publish rules)."""
     import json, socket
     out, seen = [], set()
     f = Path(path) if path else PUB_TERMS
-    try:
-        doc = json.loads(f.read_text()) if f.is_file() else {}
-    except (OSError, ValueError):
-        doc = {}
+    doc = {}
+    if f.exists():
+        try:
+            doc = json.loads(f.read_text())
+        except (OSError, ValueError) as e:
+            raise PrivateTermsError(f'private terms file unreadable: refusing to publish ({f.name}: {type(e).__name__})') from None
+        if not isinstance(doc, dict):
+            raise PrivateTermsError(f'private terms file unreadable: refusing to publish ({f.name}: not a JSON object)')
     pairs = [(k, t) for k, v in doc.items() if not k.startswith('_') for t in (v if isinstance(v, list) else [v])]
     host = socket.gethostname().split('.')[0]
     pairs.append(('my-node', host))

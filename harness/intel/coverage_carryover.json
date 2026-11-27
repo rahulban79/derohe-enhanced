@@ -1,0 +1,9 @@
+{
+ "_doc": "R35 B385 (FX35-11): risk functions that lost page coverage across a change of the coverage miner's method (harness/kit/covratchet.py, gate G16). Each entry {function, reason}; an entry without a reason, or one that no longer matches a lost function, fails G16, so the list cannot rot. Remove an entry once the function is covered again.",
+ "carry": [
+  {
+   "function": "blockchain/difficulty.go::CheckPowHash",
+   "reason": "covered only in the first snapshot (coverage_20261022T102215.json, method None, risk 121 functions) whose spans ran to the next declaration (mine_coverage.py func_end note, review 2026-10-22); no snapshot of any later method covers it. A real gap: the PoW check has no page row. R35 B385 coverage target (blockchain risk >= 20/35) names it."
+  }
+ ]
+}

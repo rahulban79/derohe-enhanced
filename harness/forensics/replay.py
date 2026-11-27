@@ -41,6 +41,9 @@ import manifest_check  # noqa: E402
 import pins  # noqa: E402
 
 FORBIDDEN_ROOTS = [Path.home() / 'dero-data']           # node datadirs: never read in place, never written
+# R35 B377 (FX-01): node 2's live store and any DERO_LIVE_STORES root, as tools/internal/storeguard
+FORBIDDEN_ROOTS += [Path.home() / 'derohe-persist' / 'node2' / 'data'] + \
+    [Path(x) for x in os.environ.get('DERO_LIVE_STORES', '').split(os.pathsep) if x.strip()]
 REPLAY_TOOLS = pins.REPLAY_TOOLS
 PARTIAL_EXTRACT = ['extract/blocks.jsonl.gz', 'extract/txs.jsonl.gz', 'extract/integrity.json']
 ARCHIVE_STATE = ['archive_state/roots.jsonl.gz', 'archive_state/proof_checks.jsonl', 'archive_state/source.json']

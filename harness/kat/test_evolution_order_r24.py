@@ -31,9 +31,9 @@ def load(path):
 
 def commits(ev):
     base = subprocess.run(['git', 'rev-parse', f'{ev.BASE_TAG}^{{commit}}'], cwd=ROOT, capture_output=True,
-                          text=True).stdout.strip()
+                          text=True, timeout=300).stdout.strip()
     out = subprocess.run(['git', 'log', '--reverse', '--format=%h\t%s', f'{base}..HEAD'], cwd=ROOT, capture_output=True,
-                         text=True).stdout
+                         text=True, timeout=300).stdout
     return [tuple(l.split('\t', 1)) for l in out.splitlines() if '\t' in l]
 
 

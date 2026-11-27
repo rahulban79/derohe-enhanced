@@ -339,6 +339,8 @@ var WalletHandler = handler.Map{
 	"Transfer":                 handler.New(Transfer),
 	"transfer_split":           handler.New(Transfer),
 	"scinvoke":                 handler.New(ScInvoke),
+	"VerifyPaymentProof":       handler.New(VerifyPaymentProof), // r35 B361: receiver-side amount authentication
+	"verify_payment_proof":     handler.New(VerifyPaymentProof),
 }
 
 var servicemux = handler.ServiceMap{

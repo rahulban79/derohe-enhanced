@@ -157,7 +157,7 @@ def derive_hf3_height(root=ROOT):
 def derive_crypto_changes(root=ROOT, base='bf274e5'):
     """files under cryptography/ that differ from the pristine Release153 content (harness/baseline)"""
     r = subprocess.run(['git', 'diff', '--name-status', base, 'HEAD', '--', 'cryptography/'], cwd=root,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, timeout=300)
     rows = [l.split('\t') for l in r.stdout.splitlines() if '\t' in l]
     return {'rc': r.returncode, 'added_tests': sum(1 for st, f in rows if st == 'A' and f.endswith('_test.go')),
             'other': [f for st, f in rows if not (st == 'A' and f.endswith('_test.go'))]}

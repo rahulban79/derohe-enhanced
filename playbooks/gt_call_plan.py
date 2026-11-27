@@ -550,7 +550,7 @@ class Runner:
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--network', choices=['sim', 'mainnet'], default='mainnet')
+    ap.add_argument('--network', choices=list(gtlib.NETWORKS), default='mainnet')   # R35 GT-B134: + testnet
     ap.add_argument('--plan', default=str(PLAN))
     ap.add_argument('--scenario', action='append', default=[])
     ap.add_argument('--wallets', default='m1,m2,m3,m4,m5')

@@ -24,7 +24,7 @@ def owned():
 
 def check(files, run=None):
     """(rc, unformatted, err). Pure apart from `run` (default: gofmt -l in ROOT)."""
-    run = run or (lambda f: subprocess.run(['gofmt', '-l', *f], cwd=ROOT, capture_output=True, text=True))
+    run = run or (lambda f: subprocess.run(['gofmt', '-l', *f], cwd=ROOT, capture_output=True, text=True, timeout=600))
     try:
         r = run(files)
     except FileNotFoundError as e:      # R34 close: no gofmt on PATH is rc 2 with the reason, never a traceback

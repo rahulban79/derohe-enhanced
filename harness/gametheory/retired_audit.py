@@ -31,13 +31,17 @@ nodes differ · 6 privacy refusal.
 """
 import argparse, datetime, hashlib, json, os, re, subprocess, sys, urllib.request
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 OUT = ROOT / 'harness/runtime/gt_retired_mainnet.json'
 ZERO = '0' * 64
 HEX64 = re.compile(r'\b[0-9a-f]{64}\b')
-ADDR_RX = re.compile(r'de[rt]o1[0-9a-z]{20,}')
+ADDR_RX = privkit.ADDR_RX
 PATH_RX = re.compile(r'/(Users|home|private|tmp)/')
 
 
@@ -158,6 +162,21 @@ def problems(e):
     return out
 
 
+def warnings(e):
+    """R35 GT-B141 (K7): a retired pool's pots pass the gate by construction (problems() checks only stakes and the
+    balance identity), but nothing proves for a retired generation, so its pots are STRANDED operator DERO: a WARN with
+    the amount, never 'holds nothing'. Pure."""
+    if is_pool(e) and int(e.get('pots_atomic') or 0) > 0:
+        return [f"WARN {e['run']}:{e['key']} {e['scid_sha12']} (retired pool) strands pots {int(e['pots_atomic'])} atomic "
+                f"(no prover runs for a retired generation; Rollover only moves them)"]
+    return []
+
+
+def stranded_atomic(es):
+    """the pots of every retired pool generation (K7 'stranded'). Pure."""
+    return sum(int(e.get('pots_atomic') or 0) for e in es if is_pool(e))
+
+
 def check(rec):
     """[problems] of a record: privacy, shape, and the 0-DERO / 0-asset rule for every retired or unknown entry. Pure."""
     text = json.dumps(rec, sort_keys=True)
@@ -212,7 +231,11 @@ def live(hostport, inv, root=ROOT, read_at=None, call=None, files=None):
             'source': 'read-only DERO.GetSC (code + variables) per SCID of the private run states',
             'contracts': es, 'live': sum(1 for e in es if e['status'] == 'live'),
             'retired': sum(1 for e in es if e['status'] != 'live'),
-            'retired_hold_nothing': all(not problems(e) for e in es)}
+            'retired_gate_ok': all(not problems(e) for e in es),
+            'retired_stranded_atomic': stranded_atomic(es),
+            'warnings': [w for e in es for w in warnings(e)],
+            # R35 GT-B141: 'holds nothing' only when no retired pool strands pots either (the R34 field counted them as nothing)
+            'retired_hold_nothing': all(not problems(e) for e in es) and stranded_atomic(es) == 0}
 
 
 def _pa():
@@ -288,8 +311,12 @@ def main(argv):
         if not p.exists():
             print(f'retired_audit: no record {p.name}')
             return 2
-        bad = check(json.loads(p.read_text()))
-        print(('PASS' if not bad else 'FAIL') + f'  GT-B39 retired contracts hold nothing ({p.name})' + (f': {bad[:3]}' if bad else ''))
+        rec = json.loads(p.read_text())
+        bad = check(rec)
+        for w in [w for e in rec.get('contracts') or [] for w in warnings(e)]:
+            print(w)                                  # R35 GT-B141: stranded retired pots, a WARN (the gate rule is unchanged)
+        print(('PASS' if not bad else 'FAIL') + f'  GT-B39 retired contracts hold nothing but by-construction pool pots ({p.name})'
+              + (f': {bad[:3]}' if bad else ''))
         return 0 if not bad else 3
     ap.print_help()
     return 2

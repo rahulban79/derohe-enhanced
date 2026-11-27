@@ -8,16 +8,22 @@ import "syscall"
 // DiskUsage contains usage data and provides user-friendly access methods
 type DiskUsage struct {
 	stat *syscall.Statfs_t
+	err  error
 }
 
-// NewDiskUsages returns an object holding the disk usage of volumePath
-// or nil in case of error (invalid path, etc)
+// NewDiskUsage returns an object holding the disk usage of volumePath. r35 (dero-rft §7 B364, GL35-09): the Statfs
+// error was discarded (the comment promised nil on error, the code returned a zeroed stat), so a failed call read
+// as 0 bytes available, the same as a full disk. The object is still never nil (callers read it directly; a zero
+// Available() keeps prune_preflight failing closed), but Err() now reports the failure.
 func NewDiskUsage(volumePath string) *DiskUsage {
 
 	var stat syscall.Statfs_t
-	syscall.Statfs(volumePath, &stat)
-	return &DiskUsage{&stat}
+	err := syscall.Statfs(volumePath, &stat)
+	return &DiskUsage{&stat, err}
 }
+
+// Err is the error of the Statfs call (nil: the numbers are real).
+func (du *DiskUsage) Err() error { return du.err }
 
 // Free returns total free bytes on file system
 func (du *DiskUsage) Free() uint64 {

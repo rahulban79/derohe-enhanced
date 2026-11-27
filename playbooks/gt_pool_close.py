@@ -48,6 +48,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gtlib  # noqa: E402
+import gtjournal  # noqa: E402
 import gt_cycle  # noqa: E402
 from gtlib import arg_u, banguard  # noqa: E402
 import gt_status  # noqa: E402  (harness/gametheory is on sys.path through gtlib)
@@ -641,7 +642,16 @@ class Close(gt_cycle.Cycle):
                 self.refused.append(r)
                 self.ev('makewhole_refused', **r)
                 continue
-            txid = self.call(who, 'pool', 'MakeWhole', [arg_u('e', d['epoch']), gtlib.arg_s('x', d['x'])], dero=d['amount'])
+            # R35 GT-B138 (TN-02): storage alone cannot see a cycle's deposit still in the pool (owed - mw would pay it
+            # twice; the contract has no cap against what is owed): a --cycle-run deposit in flight is waited for
+            fly = self.makewhole_in_flight(d['epoch'], d['x'])
+            if fly:
+                r['reason'] = f'a gt_pool_cycle deposit is in flight ({fly})'
+                self.refused.append(r)
+                self.ev('makewhole_in_flight', **r)
+                continue
+            txid = self.scall(('mw', int(d['epoch']), d['x']), who, 'pool', 'MakeWhole', [arg_u('e', d['epoch']), gtlib.arg_s('x', d['x'])],
+                              dero=d['amount'])
             sv = self.vars('pool')[0]
             r.update(who=who, txid_prefix=txid[:12], mw_after=iv(sv.get(f"mw{d['epoch']}_{d['x']}")))
             r['effect_ok'] = r['mw_after'] - d['mw'] == d['amount']
@@ -650,6 +660,26 @@ class Close(gt_cycle.Cycle):
             if not r['effect_ok']:
                 raise RuntimeError(f"MakeWhole({d['epoch']}, {d['x'][:8]}): mw {d['mw']} -> {r['mw_after']}, expected + {d['amount']}")
         return out
+
+    def makewhole_in_flight(self, e, x):
+        """R35 GT-B138: the state ('pending' / 'unknown') of a MakeWhole(e, x) deposit a --cycle-run recorded in its
+        run state 'makewhole_sent' (txid, else the txids its write-ahead journal holds, read only) that may still
+        change the escrow; None when there is none (or no --cycle-run names the cycles)."""
+        GP = _pool_cycle()
+        key = f'{int(e)}_{x}'
+        for run in [r for r in (getattr(getattr(self, 'a', None), 'cycle_run', None) or '').split(',') if r and r != 'none']:
+            d = gtlib.GT_HOME / 'runs' / run
+            f = d / 'state.json'
+            if not f.exists():
+                continue
+            sent = (json.loads(f.read_text()).get('makewhole_sent') or {}).get(key)
+            if not isinstance(sent, dict):
+                continue
+            jr = gtjournal.TxJournal(d, run, readonly=True) if (d / gtjournal.TXJ_NAME).exists() else False
+            st = GP.makewhole_state(self, sent, journal=jr)
+            if st in ('pending', 'unknown'):
+                return st
+        return None
 
     def cycle_states(self):
         """R34h-A1-F4: the run states of --cycle-run (comma list of the gt_pool_cycle run ids on this pool; 'none' = no
@@ -747,7 +777,7 @@ class Close(gt_cycle.Cycle):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--network', choices=['sim', 'mainnet'], default='sim')
+    ap.add_argument('--network', choices=list(gtlib.NETWORKS), default='sim')   # R35 GT-B134: + testnet
     ap.add_argument('--run-id', default=None)
     ap.add_argument('--wallets', default=None, help='default m1,m2,m3 (sim) / m1,m2,m3,m4,m5 (mainnet)')
     ap.add_argument('--scid', default=None)

@@ -21,10 +21,10 @@ package p2p
 // reconnect at once (discovery p2p-security-03). This is local policy only: nothing here changes which blocks,
 // miniblocks or transactions are valid — those checks are untouched and still reject what they rejected.
 //
-// Seed, priority and exclusive nodes are never banned by score. NB: upstream IsAddressInBanList compares a bare IP
-// with nonbanlist entries that are "ip:port" and returns TRUE (banned) on a match; the match never happens, so the
-// inversion is dormant. It is deliberately left alone — "fixing" the comparison would make the node refuse its own
-// seed and priority nodes. never_ban below compares hosts and is used only by the score.
+// Seed, priority and exclusive nodes are never banned by score. Upstream IsAddressInBanList returned TRUE (banned)
+// for a nonbanlist match; that inversion was fixed before r35 (bans.go returns false), and since r35 (B352) the
+// exemption uses never_ban below (a host comparison), so it matches the "ip:port" entries seeds are listed as, and
+// Ban_Address_Reason refuses automatic bans of those hosts. Operator (console) bans still apply.
 
 import "fmt"
 import "math"
@@ -191,29 +191,30 @@ func penalty_prune_locked(now time.Time) {
 var penalty_mu sync.Mutex
 var penalty_map = map[string]*misbehaviour{}
 
-var never_ban_resolved sync.Map // hostname -> []string of its IPs, resolved once (priority nodes may be names)
-
 // never_ban reports whether ip is a seed, priority or exclusive node (nonbanlist holds "host:port" strings as typed).
+// r35 (B352, P2P-07): a hostname entry is compared with what refresh_never_ban_names last resolved. never_ban runs
+// under penalty_mu, ban_mutex and peer_mutex and on the accept loop, and it used to call net.LookupHost there on the
+// first use of a name, caching the result forever, a failure (nil) included. It never resolves now.
 func never_ban(ip string) bool {
+	pip := net.ParseIP(ip)
+	names := never_ban_names.Load()
 	for _, e := range nonbanlist {
 		host, _, err := net.SplitHostPort(e)
 		if err != nil {
 			host = e
 		}
-		if host == ip {
+		if host == ip || e == ip {
 			return true
 		}
-		if net.ParseIP(host) == nil { // a name: compare with what it resolves to
-			v, ok := never_ban_resolved.Load(host)
-			if !ok {
-				addrs, _ := net.LookupHost(host)
-				never_ban_resolved.Store(host, addrs)
-				v = addrs
+		if h := net.ParseIP(host); h != nil {
+			if pip != nil && h.Equal(pip) {
+				return true
 			}
-			for _, a := range v.([]string) {
-				if a == ip {
-					return true
-				}
+			continue
+		}
+		for _, a := range names[host] { // a name: compare with its last successful resolution
+			if a == ip || (pip != nil && pip.Equal(net.ParseIP(a))) {
+				return true
 			}
 		}
 	}

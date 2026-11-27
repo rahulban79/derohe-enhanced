@@ -16,6 +16,13 @@ failure with a diagnosis instead of a wait without end.
   budget_timeout(budget_s) max(3 x budget, budget + 300) — the hard limit derived from a step's STEP_BUDGETS row
   group_rss_mb(pgid)       r34 (INF-H13): the resident memory (MB) of every process in one process group (`ps -A -o
                            pgid=,rss=`; ~24 ms per sample measured on the 20-core box)
+  group_diagnosis(pid)     R35 (B371, HK-15): the leaf frames of the direct child AND of up to two other members of its
+                           process group (the busiest by %cpu first): for go test (the test binary is a grandchild) and
+                           shell=True steps the child only waits in wait4/read, so its frames alone do not name the hang
+  call_bounded(cmd, timeout, cwd=None, env=None)
+                           R35 (B371, HT-03): run_bounded for a command whose output goes to the caller's stdout/stderr
+                           (a regen step that streams): own process group, rc — or Hung after `timeout` s with the group
+                           diagnosis, the WHOLE group stopped; an interrupt of the caller stops the group too
 
 r34 (INF-H13, memory control had no RSS bound: no RLIMIT/setrlimit/ru_maxrss anywhere in the harness Python): run_bounded
 samples its process group's RSS every POLL_S seconds and stops the WHOLE group (TERM, then KILL) past `rss_mb`
@@ -123,6 +130,43 @@ def leaf_frames(pid, secs=1):
     return '; '.join(f'{n}x {k}' for k, n in sorted(counts.items(), key=lambda kv: -kv[1])[:6])
 
 
+def group_members(pgid, ps=None):
+    """R35 (HK-15): [(pid, %cpu)] of process group `pgid`; `ps` = the text of `ps -A -o pid=,pgid=,%cpu=` (injectable).
+    [] when ps fails."""
+    if ps is None:
+        try:
+            ps = subprocess.run(['ps', '-A', '-o', 'pid=,pgid=,%cpu='], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+    out = []
+    for ln in ps.splitlines():
+        f = ln.split()
+        if len(f) == 3 and f[0].isdigit() and f[1].isdigit() and int(f[1]) == int(pgid):
+            try:
+                out.append((int(f[0]), float(f[2].replace(',', '.'))))
+            except ValueError:
+                continue
+    return out
+
+
+def group_extra(pid, ps=None, frames=None, extra=2):
+    """R35 (HK-15): 'pid N: frames | ...' of up to `extra` members of the process group led by `pid` other than `pid`
+    itself, busiest by %cpu first; '' when it has none. `ps` and `frames(pid)` are injectable (KAT)."""
+    frames = frames or leaf_frames
+    others = sorted((m for m in group_members(pid, ps) if m[0] != int(pid)), key=lambda m: -m[1])[:extra]
+    parts = []
+    for q, _ in others:
+        f = frames(q)
+        if f:
+            parts.append(f'pid {q}: {f}')
+    return ' | '.join(parts)
+
+
+def group_diagnosis(pid, ps=None, frames=None, extra=2):
+    """R35 (HK-15): the frames of `pid` followed by group_extra(pid). Injectable like group_extra."""
+    return ' | '.join(x for x in ((frames or leaf_frames)(pid), group_extra(pid, ps, frames, extra)) if x)
+
+
 def _stop_group(p):
     for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
         try:
@@ -172,11 +216,35 @@ def run_bounded(cmd, timeout, cwd=None, env=None, shell=False, rss_mb=None, poll
     except OverMemory:
         raise
     except subprocess.TimeoutExpired:
+        more = group_extra(p.pid)                       # R35 (HK-15): the grandchild that hung, not only its waiting parent
         diag = leaf_frames(p.pid)
         _stop_group(p)
+        diag = ' | '.join(x for x in (diag, more) if x)
         try:
             out, err = p.communicate(timeout=10)        # the group is gone, so the pipes reach EOF
         except subprocess.TimeoutExpired:
             out, err = '', ''
         tail = '\n'.join(((out or '') + (err or '')).strip().splitlines()[-5:])
         raise Hung(cmd, timeout, diag, tail) from None
+
+
+def call_bounded(cmd, timeout, cwd=None, env=None, shell=False, diagnose=None):
+    """R35 (B371, HT-03): rc of `cmd` run in its own process group with the caller's stdout/stderr; Hung after `timeout` s
+    (group diagnosis, whole group stopped). An exception in the caller while it waits (KeyboardInterrupt) stops the
+    group before it propagates, so no step outlives its regen. `diagnose(pid)` is injectable (KAT)."""
+    p = subprocess.Popen(cmd, cwd=cwd, env=env, shell=shell, stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        return p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            diag = (diagnose or group_diagnosis)(p.pid)
+        finally:                                        # a diagnosis that raises (Ctrl-C in `sample`) still stops the group
+            _stop_group(p)
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        raise Hung(cmd, timeout, diag, '') from None
+    except BaseException:
+        _stop_group(p)
+        raise

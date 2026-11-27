@@ -98,7 +98,7 @@ def gather(root=ROOT):
     reg = json.loads((root / 'harness/round.json').read_text())
     measured = [r['id'] for r in reg['rounds'] if r.get('status') == 'measured'][-1]
     gomin = re.search(r'^go (\S+)', (root / 'go.mod').read_text(), re.M).group(1)
-    gov = re.search(r'go(\d+\.\d+)', subprocess.run(['go', 'version'], capture_output=True, text=True).stdout).group(1)
+    gov = re.search(r'go(\d+\.\d+)', subprocess.run(['go', 'version'], capture_output=True, text=True, timeout=60).stdout).group(1)
     cfg = (root / 'config/config.go').read_text()
     mb = cfg[cfg.index('var Mainnet = CHAIN_CONFIG'):]
     ports = {k: int(re.search(rf'{k}:\s+(\d+)', mb).group(1)) for k in ('RPC_Default_Port', 'GETWORK_Default_Port', 'Wallet_RPC_Default_Port')}
@@ -107,7 +107,7 @@ def gather(root=ROOT):
     helps = {}
     with tempfile.TemporaryDirectory() as d:
         for name, pkg in bins.items():
-            r = subprocess.run(['nice', '-n', '15', 'go', 'build', '-o', str(Path(d) / name), pkg], cwd=root, capture_output=True, text=True)
+            r = subprocess.run(['nice', '-n', '15', 'go', 'build', '-o', str(Path(d) / name), pkg], cwd=root, capture_output=True, text=True, timeout=1800)
             if r.returncode != 0:
                 raise RuntimeError(f'go build {pkg}: {r.stderr[-300:]}')
             h = subprocess.run([str(Path(d) / name), '--help'], capture_output=True, text=True, timeout=60)

@@ -60,8 +60,10 @@
        while paused. With the track 'active' or absent every gate behaves exactly as before.
   r24 G25 the artifacts agree with their canonical sources (harness/intel/coherence.py; the index page is judged by
        the S7 step after gen_index.py instead).
+  r35 G26c the consensus series covers every height of the round, from the last window before the round start to the
+       newest (consensus_intel.py coverage; gaps are backfilled with --start/--end; KAT test_observatory_r35a.py)
   r24 G26 the chain-consensus observatory is fresh, graded and anchored (harness/intel/consensus_intel.py g26): a live
-       capture < 24 h old, all 20 detectors (r25: + D19, D20) graded OBSERVED/ANOMALY/NORMAL/NO-DATA, rule and row anchors re-read, no
+       capture < 24 h old, all 21 detectors (r25: + D19, D20; R35: + D21 emission auditor) graded OBSERVED/ANOMALY/NORMAL/NO-DATA, rule and row anchors re-read, no
        address/IP literal in harness/runtime/consensus_intel.json or the newest consensus_capture_*.txt.
   r24 G27 the peer observatory is fresh, private and anchored (harness/intel/peer_intel.py g27; consensus-network dim):
        newest peer_intel.json < 24 h, its capture unchanged, no IP or private tag in its outputs or the rendered 'peers'
@@ -97,6 +99,8 @@
   r34 G37 the R32-R34 objectives O1..O9 are coherent (harness/gametheory/gt_gate.py g37_status; child rft §6 step G,
        D-GT-47/48): 36 pairs complete, every tension proven by its record field or check OC1..OC8, KAT
        test_gt_objective_coherence_r34.py passes, the step-G record current for the round; UNMEASURED/PENDING -> INFO.
+  r35 G39 node 2 live (harness/gametheory/gt_gate.py g39; child rft GT-B128): the newest gt_node2_mainnet_<ts>.json is
+     newer than the round start and passes node2_check A1..A8 re-derived on both nodes (A8 < 48 h is a WARN)
   r34 G38 the WS2-WS5 records that feed step G are sound (harness/gametheory/gt_gate.py g38; D-GT-49..56): omvgate,
        audit_security_gate, supply_lock --check, pool_v4 pre-flight / exercise / integration, coherence_feeds current.
   r32 G35 the game-theory layer is proven and private (harness/gametheory/gt_gate.py; dero-game-theory-rft): the newest
@@ -694,27 +698,16 @@ def main():
 
     # G16 — risk coverage never goes backwards: a RATCHET over every earlier snapshot, keyed by file::function, so
     # re-running the miner cannot launder a drop (review 2026-10-22)
+    # R35 B385 (FX35-11): a method change no longer resets the ratchet: a function lost across it must be carried over
+    # by name with a reason (harness/intel/coverage_carryover.json; harness/kit/covratchet.py, KAT test_observatory_r35b)
     covs = sorted(_g.glob(str(HERE / 'runtime/coverage_*.json')))
-    if covs:
-        def covered_set(p):
-            return {m.group(1) for fct in json.loads(Path(p).read_text())['facts']
-                    for m in [re.match(r'coverage risk-function (\S+) covered=1$', fct)] if m}
-        def existing_set(p):
-            return {m.group(1) for fct in json.loads(Path(p).read_text())['facts']
-                    for m in [re.match(r'coverage risk-function (\S+) covered=\d$', fct)] if m}
-        # only snapshots made by the SAME miner (method = hash of mine_coverage.py) are comparable: a corrected miner
-        # (e.g. one that stopped counting a hop that never ran) must not be held to its buggy predecessor's numbers
-        meth = lambda p: json.loads(Path(p).read_text()).get('method')
-        same = [p for p in covs[:-1] if meth(p) == meth(covs[-1])]
-        now_cov, now_all = covered_set(covs[-1]), existing_set(covs[-1])
-        ever = set().union(*[covered_set(p) for p in same]) if same else set()
-        lost = sorted((ever & now_all) - now_cov)        # still exists, was covered, is not now
-        cur_c = json.loads(Path(covs[-1]).read_text())['total']
-        res.append(('G16 risk coverage does not drop', bool(now_all) and not lost,
-                    f"risk {cur_c['risk_covered']}/{cur_c['risk']}; ratchet over {len(same)} earlier snapshot(s) of method {meth(covs[-1])}: "
-                    f"{len(ever)} function(s) ever covered, lost {lost[:5]}" + ('' if now_all else ' · snapshot has no risk-function facts')))
-    else:
-        res.append(('G16 risk coverage does not drop', False, 'no coverage snapshot: run harness/miners/mine_coverage.py'))
+    try:
+        sys.path.insert(0, str(HERE / 'kit'))
+        import covratchet as _CR
+        ok16, det16, _ = _CR.g16([(Path(p_).name, json.loads(Path(p_).read_text())) for p_ in covs], _CR.load_carry(HERE.parent))
+        res.append(('G16 risk coverage does not drop', ok16, det16))
+    except Exception as e:                                           # noqa: BLE001 — a gate that cannot look fails
+        res.append(('G16 risk coverage does not drop', False, f'covratchet could not run: {type(e).__name__}: {e}'))
 
     # G17 — the live miner, from its own log (harness/intel/miner_intel.py): no ALERT-level rule in the current run
     # G18 — the live dashboard: both /metrics endpoints, sampled twice and cross-checked (harness/intel/metrics_intel.py)
@@ -824,7 +817,18 @@ def main():
         ok26, det26 = CI.g26(HERE.parent)
         res.append(('G26 the chain-consensus observatory is fresh, graded and anchored', ok26, det26))
     except Exception as e:                                           # noqa: BLE001 — a gate that cannot look fails
+        CI = None
         res.append(('G26 the chain-consensus observatory is fresh, graded and anchored', False, f'consensus_intel could not run: {type(e).__name__}: {e}'))
+    # R35 B342 (FX35-07): G26c — the series covers every height of the round without a gap (backfill: --start/--end).
+    # Its own try: a G26c that cannot look is a G26c FAIL (never a second G26 row, never a missing gate)
+    try:
+        if CI is None:
+            raise RuntimeError('consensus_intel did not load (see G26)')
+        ok26c, det26c = CI.g26_coverage(HERE.parent)
+        res.append(('G26c the consensus observatory covers the round with 0 uncovered heights', ok26c, det26c))
+    except Exception as e:                                           # noqa: BLE001 — a gate that cannot look fails
+        res.append(('G26c the consensus observatory covers the round with 0 uncovered heights', False,
+                    f'coverage could not run: {type(e).__name__}: {e}'))
     # G27 (r24 consensus-network) — the network-peer observatory is fresh, private and anchored (harness/intel/peer_intel.py
     # g27): peer_intel.json < 24 h with its capture file unchanged; no IPv4/IPv6 address and none of the newest private
     # capture's addresses or tags in peer_intel.json, the capture, the log extract, model/raw/peercards.json or the rendered
@@ -950,6 +954,15 @@ def main():
     # (report-only, like G36); a failed check or proof, a KAT failure or a stale record FAILS
     try:
         st37, det37 = GG.g37_status(HERE.parent)
+        # R35 D-53: a PENDING G37 is INFO (report-only, kit INFO_GATES) only while every VACUOUS tension it names is
+        # carried by a child decision to a later round by an explicit '<pair> -> R<n>' token; uncarried, it FAILS
+        v37 = GG.g37_vacuous(det37)
+        if st37 == 'PENDING' and v37:
+            ok37c, miss37 = GG.g37_carry(HERE.parent, v37)
+            if not ok37c:
+                st37, det37 = 'FAIL', det37 + f' · VACUOUS not carried by a child decision token: {miss37}'
+            else:
+                det37 += ' · VACUOUS carried by a child decision (D-53)'
         res.append(('G37 R32-R34 objectives coherent: every tension proven by its record (gt_coherence step G)',
                     True if st37 == 'PASS' else (G34_INFO if st37 == 'PENDING' else False), det37))
     except Exception as e:                                           # noqa: BLE001 — a gate that cannot look fails
@@ -963,6 +976,16 @@ def main():
         res.append(('G38 R34 workstream records sound (OMV, audit security, supply/lock, pool v4, coherence feeds)', ok38, det38))
     except Exception as e:                                           # noqa: BLE001 — a gate that cannot look fails
         res.append(('G38 R34 workstream records sound (OMV, audit security, supply/lock, pool v4, coherence feeds)', False,
+                    f'gt_gate could not run: {type(e).__name__}: {e}'))
+
+    # G39 (r35, child rft GT-B128) — node 2 is checked every round: the newest gt_node2_mainnet_<ts>.json (node2_check
+    # --write) is newer than the round start and passes A1..A8 re-derived (both nodes' tip age and health, pinned tree
+    # hashes, hand-over bans; a ban expiring in < 48 h is a WARN in the detail)
+    try:
+        ok39, det39 = GG.g39(HERE.parent)
+        res.append(('G39 node2 live: node2_check A1..A8 PASS on both nodes this round', ok39, det39))
+    except Exception as e:                                           # noqa: BLE001 — a gate that cannot look fails
+        res.append(('G39 node2 live: node2_check A1..A8 PASS on both nodes this round', False,
                     f'gt_gate could not run: {type(e).__name__}: {e}'))
 
     # G13 — a fix may change logging and peer handling, never what the node accepts or computes

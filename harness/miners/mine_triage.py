@@ -17,7 +17,6 @@ directory a peer printed against the one storefs.getpath derives from the txid.
   python3 harness/miners/mine_triage.py --capture   # also re-asks derod about every txid in the log
 """
 import hashlib, json, re, sys, urllib.request
-import os
 from datetime import datetime
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -25,9 +24,9 @@ import minelib as M
 
 RUNTIME = M.HARNESS / 'runtime'
 RPC = 'http://127.0.0.1:10102/json_rpc'
-PEERS = Path(os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '/mainnet/peers.json')
-BANS = Path(os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '/mainnet/ban_list.json')
-FILELOGS = M.ROOT / 'bin/derod.log'    # lumberjack: <exe>.log + rotated derod-<ts>.log
+PEERS = Path.home() / 'dero-data/mainnet/peers.json'
+BANS = Path.home() / 'dero-data/mainnet/ban_list.json'
+FILELOGS = Path(__file__).resolve().parent.parent.parent / 'bin/derod.log'    # lumberjack: <exe>.log + rotated derod-<ts>.log
 CLASSES = [('zero-signer', 'collision, keyhash'), ('sc-parse', 'is invalid'), ('remote-emptyblock', 'Invalid Major Version'),
            ('remote-txstore', 'bltx_store'), ('closed-pipe', 'closed pipe')]
 TE = 'blockchain/transaction_execute.go'
@@ -66,7 +65,57 @@ def scrub_snapshot(snap, salt=None):
     the miner below anchors on 'peer-' names, exactly what minelib.emit writes into the raw file."""
     sys.path.insert(0, str(M.HARNESS / 'kit'))
     import privkit
-    return privkit.pseudonymise_obj(snap, salt or privkit.load_salt())
+    salt = salt or privkit.load_salt()
+    return pseud_addresses(privkit.pseudonymise_obj(snap, salt), salt)
+
+
+def pseud_addresses(o, salt):
+    """R35 B343 (FX35-12): every DERO address (the shared recogniser privkit.ADDR_RX: mainnet/testnet, integrated, any
+    case) in every string of o becomes 'addr-' + 8 hex of blake2b(salt | 'addr' | address): a signer stays comparable
+    across facts (one sender resubmitting reads as one pseudonym) but never appears in a tracked record. Pure."""
+    import hashlib
+    sys.path.insert(0, str(M.HARNESS / 'kit'))
+    import privkit
+
+    def one(m):
+        return 'addr-' + hashlib.blake2b(f'{salt}|addr|{m.group(0).lower()}'.encode(), digest_size=4).hexdigest()
+    if isinstance(o, str):
+        return privkit.ADDR_RX.sub(one, o)
+    if isinstance(o, list):
+        return [pseud_addresses(x, salt) for x in o]
+    if isinstance(o, dict):
+        return {k: pseud_addresses(v, salt) for k, v in o.items()}
+    return o
+
+
+def current_run_start(paths=None):
+    """R35 B343 (FX35-12): the epoch of the newest derod start-up line in node 1's JSON log (the error census's files),
+    or None. Lines are filtered on the banner text before parsing, so a 100 MB log costs one read."""
+    sys.path.insert(0, str(M.HARNESS / 'intel'))
+    import error_census as EC
+    last = None
+    for f in (paths if paths is not None else EC.files()):
+        with open(f, errors='replace') as fh:
+            for l in fh:
+                if EC.START_M not in l or not l.startswith('{'):
+                    continue
+                try:
+                    d = json.loads(l)
+                except ValueError:
+                    continue
+                if EC.is_start(d):
+                    t = EC.epoch(d['T'])
+                    last = t if last is None else max(last, t)
+    return last
+
+
+def input_state(log, run_start):
+    """R35 B343 (FX35-12) input-age gate: 'STALE-INPUT' when the console log was last written before the current
+    derod run started (its rows then describe an older run), 'CURRENT' when after, 'UNKNOWN' without a run start. Pure
+    given the file's mtime."""
+    if run_start is None:
+        return 'UNKNOWN'
+    return 'STALE-INPUT' if Path(log).stat().st_mtime < run_start else 'CURRENT'
 
 
 def pseud_peer(addr, salt=None):
@@ -113,7 +162,7 @@ def capture(log, errs):
     census, json_files = {}, 0
     if since:
         for fl in sorted(set(sorted(FILELOGS.parent.glob(FILELOGS.name + '*')) + sorted(FILELOGS.parent.glob('derod-*.log'))
-                             + sorted(Path(os.path.expanduser(os.environ.get('DERO_DATADIR', '~/dero-data')) + '/logs').glob('derod*.log')))):   # --log-dir since 2026-10-21 23:18
+                             + sorted((Path.home() / 'dero-data/logs').glob('derod*.log')))):   # --log-dir since 2026-10-21 23:18
             with fl.open(errors='replace') as fh:
                 if not fh.readline().startswith('{'):
                     continue                                      # a pasted console, not lumberjack JSON
@@ -137,7 +186,7 @@ def capture(log, errs):
     bans = json.loads(BANS.read_text()) if BANS.exists() else {}
     facts.append(f'ban_list holds {len(bans)} address(es): {", ".join(sorted(bans)) or "none"}')
     snap = {'captured': datetime.now().astimezone().isoformat(timespec='seconds'), 'log': log.name,
-            'source': 'DERO.GetTransaction per txid + <datadir>/mainnet/peers.json + ban_list.json',
+            'source': 'DERO.GetTransaction per txid + ~/dero-data/mainnet/peers.json + ban_list.json',
             'facts': facts}
     snap = scrub_snapshot(snap)                                    # r25 (B71): no peer address in the snapshot
     p = RUNTIME / f'triage_{datetime.now().strftime("%Y%m%dT%H%M%S")}.json'
@@ -163,6 +212,8 @@ def main(argv=None):
     errs = errors(log)
     if a.capture:
         capture(log, errs)
+    rs = current_run_start()
+    state = input_state(log, rs)                              # R35 B343: no row describes an older run as current
     snaps = sorted(RUNTIME.glob('triage_*.json'))
     snap = str(snaps[-1].relative_to(M.ROOT)) if snaps else None
     lrel = str(log.relative_to(M.ROOT))
@@ -426,7 +477,18 @@ def main(argv=None):
         if id(e) not in seen:
             unv.append({'title': f'{e["logger"]}: {e["msg"][:60]}', 'why': 'error class not yet triaged',
                         'where': f'{lrel}:{e["n"]}'})
-    print(f'  {len(errs)} ERROR lines in {log.name} → {len(rows)} classes · snapshot {snap}')
+    if state == 'STALE-INPUT':                                 # R35 B343 (FX35-12)
+        since = datetime.fromtimestamp(rs).astimezone().isoformat(timespec='seconds')
+        wrote = datetime.fromtimestamp(log.stat().st_mtime).astimezone().isoformat(timespec='seconds')
+        for r in rows:
+            r['input_state'] = 'STALE-INPUT'
+            r['title'] = 'STALE-INPUT · ' + r['title']
+            r['claim'] = (f'STALE INPUT: this row reads {log.name} (last written {wrote}), which predates the current derod run '
+                          f'(started {since}); it describes an older run. ' + r['claim'])
+        unv.append({'title': 'triage input predates the current derod run', 'why': f'{log.name} last written {wrote}, run since {since}: '
+                    'the console ERROR triage is STALE-INPUT; the current run is censused by harness/intel/error_census.py',
+                    'where': lrel})
+    print(f'  {len(errs)} ERROR lines in {log.name} → {len(rows)} classes · snapshot {snap} · input {state}')
     M.emit('triage', rows, unv, 'mine_triage.py')
 
 

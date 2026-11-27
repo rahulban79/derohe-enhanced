@@ -20,8 +20,12 @@ unknown predicate, a step's entry is not exported by its version, or a 64-hex id
 
   python3 -I harness/gametheory/gas_census.py --plan        (writes the plan from the current census)
 """
-import json, re
+import json, re, sys
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -29,7 +33,7 @@ OUT = ROOT / 'harness/runtime/gt_call_plan_r34.json'
 CENSUS_V3 = ROOT / 'harness/runtime/gt_gas_census_v3.json'
 MARGIN = 200
 HEX64 = re.compile(r'\b[0-9a-f]{64}\b')
-ADDR_RX = re.compile(r'de[rt]o1[0-9a-z]{20,}')
+ADDR_RX = privkit.ADDR_RX
 
 # predicates the executor implements (playbooks/gt_call_plan.PRED); the plan may name only these
 PREDICATES = ('frozen', 'mined_k', 'claim_open', 'has_stake', 'commit_open', 'reveal_open', 'finalize_open',

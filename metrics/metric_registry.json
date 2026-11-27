@@ -386,6 +386,17 @@
   },
   {
    "area": "cryptosupply",
+   "help": "registration txs in accepted blocks that are not canonical, by class (undecodable / identity / alias_flag); observe-only, the verdict is unchanged (r35 B380, CPT35-01..03)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "block_tx_registration_noncanonical_total",
+   "not_read": "test-pinned: r35 B380 observe-only class counters, pinned by TestR35ObserveRegistrationClasses (glue/txcanon/r35_observe_registration_test.go); read once a derod built from r35 is installed",
+   "source": "glue/txcanon/txcanon.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "cryptosupply",
    "help": "block tx our store cannot serve back",
    "help_source": "comment",
    "in_scrape": true,
@@ -554,7 +565,6 @@
    "help_source": "hand",
    "in_scrape": true,
    "name": "dero_emission_audit_verified_heights",
-   "not_read": "superseded: dero_emission_audit_blocks_total (consensus_intel) counts the audited blocks; this gauge is the current segment length of the same progress",
    "source": "cmd/derod/rpc/emission_audit.go",
    "type": "gauge",
    "unit": "1"
@@ -653,6 +663,17 @@
    "source": "cmd/derod/rpc/node_metrics.go",
    "type": "gauge",
    "unit": "seconds"
+  },
+  {
+   "area": "storage",
+   "help": "failed disk-usage measurements; free_disk_space_bytes is omitted on a failure (r35)",
+   "help_source": "hand",
+   "in_scrape": true,
+   "name": "disk_usage_errors_total",
+   "source": "metrics/metrics.go",
+   "type": "counter",
+   "unit": "1",
+   "not_read": "test-pinned: a failed Statfs is counted and free_disk_space_bytes omitted, pinned by TestR35FreeDiskAbsentOnStatfsError"
   },
   {
    "area": "observability",
@@ -1323,9 +1344,31 @@
    "unit": "1"
   },
   {
+   "area": "mempool",
+   "help": "r35 (B347, GT-B149): SC installs/calls refused by the node-local DVM resource-bound screen at mempool admission, by class (dvms1: jump to an empty line; hexchain: HEX of a HEX-derived value); never pooled, relayed or templated",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "mempool_sc_hazard_refused_total",
+   "not_read": "test-pinned: r35 DVM resource-bound class, pinned by TestR35DvmscreenMempoolPolicy (glue/dvmscreen/r35_dvmscreen_test.go); read once a derod built from r35 is installed",
+   "source": "glue/dvmscreen/dvmscreen.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "mempool",
+   "help": "r35 (B347): SC installs and calls of installed code analysed by the DVM resource-bound screen at mempool admission",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "mempool_sc_screened_total",
+   "not_read": "test-pinned: r35 DVM resource-bound class, pinned by TestR35DvmscreenMempoolPolicy (glue/dvmscreen/r35_dvmscreen_test.go); read once a derod built from r35 is installed",
+   "source": "glue/dvmscreen/dvmscreen.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
    "area": "observability",
-   "help": "count of metrics dump posts (derived from the name)",
-   "help_source": "name",
+   "help": "pushes to $METRICS_SERVER by result: ok (2xx), http_error (any other status, r35), error (no reply)",
+   "help_source": "hand",
    "in_scrape": false,
    "name": "metrics_dump_posts_total",
    "not_read": "diagnostic: pushes to $METRICS_SERVER, set only when the operator configures a VictoriaMetrics import endpoint (r28_registry_test.go); unset on this node",
@@ -1465,6 +1508,17 @@
    "in_scrape": true,
    "name": "p2p_bans_loaded_total",
    "not_read": "test-pinned: bans reloaded from ban_list.json at start, pinned by r27_syncinfo_bans_test.go; not a live event (p2p_bans_total counts bans placed)",
+   "source": "p2p/bans.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
+   "help": "automatic bans refused because the address is a seed, priority or exclusive node (r35 B352, P2P-04)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "p2p_bans_refused_never_ban_total",
+   "not_read": "diagnostic: r35 B352 operator counter for refused automatic bans of seed/priority nodes; no intel tool grades it yet",
    "source": "p2p/bans.go",
    "type": "counter",
    "unit": "1"
@@ -1769,6 +1823,17 @@
   },
   {
    "area": "syncp2p",
+   "help": "GetObject replies cut at the per-reply byte budget (r35 B351)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "p2p_getobject_reply_over_budget_total",
+   "not_read": "test-pinned: r35 B351 reply budget, pinned by TestR35GetObjectReplyBudget (p2p/r35_p2p_identity_test.go); read once a derod built from r35 is installed",
+   "source": "p2p/rpc_object_request.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
    "help": "count of p2p gossip quarantine refusals (derived from the name)",
    "help_source": "name",
    "in_scrape": true,
@@ -1808,6 +1873,17 @@
    "unit": "1"
   },
   {
+   "area": "syncp2p",
+   "help": "heavy p2p requests refused by a concurrency limit, by limit (global / inbound / netgroup / per-connection) (r35 B351, P2P-08)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "p2p_heavy_refusals_total",
+   "not_read": "test-pinned: r35 B351 heavy caps, pinned by TestR35HeavyNetgroupCapAndReserve (p2p/r35_p2p_identity_test.go); read once a derod built from r35 is installed",
+   "source": "p2p/call.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
    "area": "cryptosupply",
    "help": "count of p2p hf3 table blocks (derived from the name)",
    "help_source": "name",
@@ -1833,7 +1909,6 @@
    "help_source": "comment",
    "in_scrape": true,
    "name": "p2p_inbound_handshake_failures_total",
-   "not_read": "superseded: p2p_handshake_failures_total (metrics_intel, peer_intel) counts the handshake failures; this is the inbound share (r20)",
    "source": "p2p/controller.go",
    "type": "counter",
    "unit": "1"
@@ -1875,6 +1950,17 @@
    "in_scrape": true,
    "name": "p2p_inbound_proven_quota_evictions_total",
    "source": "p2p/proven_lane.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
+   "help": "inbound connections refused when added to the pool (r35 B350)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "p2p_inbound_refused_at_add_total",
+   "not_read": "diagnostic: r35 B350 operator counter for inbound connections refused at pool insert; no intel tool grades it yet",
+   "source": "p2p/peer_identity_r35.go",
    "type": "counter",
    "unit": "1"
   },
@@ -1921,6 +2007,17 @@
   },
   {
    "area": "syncp2p",
+   "help": "never-ban host names that failed to resolve (r35 B353, P2P-07)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "p2p_never_ban_lookup_failures_total",
+   "not_read": "diagnostic: r35 B353 operator counter for never-ban host names that did not resolve; no intel tool grades it yet",
+   "source": "p2p/never_ban_names_r35.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
    "help": "count of p2p objects unserved (derived from the name)",
    "help_source": "name",
    "in_scrape": true,
@@ -1953,6 +2050,17 @@
   },
   {
    "area": "syncp2p",
+   "help": "handshakes whose peer id is ours (kind=self, refused) or already held by another live connection (kind=duplicate, admitted) (r35 B350)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "p2p_peer_id_collisions_total",
+   "not_read": "test-pinned: r35 B350 peer identity, pinned by TestR35SelfIDHandshakeReplyRefused (p2p/r35_p2p_identity_test.go); read once a derod built from r35 is installed",
+   "source": "p2p/peer_identity_r35.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
    "help": "set a new gauge",
    "help_source": "comment",
    "in_scrape": true,
@@ -1980,6 +2088,17 @@
    "name": "p2p_peer_outgoing_count",
    "source": "p2p/controller.go",
    "type": "gauge",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
+   "help": "peer lists dropped by the per-peer peer-list rate limit (r35 B353)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "p2p_peerlist_throttled_total",
+   "not_read": "test-pinned: r35 B353 peer-list throttle, pinned by TestR35PeerListThrottled (p2p/r35_p2p_identity_test.go); read once a derod built from r35 is installed",
+   "source": "p2p/diversity.go",
+   "type": "counter",
    "unit": "1"
   },
   {
@@ -2346,6 +2465,17 @@
   },
   {
    "area": "syncp2p",
+   "help": "chunks in a GetObject reply that our request did not ask for; dropped and the first scores malformed_request (r35 B351, P2P-03)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "p2p_unrequested_chunks_dropped_total",
+   "not_read": "test-pinned: r35 B351 unrequested chunks, pinned by TestR35UnrequestedChunkDropped (p2p/r35_p2p_identity_test.go); read once a derod built from r35 is installed",
+   "source": "p2p/chain_sync.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
    "help": "well-formed transactions whose proofs fail, each costing ~40 ms (ring 2) to ~1 s (ring 128) of proof verification (tx_flow.go), while the invalid_tx score bans after 4 and then stops nothing. An ...",
    "help_source": "comment",
    "in_scrape": true,
@@ -2353,6 +2483,17 @@
    "source": "p2p/chain_sync.go",
    "type": "counter",
    "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "AstroBWTv3 panics recovered into a random failing hash (astrobwtv3.RecoveredPanics, read-only export, r35)",
+   "help_source": "hand",
+   "in_scrape": true,
+   "name": "pow_hash_recovered_panics_total",
+   "source": "cmd/derod/rpc/r35_observe.go",
+   "type": "counter",
+   "unit": "1",
+   "not_read": "test-pinned: the read-only export of astrobwtv3.RecoveredPanics, pinned by TestR35PowRecoveredPanicsExported (also in GetSyncInfo)"
   },
   {
    "area": "observability",
@@ -2466,11 +2607,11 @@
   },
   {
    "area": "rpcws",
-   "help": "panics recovered by globals.Recover, by recovery level",
+   "help": "panics recovered by globals.Recover, by recovery level; level=\"cron\" counts globals.Cron job panics (r35)",
    "help_source": "hand",
    "in_scrape": true,
    "name": "recovered_panics_total",
-   "source": "cmd/derod/rpc/rpc_dero_getsyncinfo.go",
+   "source": "globals/globals.go",
    "type": "counter",
    "unit": "1"
   },
@@ -2631,6 +2772,17 @@
   },
   {
    "area": "rpcws",
+   "help": "GetGasEstimate calls answered -32029 because the simulation reservations were held (r35 RPC35-05)",
+   "name": "rpc_estimate_busy_refused_total",
+   "source": "cmd/derod/rpc/r34_estimate_guard.go",
+   "type": "counter",
+   "not_read": "test-pinned: r35 R35-P9, pinned by TestR35EstimateNonlocalBusy (cmd/derod/rpc/r35_rpc_test.go); read once a derod built from r35 is installed",
+   "help_source": "hand",
+   "in_scrape": false,
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
    "help": "GetGasEstimate calls refused because too many abandoned simulations are still running (r34c)",
    "name": "rpc_estimate_capacity_refused_total",
    "source": "cmd/derod/rpc/r34_estimate_guard.go",
@@ -2664,11 +2816,33 @@
   },
   {
    "area": "rpcws",
+   "help": "r35 (B346): GetGasEstimate refusals of a contract holding a HEX chain (HEX of a HEX-derived value, the DVM resource-bound class)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "rpc_estimate_hexchain_refused_total",
+   "not_read": "test-pinned: r35 DVM resource-bound class, pinned by TestR35EstimateHexChainRefused (cmd/derod/rpc/r35_estimate_bounds_test.go); read once a derod built from r35 is installed",
+   "source": "cmd/derod/rpc/r34_estimate_guard.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
    "help": "GetGasEstimate revert-line replays skipped by the node-wide replay budget (r34c)",
    "name": "rpc_estimate_replay_skipped_total",
    "source": "cmd/derod/rpc/r34_estimate_guard.go",
    "type": "counter",
    "not_read": "test-pinned: r34c GT-B46/GT-B55 estimate bounds, pinned by TestR34EstimateReplayBudget (cmd/derod/rpc/r34_estimate_guard_test.go); read once a derod built from r34c is installed",
+   "help_source": "hand",
+   "in_scrape": false,
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "GetGasEstimate simulations running or abandoned, each holding one reservation (r35 RPC35-05)",
+   "name": "rpc_estimate_reserved",
+   "source": "cmd/derod/rpc/r34_estimate_guard.go",
+   "type": "gauge",
+   "not_read": "test-pinned: r35 R35-P9, pinned by TestR35EstimateRunawayCapAtomic (cmd/derod/rpc/r35_rpc_test.go); read once a derod built from r35 is installed",
    "help_source": "hand",
    "in_scrape": false,
    "unit": "1"
@@ -2692,6 +2866,39 @@
    "name": "rpc_foreign_rate_limited_total",
    "source": "cmd/derod/rpc/ws_foreign_rate.go",
    "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "GetSC pages resumed from a cached cursor without a re-scan (r35 RPC35-07)",
+   "name": "rpc_getsc_cursor_cache_hits_total",
+   "source": "cmd/derod/rpc/r35_getsc_cursor.go",
+   "type": "counter",
+   "not_read": "test-pinned: r35 R35-P9, pinned by TestR35GetSCCursorCacheSameAnswer (cmd/derod/rpc/r35_rpc_test.go); read once a derod built from r35 is installed",
+   "help_source": "hand",
+   "in_scrape": false,
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "GetSC cursor resumes that found no live cached cursor and scanned (r35 RPC35-07)",
+   "name": "rpc_getsc_cursor_cache_misses_total",
+   "source": "cmd/derod/rpc/r35_getsc_cursor.go",
+   "type": "counter",
+   "not_read": "test-pinned: r35 R35-P9, pinned by TestR35GetSCCursorCacheSameAnswer (cmd/derod/rpc/r35_rpc_test.go); read once a derod built from r35 is installed",
+   "help_source": "hand",
+   "in_scrape": false,
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "bucket tokens debited to remote/foreign callers for GetSC entries scanned and not answered (r35 RPC35-07)",
+   "name": "rpc_getsc_scan_tokens_total",
+   "source": "cmd/derod/rpc/r35_getsc_cursor.go",
+   "type": "counter",
+   "not_read": "test-pinned: r35 R35-P9, pinned by TestR35GetSCScanCharged (cmd/derod/rpc/r35_rpc_test.go); read once a derod built from r35 is installed",
+   "help_source": "hand",
+   "in_scrape": false,
    "unit": "1"
   },
   {
@@ -2798,6 +3005,17 @@
   },
   {
    "area": "rpcws",
+   "help": "errors whose path, address or stack text was cut before a remote or cross-site caller saw them (r35 RPC35-10)",
+   "name": "rpc_remote_error_sanitized_total",
+   "source": "cmd/derod/rpc/r35_rpc_privacy.go",
+   "type": "counter",
+   "not_read": "test-pinned: r35 R35-P9, pinned by TestR35RemoteErrorSanitized (cmd/derod/rpc/r35_rpc_test.go); read once a derod built from r35 is installed",
+   "help_source": "hand",
+   "in_scrape": false,
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
    "help": "reorganisations that replaced a block at or below the final height seen before",
    "help_source": "hand",
    "in_scrape": true,
@@ -2837,6 +3055,17 @@
    "unit": "1"
   },
   {
+   "area": "rpcws",
+   "help": "SendRawTransaction replies from which a recovered verifier stack was cut (r35 BC-07)",
+   "name": "rpc_reply_stack_cut_total",
+   "source": "cmd/derod/rpc/r35_rpc_privacy.go",
+   "type": "counter",
+   "not_read": "test-pinned: r35 R35-P9, pinned by TestR35SendRawStackCut (cmd/derod/rpc/r35_rpc_test.go); read once a derod built from r35 is installed",
+   "help_source": "hand",
+   "in_scrape": false,
+   "unit": "1"
+  },
+  {
    "area": "security",
    "help": "JSON-RPC handler duration by method (VictoriaMetrics vmrange buckets)",
    "help_source": "hand",
@@ -2866,6 +3095,17 @@
    "name": "rpc_requests_total",
    "source": "cmd/derod/rpc/ws_hardening.go",
    "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "tokens debited from cross-site (foreign Origin) sockets for answers above 64 KiB (r35 RPC35-03)",
+   "name": "rpc_response_bytes_tokens_foreign_total",
+   "source": "cmd/derod/rpc/r35_rpc_cost.go",
+   "type": "counter",
+   "not_read": "test-pinned: r35 R35-P9, pinned by TestR35ForeignAnswerBytesDebited (cmd/derod/rpc/r35_rpc_test.go); read once a derod built from r35 is installed",
+   "help_source": "hand",
+   "in_scrape": false,
    "unit": "1"
   },
   {
@@ -2910,6 +3150,17 @@
    "not_read": "superseded: rpc_error_responses_total{code=\"-32031\"} (live_window B85) counts the same typed answers; this splits them by method",
    "source": "cmd/derod/rpc/r25_rpcrobust.go",
    "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "GetSyncInfo answers whose NAT gateway/external address/probe were left out for a remote or foreign caller (r35 RPC35-02)",
+   "name": "rpc_syncinfo_nat_redacted_total",
+   "source": "cmd/derod/rpc/r35_rpc_privacy.go",
+   "type": "counter",
+   "not_read": "test-pinned: r35 R35-P9, pinned by TestR35SyncInfoCallerClass (cmd/derod/rpc/r35_rpc_test.go); read once a derod built from r35 is installed",
+   "help_source": "hand",
+   "in_scrape": false,
    "unit": "1"
   },
   {

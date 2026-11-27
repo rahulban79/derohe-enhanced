@@ -46,7 +46,7 @@ def f(lines):
     p = subprocess.Popen(['cat'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     for ln in lines:
         p.stdin.write(ln)
-    out, _ = p.communicate()
+    out, _ = p.communicate(timeout=60)                 # R35: bounded (an unbounded communicate is L3)
     return p.stdout.read()
 '''
 NET_BAD = '''import urllib.request, socket, http.client, requests

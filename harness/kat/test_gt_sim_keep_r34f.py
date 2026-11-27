@@ -120,10 +120,10 @@ def kats(pb, cy):
 MUTANTS = [
     ('pb', "            pb.miners('start')             # R34f: --keep leaves the miners running (its help); the report needed them stopped\n",
      "            pass\n", '--keep does not restart the miners'),
-    ('cy', "            elif self.a.network != 'mainnet' and time.time() - moved_at > STILL_S:",
+    ('cy', "            elif self.a.network != 'mainnet' and time.time() - moved_at > still_s(self.a.network):",
      "            elif False:", 'the stall check is gone'),
-    ('cy', "            elif self.a.network != 'mainnet' and time.time() - moved_at > STILL_S:",
-     "            elif time.time() - moved_at > STILL_S:", 'the stall check also fires on mainnet'),
+    ('cy', "            elif self.a.network != 'mainnet' and time.time() - moved_at > still_s(self.a.network):",
+     "            elif time.time() - moved_at > still_s(self.a.network):", 'the stall check also fires on mainnet'),
     ('cy', "    if int(wrong_audit) >= n:", "    if int(wrong_audit) > n:", 'a drill with too few rounds passes'),
 ]
 

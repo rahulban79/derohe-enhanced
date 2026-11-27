@@ -22,7 +22,7 @@ import hashlib, json, os, re, subprocess, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent                                   # <repo>
+ROOT = HERE.parent                                   # the checkout root
 CORPUS = HERE / 'corpus'
 MEMORY = Path.home() / '.claude/projects' / ('-' + str(Path.home()).strip('/').replace('/', '-') + '-derohe-Release142') / 'memory'
 RUNTIME = HERE / 'runtime'
@@ -109,7 +109,7 @@ def build_tags():
         files += [str(f) for f in go_files(ROOT / pkg)]
     out = []
     r = subprocess.run(['ctags', '--languages=Go', '--fields=+n-f', '-x', '--_xformat=%N\t%F\t%n\t%K', *files],
-                       capture_output=True, text=True, cwd=ROOT)
+                       capture_output=True, text=True, cwd=ROOT, timeout=900)
     if files and (r.returncode != 0 or not r.stdout.strip()):
         # r28 (tools-kats): with Xcode's /usr/bin/ctags first on PATH (BSD ctags, no long options: 'illegal option -- -', measured 2026-11-06)
         # this wrote a one-blank-line tags.tsv and exited 0: mine_inventory then lost 4 package rows and mine_coverage

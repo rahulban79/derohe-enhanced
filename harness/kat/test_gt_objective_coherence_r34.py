@@ -173,11 +173,15 @@ def synthetic_ev(m):
     k = lambda v, o, x, u: {'value': v, 'ours': o, 'external': x, 'unit': u}
     recs = {k_: None for k_ in m.REC}
     recs['omv'] = {'kpis': {'K1': dict(k(0.27, 0.27, 0.0, '%'), counts=['fees', 'external_payouts'])}, 'detectability': 1.0, 'threshold': 2.0}
-    recs['audit_verify'] = {'ok': True}
-    recs['auditor_identity'] = {'ok': True, 'kpis': {'K4': k(0, 4, 0, 'identities')}}
-    recs['supply_lock'] = {'transfer_bound': {'ok': True}, 'kpis': {'K2': k(0, 0, 0, 'atomic'), 'K3': k(0.0278, 0.0278, 0, '%')}}
-    recs['status'] = {'contracts': {'pool': {'params': {'cap': 30}, 'stakes': [{'stake': 0}], 'decomposition': {'locked_stakes': 0, 'burned': 41000}}}}
-    recs['pool'] = {'tags': {'m1': 'aa' * 8}, 'audit': {'credits': {'aa' * 8: 6}}, 'r4': {'ok': True, 'operator_stake_atomic': 0, 'external_credited_members': 0}}
+    # R35 GT-B143: every rule is EXERCISED here (>= 1 instance each), so the synthetic step G is PROVEN, not VACUOUS:
+    # R6 2 distinct verifier nodes and 1 VERIFIED round, R7 one weighted auditor on the live pool generation, R4 one
+    # external member credited and one staked member, R2 one epoch with a share transfer
+    recs['audit_verify'] = {'ok': True, 'verifier_nodes_distinct': 2, 'verifier_chain_agree': True, 'summary': {'VERIFIED': 1}}
+    recs['auditor_identity'] = {'ok': True, 'pool_version': 4, 'kpis': {'K4': k(0, 4, 0, 'identities')},
+                                'rounds': [{'auditors': [{'role': 'auditor', 'ours': True, 'weight': 1.0}]}]}
+    recs['supply_lock'] = {'transfer_bound': {'ok': True, 'exercised': 1}, 'kpis': {'K2': k(0, 0, 0, 'atomic'), 'K3': k(0.0278, 0.0278, 0, '%')}}
+    recs['status'] = {'contracts': {'pool': {'version': 4, 'params': {'cap': 30}, 'stakes': [{'stake': 5}], 'decomposition': {'locked_stakes': 0, 'burned': 41000}}}}
+    recs['pool'] = {'tags': {'m1': 'aa' * 8}, 'audit': {'credits': {'aa' * 8: 6}}, 'r4': {'ok': True, 'operator_stake_atomic': 0, 'external_credited_members': 1}}
     recs['pool_rel'] = 'harness/runtime/gt_pool_mainnet_x.json'
     gates = [{'check': '[lock_transfer_bound] a lock reward stays within real inflow', 'ok': True}]
     return m.evaluate(ROOT, {'records': recs, 'texts': {'t': 'Locks hold circulating supply.'}, 'pool_bas': {'v3': POOL.read_text()},
@@ -211,6 +215,8 @@ def gate37(m):
         (t / 'harness/gametheory').mkdir(parents=True)
         (t / 'harness/runtime').mkdir(parents=True)
         shutil.copy(SRC, t / 'harness/gametheory/gt_coherence.py')
+        (t / 'harness/kit').mkdir(parents=True)          # R35 B372 (HT-13): current_round() is kit/roundtracks.round_info
+        shutil.copy(ROOT / 'harness/kit/roundtracks.py', t / 'harness/kit/roundtracks.py')
         cur = json.loads((ROOT / 'harness/round.json').read_text())['current']
         (t / 'harness/round.json').write_text(json.dumps({'current': cur}))
         (t / m.OBJ_REL).write_text(m.dumps(m.record(ev, t)))

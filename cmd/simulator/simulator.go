@@ -32,6 +32,8 @@ import (
 	"runtime/pprof"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/chzyer/readline"
@@ -88,6 +90,42 @@ Options:
   `
 
 var Exit_In_Progress = make(chan bool)
+var exit_once sync.Once
+var sim_exit_status int // 1 once the simulator stops on a failure (mine_block_auto gave up)
+
+// request_exit closes Exit_In_Progress exactly once (r35: the signal goroutine, Ctrl-C and exit/quit each closed it
+// directly, so a second SIGINT, or SIGINT then "exit", panicked with "close of closed channel"; derod has the same).
+func request_exit() { exit_once.Do(func() { close(Exit_In_Progress) }) }
+
+// r35 (dero-rft §7 B366, GT-B135 (e), TN-12): a block template that cannot be built (for example a miner address
+// that is not registered, D-GT-9) made mine_block_auto log and `continue` with no sleep: one core spinning and a log
+// flood that hid the failure from the playbook's chain_start wait. Each failure now waits (doubling from
+// TEMPLATE_FAIL_BASE up to TEMPLATE_FAIL_MAX), and TEMPLATE_FAIL_LIMIT failures in a row stop the simulator with exit
+// status 1 after the ordered shutdown.
+const TEMPLATE_FAIL_BASE = 100 * time.Millisecond
+const TEMPLATE_FAIL_MAX = 5 * time.Second
+const TEMPLATE_FAIL_LIMIT = 30
+
+type template_failures struct{ n int }
+
+// fail books one failure: how long to wait before the next try, or stop once the limit is reached.
+func (f *template_failures) fail() (wait time.Duration, stop bool) {
+	f.n++
+	if f.n >= TEMPLATE_FAIL_LIMIT {
+		return 0, true
+	}
+	wait = TEMPLATE_FAIL_BASE
+	for i := 1; i < f.n && wait < TEMPLATE_FAIL_MAX; i++ {
+		wait *= 2
+	}
+	if wait > TEMPLATE_FAIL_MAX {
+		wait = TEMPLATE_FAIL_MAX
+	}
+	return wait, false
+}
+
+// ok resets the run of failures after a template was built.
+func (f *template_failures) ok() { f.n = 0 }
 
 var logger logr.Logger
 
@@ -148,7 +186,7 @@ func main() {
 	l, err := readline.NewEx(&readline.Config{
 		//Prompt:          "\033[92mDERO:\033[32m»\033[0m",
 		Prompt:          "\033[92mDEROSIM:\033[32m>>>\033[0m ",
-		HistoryFile:     filepath.Join(os.TempDir(), "derosim_readline.tmp"),
+		HistoryFile:     "", // r35 (B366, CMD-11): no history file in the shared TempDir (the datadir is wiped at start)
 		AutoComplete:    completer,
 		InterruptPrompt: "^C",
 		EOFPrompt:       "exit",
@@ -195,7 +233,7 @@ func main() {
 
 	if err != nil {
 		logger.Error(err, "Error starting blockchain")
-		return
+		os.Exit(1) // r35 B365: a start-up failure is a non-zero exit (the playbook's chain_start sees it)
 	}
 
 	params["chain"] = chain
@@ -203,7 +241,13 @@ func main() {
 	logger.Info("Disabled P2P server since we are a simulator")
 	p2p.P2P_Init(params)
 
-	rpcserver, _ := derodrpc.RPCServer_Start(params)
+	rpcserver, err := derodrpc.RPCServer_Start(params)
+	if err != nil { // r35 B365: the RPC port is bound synchronously now; a simulator without RPC is useless
+		logger.Error(err, "RPC server cannot start")
+		p2p.P2P_Shutdown()
+		chain.Shutdown()
+		os.Exit(1)
+	}
 
 	// r32 (dero-game-theory-rft D-GT-1): an opt-in getwork server for the private simulator chain, so the R32
 	// playbooks can run real dero-miner processes that mine to dedicated wallets. Refused unless loopback and not
@@ -242,8 +286,13 @@ func main() {
 		logger.Error(err, "could not start internal explorer")
 	}
 
-	go mine_block_auto(chain, genesis_wallet.GetAddress()) // automatically keep mining blocks
-	globals.Cron.Start()                                   // start cron jobs
+	go mine_block_auto(chain, genesis_wallet.GetAddress(), func(err error) { // r35 (B366, TN-12): fail fast
+		logger.Error(err, "the block template cannot be built; stopping the simulator", "consecutive_failures", TEMPLATE_FAIL_LIMIT)
+		sim_exit_status = 1
+		request_exit()
+		l.Close()
+	})
+	globals.Cron.Start() // start cron jobs
 
 	// This tiny goroutine continuously updates status as required
 	go func() {
@@ -328,14 +377,12 @@ func main() {
 
 	go func() {
 		var gracefulStop = make(chan os.Signal, 1)
-		signal.Notify(gracefulStop, os.Interrupt) // listen to all signals
+		signal.Notify(gracefulStop, os.Interrupt, syscall.SIGTERM) // r35: SIGTERM too (gtlib.stop_proc sends it)
 		for {
 			sig := <-gracefulStop
 			logger.Info("received signal", "signal", sig)
-
-			if sig.String() == "interrupt" {
-				close(Exit_In_Progress)
-			}
+			request_exit() // once: a second signal panicked with "close of closed channel"
+			l.Close()      // the blocked Readline returns, so main runs the ordered shutdown
 		}
 	}()
 
@@ -344,7 +391,7 @@ func main() {
 		if err == readline.ErrInterrupt {
 			if len(line) == 0 {
 				logger.Info("Ctrl-C received, Exit in progress")
-				close(Exit_In_Progress)
+				request_exit()
 				break
 			} else {
 				continue
@@ -658,7 +705,7 @@ func main() {
 		case strings.ToLower(line) == "exit":
 			fallthrough
 		case strings.ToLower(line) == "quit":
-			close(Exit_In_Progress)
+			request_exit()
 			goto exit
 
 		case line == "sleep":
@@ -683,6 +730,9 @@ exit:
 		logger.Info("Exit in Progress, Please wait.", "active subsystems", globals.Subsystem_Active)
 		time.Sleep(1000 * time.Millisecond)
 	}
+	if sim_exit_status != 0 {
+		os.Exit(sim_exit_status)
+	}
 }
 
 func exists(path string) bool {
@@ -700,15 +750,23 @@ func trigger_block_creation() {
 
 // generate a block as soon as tx appears in blockchain
 // or 15 sec pass
-func mine_block_auto(chain *blockchain.Blockchain, miner_address rpc.Address) {
+func mine_block_auto(chain *blockchain.Blockchain, miner_address rpc.Address, give_up func(error)) {
 
 	last_block_time := time.Now()
+	var failures template_failures
 	for {
 		bl, _, _, _, err := chain.Create_new_block_template_mining(miner_address)
 		if err != nil {
 			logger.Error(err, "error while building mining block")
+			wait, stop := failures.fail()
+			if stop {
+				give_up(err)
+				return
+			}
+			time.Sleep(wait) // r35 (TN-12): this path skipped the 900 ms sleep below and spun one core
 			continue
 		}
+		failures.ok()
 
 		if globals.Arguments["--noautomine"].(bool) == true && exists(TRIGGER_MINE_BLOCK) {
 			if err = Mine_block_single(chain, miner_address); err == nil {

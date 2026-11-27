@@ -31,7 +31,7 @@ original methods live in `rpc/daemon_rpc.go` (consensus-listed, frozen); types f
 
 | Method | Since | Params | Limits | Returns |
 |---|---|---|---|---|
-| DERO.GetSyncInfo | r12 | - | O(peers) | synced/syncing/stalled/isolated, tip age, lag, counters; r19: `chain_fingerprint` (HF3 fork-block side: `v3 ...`, `v2-remnant ...`, `not reached`, `n/a`), `v2_chain_peers_seen_7d` |
+| DERO.GetSyncInfo | r12 | - | O(peers) | synced/syncing/stalled/isolated, tip age, lag, counters; r19: `chain_fingerprint` (HF3 fork-block side: `v3 ...`, `v2-remnant ...`, `not reached`, `n/a`), `v2_chain_peers_seen_7d`; r35: `p2p_nat.gateway`, `external_ip`, `external_port` and `probe` are answered to this machine's own programs only (loopback, no foreign Origin); remote and cross-site callers get `mode`, `active`, `protocol`, `renewals`, `failures`, `verdict` and address-free `error`/`warning` (`rpc_syncinfo_nat_redacted_total`) |
 | DERO.GetMiningOutcome | r13 | - | bounded ring | paid / orphaned / pending miniblocks this node submitted |
 | DERO.GetSupplyAudit | r18 | - | one walker (waiters honour their ctx); answer cached per chain tip (topoheight + block id), so it always audits the tip read when the call started (r19) | plaintext SC-held DERO vs formula supply; r19 fields `cached`, `compute_ms` |
 | DERO.GetEmissionAudit | r23 | - | O(1): a copy of the background auditor's state; the audit itself runs once per block (glue/emission, ~5 ms CPU/block measured offline); `DERO_EMISSION_AUDIT=0` disables it | per-block verdicts (`ok`, `ok_sc`, `sc_unexplained`, `skipped`, `error`, `ALERT`), the emission segment (`segment_from/to`, `verified_heights`, `observed_emission` vs `formula_emission`, `emission_consistent`), fees redistributed, SC deposits/payouts, payees verified, cpu, last alerts, notable plaintext flows (>= 100 ppm of formula supply), recent reports. Proves only that no plaintext value moved outside the published (C, D) deltas, the emission formula, registrations and SC accounting; value inside encrypted amounts is invisible |
@@ -101,9 +101,11 @@ together 200/s (burst 400); range reads cost 8, GetMiniBlocks / GetTxPoolDetail 
 block/tx/balance/SC reads 2, anything else 1. REMOTE browser sockets (any request carrying an Origin of another host,
 e.g. a web wallet on a public `--rpc-bind 0.0.0.0` node) are foreign too and get the per-socket limit, but not the
 shared loopback bucket, so one remote client cannot starve the others (r21 merge). A refused call gets JSON-RPC
-error `-32029` (the socket stays open) and is counted in `rpc_foreign_rate_limited_total`. Same-machine and remote
-non-browser sockets (no foreign Origin) have no call-rate limit and no per-call cost (they keep the shared method
-table). Foreign sockets together may hold at most 512 of the 4096 WatchTx watches, and any watch whose txid stays
+error `-32029` (the socket stays open) and is counted in `rpc_foreign_rate_limited_total`. Same-machine non-browser
+sockets (no foreign Origin) have no call-rate limit and no per-call cost (they keep the shared method table). REMOTE
+non-browser sockets and remote `/json_rpc` callers DO pay: the r23 remote call budget below (corrected in r35: this
+paragraph said until r34 that they had no limit). From r35 the per-call weights of foreign sockets and remote keys are
+one table (below), so a cross-site page pays at least what a remote key pays for every method. Foreign sockets together may hold at most 512 of the 4096 WatchTx watches, and any watch whose txid stays
 `unknown` for 10 minutes ends with a last `TxStatus` push that lists it under `expired`.
 Post-install check: `curl -s -o /dev/null -w '%{http_code}' -H 'Host: rebind.example' http://127.0.0.1:10102/metrics`
 must print 403, and the same without the Host header 200.
@@ -206,7 +208,7 @@ Round 34 (2026-11-18, rpc-wallet workstream; non-consensus, no `rpc/` package ch
 | DERO.GetGasEstimate revert-line replay (r34c) | ran on every refusal | node-wide budget 4/s, burst 8, one at a time; when it is spent `line` is 0, the gas figures are unchanged (`rpc_estimate_replay_skipped_total`) |
 | DERO.GetGasEstimate gas panic text (r34c) | `Recovered in function Insufficient Storage Gas` | `Insufficient Storage Gas` (the wrapper's words are cut) |
 | DERO.GetGasEstimate revert `data` and `line` (R34 close) | an encoding failure of `data`, or a line number past 64 bits, was dropped silently | the message still carries every field and `data` is omitted; an unparsable line is `line not located` (0) |
-| any method, remote answer above 64 KiB (r34c) | the flat method weight | one extra bucket token per KiB past 64 KiB, charged after the answer on the remote /json_rpc and websocket paths (`rpc_response_bytes_tokens_total`); the answer is unchanged, loopback pays nothing |
+| any method, remote answer above 64 KiB (r34c) | the flat method weight | one extra bucket token per KiB past 64 KiB, charged after the answer on the remote /json_rpc and websocket paths (`rpc_response_bytes_tokens_total`); the answer is unchanged, loopback pays nothing. r35: on websockets this charge (and the r23 scoring of websocket error replies) never ran before r35, because the context jrpc2 gives LogResponse carries no server, so the socket was not found; each socket now puts its record into its request contexts. The charge is a debit (above) |
 | DERO.GetSC / store read failure counter (r34c) | – | each failed read is counted in `rpc_state_read_failed_total{method="GetSC"}` |
 | DERO.GetSC `scid` not 64 hex digits | status OK, empty contract (the zero hash) | -32602 `invalid scid`; an unknown 64-hex SCID still answers OK |
 | DERO.GetSC `installed` | – | `true` when the SC tree holds a code key at the served topoheight; `false` for an unknown SCID (status OK kept) |
@@ -236,7 +238,51 @@ Wallet RPC (walletapi/rpcserver, r34):
 | `transfer`: amounts | Amount+Burn summed unchecked | an overflowing sum is refused before any ring or proof work |
 | `transfer`, `scinvoke`: two burns to one SCID, or a burn followed by a plain payment of the same SCID (r34c) | built and sent; the chain credits only the last payload's burn per SCID (a later payment credits 0), every burn leaves the balance | refused before any ring or proof work (walletapi TransferPayload0, burns_distinct) |
 
-<!-- doc-current-through: r34 -->
+Remote call budget (r23-r35; rpc_abuse.go, r24_rpcws.go, r34c_response_cost.go, r35_rpc_cost.go). Every non-loopback
+caller key (an IPv4 address, or an IPv6 /64) has a token bucket: rate 200 weighted calls/s (`DERO_RPC_REMOTE_RATE`),
+burst 2000 (`DERO_RPC_REMOTE_BURST`); a key not yet trusted (seen for 10 min AND 64 served calls) holds at most a
+quarter of the burst (500), and untrusted keys also draw on their /24 (IPv6 /48) aggregate, whose bucket is 8x a key's.
+A call naming many txids or SC keys pays 1 extra token per 8 items. An answer above 64 KiB pays 1 token per KiB past
+64 KiB, as a DEBIT after the answer (r35: until r35 a cost above the tokens held was refused and nothing deducted, so a
+1.8 MB GetSC was free for a fresh key): the bucket may go down to 4 bursts below zero and the key's next calls wait
+(`rpc_response_bytes_tokens_total` counts the tokens taken). Cross-site sockets over loopback pay the same byte debit on
+their socket and node buckets (`rpc_response_bytes_tokens_foreign_total`). A GetSC page also pays 1 token per 64 tree
+entries it iterated without answering them (resume skip, `keysprefix` filter; `rpc_getsc_scan_tokens_total`); a resume
+of the page this node just answered continues from a cached cursor and scans nothing (8 cursors, 60 s;
+`rpc_getsc_cursor_cache_hits_total`). Refusal: `-32029` `rate limited` with `data.retry_after_ms` (HTTP 429 +
+`Retry-After` on `/json_rpc`). Behaviour score (halves every 60 s): unknown method 5, invalid params/request or parse
+error 3, other handler error 0.5, refused call 1; 100 bans the key for 30 s, doubling per repeat to 1 h (`-32030`
+`temporarily banned`, the websocket is closed); an aggregate is banned at 400. Weights per call (one table for remote
+keys and foreign sockets; any other method, and an unknown name, costs 1):
+
+| Method | Weight |
+|---|---|
+| DERO.GetGasEstimate, getgasestimate | 16 |
+| DERO.GetBlockHeadersRange, DERO.GetDifficultyHistory | 8 |
+| DERO.GetSupplyAudit | 8 |
+| DERO.GetRandomAddress, getrandomaddress | 8 |
+| DERO.SendRawTransaction, sendrawtransaction | 4 |
+| DERO.SubmitBlock, submitblock | 4 |
+| DERO.GetMiniBlocks, DERO.GetConsensusStats, DERO.GetTxPoolDetail, DERO.GetTxStatus, DERO.WatchTx | 4 |
+| DERO.GetBlockTemplate, getblocktemplate | 2 |
+| DERO.GetFeeEstimate | 2 |
+| DERO.GetBlock, getblock, DERO.GetTransaction, gettransactions, DERO.GetEncryptedBalance, getencryptedbalance, DERO.GetSC, getsc | 2 |
+
+Estimate capacity (r35, r34_estimate_guard.go): every GetGasEstimate simulation, running or abandoned past its
+deadline, holds one of 4 reservations, taken atomically before it starts (until r35 the cap was checked at entry and
+counted only after a deadline fired, so concurrent callers could pass it together). Remote and cross-site callers hold
+at most NumCPU/4 of them and never the last one, so a local wallet always finds one; a caller refused only because the
+reservations are held by running simulations gets `-32029` `estimate busy` with `retry_after_ms`
+(`rpc_estimate_busy_refused_total`, gauge `rpc_estimate_reserved`). Remote `/json_rpc` calls run on their own bridge
+server (r35), so they no longer take the NumCPU handler slots of local `/json_rpc` callers.
+
+Error text (r35, r35_rpc_privacy.go): the error a remote or cross-site caller receives keeps its code and `data`, but
+an absolute path in its text becomes `<path>`, an IP address `<addr>`, and a recovered goroutine stack is cut
+(`rpc_remote_error_sanitized_total`); GetSC's per-key `NOT AVAILABLE err: ...` values are cleaned the same way. Local
+callers get the full text. A SendRawTransaction refusal that carries a verifier stack ("Stack Trace ...") ends where
+the stack begins, for every caller (`rpc_reply_stack_cut_total`; the stack is logged on the node at V(1)).
+
+<!-- doc-current-through: r35 -->
 
 Example:
 

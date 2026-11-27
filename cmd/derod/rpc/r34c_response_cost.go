@@ -30,11 +30,17 @@ func response_cost(n int) int {
 }
 
 // charge_response charges key for an answer of n bytes (abuse_ok when nothing is due or the guard is off).
+// r35 RPC35-01: the cost is a DEBIT (abuse_table.debit, r35_rpc_cost.go). Through charge, a cost above the tokens held
+// was refused and nothing deducted, so a 1.8 MB answer (~1,700 tokens) was free for any key holding fewer; and the
+// counter counted the tokens due, charged or not. It now counts the tokens taken, once.
 func charge_response(key string, n int, now time.Time) (abuse_verdict, time.Duration) {
 	c := response_cost(n)
 	if c == 0 || key == "" {
 		return abuse_ok, 0
 	}
-	response_tokens_charged.Add(c)
-	return rpc_abuse.charge(key, c, now)
+	v, took := rpc_abuse.debit(key, c, now)
+	if took > 0 {
+		response_tokens_charged.Add(took)
+	}
+	return v, 0
 }

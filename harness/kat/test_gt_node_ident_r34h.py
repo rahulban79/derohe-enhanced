@@ -130,7 +130,8 @@ def kats(root):
         b = AT.node_fingerprint(fake(9000, 2, PEERS_2, th='22' * 32), 900, now=now, key='KEY')
         c = AT.node_fingerprint(fake(9000, 2, PEERS_2), 900, now=now)                    # no key: no treehash read
         q = [p for m, p in seen if m == 'DERO.GetEncryptedBalance']
-        ok = (AT.chain_agree([a, b]) is False and AT.chain_agree([a, c]) is True and a['chain']['treehash_at_upto'] == '11' * 6
+        # R35 GT-B127: a tree hash one node did not report is not compared: None (unknown), never agreement
+        ok = (AT.chain_agree([a, b]) is False and AT.chain_agree([a, c]) is None and a['chain']['treehash_at_upto'] == '11' * 6
               and c['chain']['treehash_at_upto'] is None and q == [{'address': 'KEY', 'topoheight': 905}])
         return ok, {'ab': AT.chain_agree([a, b]), 'ac': AT.chain_agree([a, c]), 'q': q}
 
@@ -145,7 +146,7 @@ MUTANTS = [
     ('harness/gametheory/audit_tasks.py', "    dp = ia.get('prunedheight') != ib.get('prunedheight')\n",
      "    dp = ia.get('prunedheight') != ib.get('prunedheight') or ia.get('network') != ib.get('network')\n", 'network compared again'),
     ('harness/gametheory/audit_tasks.py', "separation(x, y)[1] in ('pruned-only', 'start-only')", "separation(x, y)[1] in ()", 'the weak flag is dropped'),
-    ('harness/gametheory/audit_tasks.py', "    return len(hs) <= 1 and len(th) <= 1", "    return len(hs) <= 1", 'chain_agree ignores the treehash'),
+    ('harness/gametheory/audit_tasks.py', "    if len(hs) > 1 or len(th) > 1:", "    if len(hs) > 1:", 'chain_agree ignores the treehash'),   # R35 re-anchored
     ('harness/gametheory/audit_tasks.py', "if not k.startswith('_')}", "if True}", 'seal keeps the peer digest'),
 ]
 

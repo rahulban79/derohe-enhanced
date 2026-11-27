@@ -159,17 +159,12 @@ func (w *Wallet_Memory) TransferPayload0(transfers []rpc.Transfer, ringsize uint
 		return
 	}
 
-	for i := range transfers {
-		var current_balance uint64
-		current_balance, _, err = w.GetDecryptedBalanceAtTopoHeight(transfers[i].SCID, -1, w.GetAddress().String())
-
-		if err != nil {
-			return
-		}
-		if total_amount_required[transfers[i].SCID] > current_balance {
-			err = fmt.Errorf("Insufficent funds for scid %s Need %s Actual %s", transfers[i].SCID, FormatMoney(total_amount_required[transfers[i].SCID]), FormatMoney(current_balance))
-			return
-		}
+	balance_at := func(scid crypto.Hash, topo int64) (uint64, error) {
+		b, _, e := w.GetDecryptedBalanceAtTopoHeight(scid, topo, w.GetAddress().String())
+		return b, e
+	}
+	if err = funds_sufficient(total_amount_required, -1, balance_at); err != nil { // at the tip: refused before any ring work
+		return
 	}
 
 	for t := range transfers {
@@ -242,7 +237,8 @@ func (w *Wallet_Memory) TransferPayload0(transfers []rpc.Transfer, ringsize uint
 		topoheight = daemon_topoheight - 3
 	}
 
-	_, _, block_hash, self_e, _ = w.GetEncryptedBalanceAtTopoHeight(transfers[0].SCID, topoheight, w.GetAddress().String())
+	// r35 B360 (WA-07): the error was discarded, and the check below tested the earlier, already nil err (dead check)
+	_, _, block_hash, self_e, err = w.GetEncryptedBalanceAtTopoHeight(transfers[0].SCID, topoheight, w.GetAddress().String())
 	if err != nil {
 		logger.V(1).Info("self unregistered", "err", err) // r34 INF-G9: was fmt.Printf to stdout
 		return
@@ -257,6 +253,12 @@ func (w *Wallet_Memory) TransferPayload0(transfers []rpc.Transfer, ringsize uint
 	block_hash = er.BlockHash
 	topoheight = er.Topoheight
 	treehash := er.Merkle_Balance_TreeHash
+
+	// r35 B360 (WA-07): the funds were checked at the tip only, but the tx spends the balance at this (tip-3) topoheight,
+	// so funds received in the last blocks passed the check and failed later as a generic "TX verification failed"
+	if err = funds_sufficient(total_amount_required, topoheight, balance_at); err != nil {
+		return
+	}
 
 	treehash_raw, err := hex.DecodeString(treehash)
 	if err != nil {
@@ -490,4 +492,22 @@ func integrated_payload(addr *rpc.Address, payload rpc.Arguments) (rpc.Arguments
 		return nil, fmt.Errorf("payload plus integrated-address port exceeds %d bytes: %v", transaction.PAYLOAD0_LIMIT, err)
 	}
 	return merged, nil
+}
+
+// funds_sufficient checks that every scid's balance at topo (-1: the tip) covers what the transfers need (r35 B360
+// WA-07). A shortfall at a build topoheight below the tip names the cause: funds received after it are not spendable yet.
+func funds_sufficient(required map[crypto.Hash]uint64, topo int64, balance_at func(crypto.Hash, int64) (uint64, error)) error {
+	for scid, need := range required {
+		have, err := balance_at(scid, topo)
+		if err != nil {
+			return err
+		}
+		if need > have {
+			if topo >= 0 {
+				return fmt.Errorf("Insufficent funds for scid %s at the build topoheight %d: Need %s Spendable %s (funds received in the last blocks are not yet spendable; retry after a few blocks)", scid, topo, FormatMoney(need), FormatMoney(have))
+			}
+			return fmt.Errorf("Insufficent funds for scid %s Need %s Actual %s", scid, FormatMoney(need), FormatMoney(have))
+		}
+	}
+	return nil
 }

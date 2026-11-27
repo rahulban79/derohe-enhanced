@@ -40,11 +40,14 @@ func HasMethod(ctx context.Context, p HasMethod_Params) bool {
 
 func Subscribe(ctx context.Context, p Subscribe_Params) bool {
 	w := rpcserver.FromContext(ctx)
-	app := w.Extra["app_data"].(*ApplicationData)
+	app, _ := w.Extra["app_data"].(*ApplicationData)
 	// r34h GT-B54: under the XSWD lock: IsEventTracked / BroadcastEvent read this map from other goroutines
 	if x, ok := w.Extra["xswd"].(*XSWD); ok && x != nil {
 		x.Lock()
 		defer x.Unlock()
+	}
+	if app == nil || app.RegisteredEvents == nil { // r35 B358: an unaccepted record has no event map (was a panic)
+		return false
 	}
 
 	_, ok := app.RegisteredEvents[p.Event]
@@ -59,11 +62,14 @@ func Subscribe(ctx context.Context, p Subscribe_Params) bool {
 
 func Unsubscribe(ctx context.Context, p Subscribe_Params) bool {
 	w := rpcserver.FromContext(ctx)
-	app := w.Extra["app_data"].(*ApplicationData)
+	app, _ := w.Extra["app_data"].(*ApplicationData)
 	// r34h GT-B54: under the XSWD lock, as Subscribe
 	if x, ok := w.Extra["xswd"].(*XSWD); ok && x != nil {
 		x.Lock()
 		defer x.Unlock()
+	}
+	if app == nil || app.RegisteredEvents == nil {
+		return false
 	}
 
 	_, ok := app.RegisteredEvents[p.Event]

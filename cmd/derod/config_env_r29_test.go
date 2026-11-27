@@ -30,7 +30,7 @@ func TestR29RefuseToStartOnConsensusEnvOverride(t *testing.T) {
 
 	config.Settings, consensus_env_check_failed = def, false
 	report_consensus_env_overrides()
-	if refuse_on_consensus_env_overrides(exit) || code != -1 {
+	if refuse_on_consensus_env_overrides(exit, true) || code != -1 {
 		t.Fatalf("defaults: refused (exit %d)", code)
 	}
 
@@ -38,7 +38,7 @@ func TestR29RefuseToStartOnConsensusEnvOverride(t *testing.T) {
 	config.Settings.MAINNET_BOOTSTRAP_DIFFICULTY = 1
 	lines = nil
 	report_consensus_env_overrides()
-	if !refuse_on_consensus_env_overrides(exit) || code != 1 {
+	if !refuse_on_consensus_env_overrides(exit, true) || code != 1 {
 		t.Fatalf("override: not refused (exit %d)", code)
 	}
 	last := lines[len(lines)-1]
@@ -47,7 +47,7 @@ func TestR29RefuseToStartOnConsensusEnvOverride(t *testing.T) {
 	}
 
 	code, consensus_env_overrides, consensus_env_check_failed = -1, 0, true
-	if !refuse_on_consensus_env_overrides(exit) || code != 1 {
+	if !refuse_on_consensus_env_overrides(exit, true) || code != 1 {
 		t.Fatalf("failed check: not refused (exit %d)", code)
 	}
 
@@ -55,7 +55,7 @@ func TestR29RefuseToStartOnConsensusEnvOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(src), "unseen\n\trefuse_on_consensus_env_overrides(os.Exit)\n") {
+	if !strings.Contains(string(src), "unseen\n\trefuse_on_consensus_env_overrides(os.Exit, globals.IsMainnet())\n") { // r35 B367: per network
 		t.Fatal("main() does not refuse right after the start-up consensus env check")
 	}
 }

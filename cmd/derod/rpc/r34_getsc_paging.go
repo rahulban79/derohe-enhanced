@@ -43,6 +43,9 @@ type getsc_page struct {
 	after       []byte // resume strictly after this raw key
 	cursor_topo int64
 	last        []byte // last raw key given in this answer
+	cache_tag   string // r35 RPC35-07: names the tree (scid + state version) for the cursor cache; "" = no cache
+	scanned     int    // r35 RPC35-07: entries this answer iterated without answering them (skipped or filtered)
+	resumed     bool   // r35 RPC35-07: the listing resumed from a cached cursor (no re-scan)
 }
 
 // page validates the r34 options. Pure.
@@ -108,21 +111,40 @@ func state_read_error(method, what string, topoheight int64, err error) error {
 // marks): it fills result's balances, string keys and uint64 keys from tree, under page's prefix and limit, and
 // answers the next cursor when a page is full. r34 INF-G6: a store fault mid-scan is an error, not a partial OK.
 func getsc_list_variables(sc_data_tree *graviton.Tree, page *getsc_page, result *rpc.GetSC_Result, topoheight int64) (next string, err error) {
-	cursor := sc_data_tree.Cursor()
+	c := sc_data_tree.Cursor()
+	cursor := &c
 	var k, v []byte
 	emitted, skipping := 0, page.after != nil
-	for k, v, err = cursor.First(); err == nil; k, v, err = cursor.Next() {
+	// r35 RPC35-07: graviton cursors cannot seek, so a resume re-scanned the tree from First() up to the cursor's key
+	// (O(N) per page). The cursor a full page stopped at is kept (r35_getsc_cursor.go) and a resume of exactly that
+	// listing continues from it; any other resume (evicted, expired, another node) scans as before.
+	resumed := false
+	if skipping && page.cache_tag != "" {
+		if e := getsc_cursor_take(getsc_cursor_key(page, page.after)); e != nil {
+			cursor, k, v, skipping, resumed = e.cur, e.k, e.v, false, true
+			page.resumed = true
+		}
+	}
+	if !resumed {
+		k, v, err = cursor.First()
+	}
+	for ; err == nil; k, v, err = cursor.Next() {
 		var vark, varv dvm.Variable
 		if skipping { // r34 DVM-I9: resume strictly after the cursor's key (graviton order is fixed per snapshot)
+			page.scanned++
 			if string(k) == string(page.after) {
 				skipping = false
 			}
 			continue
 		}
 		if !page.keep(k, v) {
+			page.scanned++
 			continue
 		}
 		if page.limit > 0 && emitted >= page.limit { // a page is full and one more entry exists
+			if page.cache_tag != "" {
+				getsc_cursor_put(getsc_cursor_key(page, page.last), cursor, k, v)
+			}
 			return page.next_cursor(topoheight), nil
 		}
 		page.last = append(page.last[:0], k...)

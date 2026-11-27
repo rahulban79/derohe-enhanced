@@ -200,6 +200,8 @@ def kats(root):
                 f.unlink()
             if doc is not None:
                 (rt / f'gt_cycle_audit_{net}_20261122T000000.json').write_text(json.dumps(doc))
+                # R35 GT-B126: mainnet V5 also reads the audit_verify verifier count (one seal over both nodes)
+                (rt / f'gt_audit_verify_{net}.json').write_text(json.dumps({'verifier_nodes_distinct': doc.get('nodes_distinct')}))
             return next(c for c in g.gate(net, box)['checks'] if c['id'] == 'V5')['ok']
         one = v5('mainnet', {'nodes_distinct': 1, 'detection': [{'nodes_distinct': 1, 'chain_agree': True}]})
         dis = v5('mainnet', {'nodes_distinct': 2, 'detection': [{'nodes_distinct': 2, 'chain_agree': True},

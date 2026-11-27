@@ -42,7 +42,7 @@ func Keep_Connectivity() {
 		case <-timer.C: // we disconnected and did not connect, this timer fires every 5 secs,
 
 			timer.Reset(timeout)
-			if !Connected {
+			if !IsConnected() {
 				Connect("")
 			} else {
 				if IsDaemonOnline() {
@@ -50,7 +50,7 @@ func Keep_Connectivity() {
 					if err := rpc_client.Call("DERO.Ping", nil, &result); err != nil {
 						// fmt.Printf("Ping failed: %v", err)
 						drop_rpc_client() // r23: closes the websocket too, under the client lock
-						Connected = false
+						setConnected(false)
 						Connect("") // try to connect again
 
 					} else {

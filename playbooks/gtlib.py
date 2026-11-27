@@ -425,6 +425,42 @@ def rpc_call(hostport, method, params=None, timeout=30, retries=6, login=None):
 READ_FAILOVER_METHODS = ('DERO.GetInfo', 'DERO.GetSC', 'DERO.GetBlock', 'DERO.GetBlockHeaderByTopoHeight')
 NODE2_DAEMON = '127.0.0.1:20102'                     # node 2's read-only RPC (same Mac, its own datadir and peers)
 READ_NODES = (NETWORKS['mainnet']['daemon'], NODE2_DAEMON)
+# R35 GT-B134 (TN-03): the SECOND node of each network's two-node reads (gt_watch, sentinel_respond, audit_verify, the pool
+# cycle's verify daemon): mainnet node 2; on the isolated testnet node1 of the default `gt-testnet up --port 47500`
+# plan (node i RPC = 47502 + 10 i); the sim chain has one node.
+SECOND_DAEMON = {'mainnet': NODE2_DAEMON, 'testnet': '127.0.0.1:47512', 'sim': None}
+
+
+def second_daemon(network):
+    """the second node (host:port) of `network`'s two-node reads, or None. Pure."""
+    return SECOND_DAEMON.get(network)
+
+
+def testnet_genesis_address(daemon, rpc=None):
+    """R35 GT-B134: the address the testnet genesis registered (block 0's miner_tx miner_address, premined at genesis:
+    the upstream testnet dev key), re-encoded as deto1. On a fresh isolated testnet it is the only registered key, so
+    the registration miner mines to it until the playbook's wallets are registered. rpc(hostport, method, params)
+    is injectable (default rpc_call)."""
+    b = (rpc or rpc_call)(daemon, 'DERO.GetBlock', {'topoheight': 0})
+    raw = bytes(json.loads(b['json'])['miner_tx']['miner_address'])
+    if len(raw) != 33:
+        raise ValueError('genesis miner_address is not a 33-byte key')
+    return network_form(banguard.plain_mainnet(raw), 'deto')
+
+
+def require_network(daemon, want, rpc=None):
+    """R35 GT-B134: the GetInfo of `daemon` when it answers on network `want` (node_network), else SystemExit naming
+    how to start it (a testnet playbook never starts or adopts a node of another network). Pure on rpc."""
+    try:
+        info = (rpc or rpc_call)(daemon, 'DERO.GetInfo', None)
+    except (RuntimeError, OSError) as e:
+        raise SystemExit(f'--network {want}: no node answers at {daemon} ({str(e)[:120]}); start the isolated testnet with '
+                         '`gt-testnet up --dir <dir> --derod <bin> --nodes 3 --topology star --port 47500` and its '
+                         'producer (`gt-testnet produce`)')
+    got = node_network(info)
+    if got != want:
+        raise SystemExit(f'--network {want}: the node at {daemon} answers network {got or "unknown"}; nothing done')
+    return info
 READ_LOG = []                                        # [{ts, method, node, ok, tried, error}] of every rpc_read call
 READ_LOG_MAX = 2000
 _SEND_SEQ = []                                       # the open send sequences (labels), innermost last
@@ -432,6 +468,39 @@ _SEND_SEQ = []                                       # the open send sequences (
 
 class ReadRefused(RuntimeError):
     pass
+
+
+class NetworkMismatch(ReadRefused):
+    """R35 GT-B132: the node that would answer an rpc_read is not on the network the read is for (nothing is used)."""
+
+
+# R35 GT-B132 (R35-GT7): a failover read could come from any node that answers at the configured host:port, also one
+# started on another network (a testnet or simulator daemon on the same port after a swap). rpc_read now checks the
+# answering node's DERO.GetInfo identity once per process per node: mainnet is testnet false and network not
+# 'Simulator' (cmd/derod/rpc/rpc_dero_getinfo.go: testnet = Config.Name != Mainnet; network 'Simulator' only in
+# simulator mode; mainnet answers network ''). An identity that cannot be told (no boolean testnet) is a mismatch.
+_NET_VERIFIED = {}                                   # host:port -> the network its GetInfo proved (this process)
+
+
+def node_network(info):
+    """'mainnet' | 'testnet' | 'simulator' | None (unknown) from a DERO.GetInfo result. Pure."""
+    if not isinstance(info, dict) or not isinstance(info.get('testnet'), bool):
+        return None
+    if str(info.get('network') or '').lower() == 'simulator':
+        return 'simulator'
+    return 'testnet' if info['testnet'] else 'mainnet'
+
+
+def verify_node_network(hp, rpc, want='mainnet', info=None):
+    """None when node hp is proven on `want` (cached per process), else NetworkMismatch. `info`: a GetInfo result the
+    caller already holds (no extra call); else one DERO.GetInfo through rpc(hp, method, params)."""
+    if _NET_VERIFIED.get(hp) == want:
+        return None
+    got = node_network(info if info is not None else rpc(hp, 'DERO.GetInfo', None))
+    if got != want:
+        raise NetworkMismatch(f'rpc_read: the node at {hp} answers network {got or "unknown"}, not {want}; nothing read from it')
+    _NET_VERIFIED[hp] = want
+    return None
 
 
 class send_sequence:
@@ -456,11 +525,14 @@ def in_send_sequence():
     return _SEND_SEQ[-1] if _SEND_SEQ else None
 
 
-def rpc_read(method, params=None, nodes=None, rpc=None, log=None, retries=2, timeout=30):
+def rpc_read(method, params=None, nodes=None, rpc=None, log=None, retries=2, timeout=30, network='mainnet'):
     """a read through node 1, failing over to node 2 (nodes, in order; default READ_NODES) on any error, for
     READ_FAILOVER_METHODS only. Every call is logged (log list, default READ_LOG) with the node that answered and the
     nodes tried. Refused (ReadRefused, nothing read) for any other method and inside a send_sequence. Returns the
-    result; rpc(hostport, method, params, **kw) is injectable (default rpc_call)."""
+    result; rpc(hostport, method, params, **kw) is injectable (default rpc_call).
+    R35 GT-B132: each node's network is verified once per process (verify_node_network) before its answer is used; a
+    node on another network raises NetworkMismatch (logged, never failed over past: a mis-wired node is an operator
+    error to see, not a reason to read elsewhere). A GetInfo read verifies on its own result (no extra call)."""
     if method not in READ_FAILOVER_METHODS:
         raise ReadRefused(f'rpc_read: {method} is not a failover read ({", ".join(READ_FAILOVER_METHODS)}); use rpc_call')
     seq = in_send_sequence()
@@ -473,11 +545,21 @@ def rpc_read(method, params=None, nodes=None, rpc=None, log=None, retries=2, tim
     for hp in nodes:
         tried.append(hp)
         try:
+            if method != 'DERO.GetInfo':
+                verify_node_network(hp, rpc, network)
             res = rpc(hp, method, params)
+            if method == 'DERO.GetInfo':
+                verify_node_network(hp, rpc, network, info=res)
+        except NetworkMismatch as e:
+            log.append({'ts': now(), 'method': method, 'node': None, 'ok': False, 'tried': tried, 'error': str(e)[:200],
+                        'network_mismatch': hp})
+            del log[:-READ_LOG_MAX]
+            raise
         except Exception as e:  # noqa: BLE001 — the next node is tried; the error is logged
             last = e
             continue
-        log.append({'ts': now(), 'method': method, 'node': hp, 'ok': True, 'tried': tried, 'failover': hp != nodes[0]})
+        log.append({'ts': now(), 'method': method, 'node': hp, 'ok': True, 'tried': tried, 'failover': hp != nodes[0],
+                    'network': network})
         del log[:-READ_LOG_MAX]
         return res
     log.append({'ts': now(), 'method': method, 'node': None, 'ok': False, 'tried': tried, 'error': str(last)[:200]})
@@ -620,6 +702,43 @@ def idempotency_key(*parts):
     k = hashlib.sha256('\x1f'.join(str(x) for x in parts).encode()).hexdigest()
     assert len(k) <= IDEMPOTENCY_MAX
     return k
+
+
+class WalletRefused(RuntimeError):
+    """R35 GT-B138 (TN-11): a deterministic wallet refusal: nothing was built or sent, and the same request would be
+    refused again (retrying it only re-runs the daemon gas estimate). A RuntimeError, so every existing handler of a
+    failed call still catches it."""
+
+
+# the refusal classes (rpc_call formats a JSON-RPC error as "<method>: {'code': c, 'message': m}"). The R34 wallet
+# preflight answers "preflight: the SC call fails in the daemon's simulator ..." / "preflight: the call needs N storage
+# gas ..." (walletapi/rpcserver/r34_preflight.go); an answer that says the estimator was UNAVAILABLE (capacity, deadline,
+# rate limit, transport: RPC35-06) is not a refusal of the call and stays retryable. The CODE -32098 is NOT a class:
+# it is jrpc2's SystemError, the code of every untyped error a handler returns (vendor/github.com/creachadair/jrpc2/
+# code/code.go FromError), so transient wallet errors ("could not obtain random ring member", "somehow the tx could not
+# be built, please retry", "transaction not accepted by the daemon after 2 attempts") carry it too and stay retryable.
+# The wallet spells "Insufficent funds" (walletapi/wallet_transfer.go:170).
+_REFUSAL_RX = re.compile(r"preflight: the (?:SC )?call (?:fails|needs)|insuffici?ent (?:balance|funds)|offline mode"
+                         r"|idempotency[_ ]key (?:reused|mismatch|misuse)|did u try sending more than you have", re.I)
+_UNAVAILABLE_RX = re.compile(r'unavailable|deadline|capacity|rate.?limit|too many|timed? ?out|-32029|-32030', re.I)
+
+
+_IDEM_USED_RX = re.compile(r'was already used for a different request \(txid ([0-9a-f]{64})\)')
+
+
+def idempotent_txid(msg):
+    """the txid a wallet names when it refuses an idempotency_key already recorded for another request digest
+    (walletapi/rpcserver/r34_preflight.go lookup: "idempotency_key %q was already used for a different request (txid
+    %s); nothing was sent"), else None. Pure."""
+    m = _IDEM_USED_RX.search(str(msg or ''))
+    return m.group(1) if m else None
+
+
+def wallet_refusal(msg):
+    """True when a wallet error message is a deterministic refusal (WalletRefused: never retried), False for a
+    transport error, a timeout, a rate limit or an unavailable estimator (retried with the same idempotency key). Pure."""
+    s = str(msg or '')
+    return bool(_REFUSAL_RX.search(s)) and not _UNAVAILABLE_RX.search(s)
 
 
 def wallet_retries(method, default=6):
@@ -933,6 +1052,214 @@ def fee_per_proof_measured(records):
         return None
     m = len(fees) // 2
     return fees[m] if len(fees) % 2 else (fees[m - 1] + fees[m]) // 2
+
+
+# ---------------------------------------------------------------- R35 GT-B140 (R35-GT15): the payout side of a proof
+# proof_budget_ok caps COST only. The nine v4 mainnet epochs (gt_pool_mainnet_20261121T140153 .. 20261123T091540) paid
+# 421,544 atomic of proof + anchor fees for 58 credits against 81,539 claimed and 88,000 prover fees refunded
+# (harness/gametheory/pool_econ.py, record gt_poolecon_mainnet.json): claims + refunds - proof, anchor and claim fees
+# was negative in 8 of the 9 epochs (-255,086 in total, -4,398 per credit). With ONE credited member the 30 % cap binds from the first credit (Claim lines 150-175: min(P W / TW,
+# cap P) = cap P for any W), so every further credit adds 0 to the claim and only the contract's prover fee (pfee per
+# crediting proof, pproc lines 290-330, bounded by pcap % of the epoch inflow) can pay for its walk. The rule: a walk
+# is made only while its marginal claim + its marginal prover-fee refund >= its fees; otherwise it is refused, or (with
+# the operator's explicit subsidy flag) made and labelled 'operator-subsidised'.
+def pool_claims(P, weights, cap_pct, version=4):
+    """{tag: claim} the contract pays from pot P0 = P for credited weights {tag: W} (Claim: P W / TW capped at
+    cap % of P; v5 (gametheory/contracts/r35/gt_pool_v5.bas, NOT INSTALLED): cap = max(cap, 100 // n_credited)). Pure."""
+    P, cap_pct = int(P), int(cap_pct)
+    w = {t: int(x) for t, x in (weights or {}).items() if int(x) > 0}
+    TW = sum(w.values())
+    if TW <= 0 or P <= 0:
+        return {t: 0 for t in w}
+    if version >= 5:
+        cap_pct = max(cap_pct, 100 // len(w))
+    mx = P * cap_pct // 100
+    return {t: min(P * x // TW, mx) for t, x in w.items()}
+
+
+def marginal_claim(P, weights, add, ours, cap_pct, version=4):
+    """the claim OUR tags gain when the weights `add` {tag: W} are credited next to `weights`. Pure."""
+    before = sum(v for t, v in pool_claims(P, weights, cap_pct, version).items() if t in ours)
+    w2 = {t: int(x) for t, x in (weights or {}).items()}
+    for t, x in (add or {}).items():
+        w2[t] = w2.get(t, 0) + int(x)
+    after = sum(v for t, v in pool_claims(P, w2, cap_pct, version).items() if t in ours)
+    return after - before
+
+
+def prover_refund(n_crediting, pfee, inflow, fp_paid, pcap_pct, pot, steps=None, wmax=8):
+    """the prover fees the contract would refund for n_crediting more crediting proofs. v4 (steps None; pproc lines
+    300-330): one pfee per crediting proof. v5 (steps = the walk's proofs): pfee per walk step, at most wmax steps per
+    crediting proof (gt_pool_v5.bas pproc). Each unit is paid while Fp + paid + pfee <= inflow x pcap / 100 and the pot
+    holds it (the contract's own checks, unit by unit). Pure."""
+    n, pfee, room, pot = int(n_crediting), int(pfee), int(inflow) * int(pcap_pct) // 100 - int(fp_paid), int(pot)
+    units = max(0, n) if steps is None else (min(int(steps), int(wmax) * max(0, n)) if n > 0 else 0)
+    paid = 0
+    for _ in range(units):
+        if pfee <= 0 or paid + pfee > room or paid + pfee > pot:
+            break
+        paid += pfee
+    return paid
+
+
+def proof_payout_ok(walk_fee, gain_claim, gain_refund, subsidised=False, claim_weight=1.0):
+    """(ok, label, net) for one walk: net = claim_weight x marginal claim + marginal refund - the walk's fees. net >= 0
+    is 'member-positive'; a negative net is refused unless the operator subsidises it ('operator-subsidised').
+    claim_weight 0 ('safe') counts the refund only: a walk the refund covers never loses, whatever later credits do to
+    the claim; 1 counts the claim as it stands when the walk is made (later credits of others can dilute it). Pure."""
+    walk_fee, gain_claim, gain_refund = int(walk_fee), int(gain_claim), int(gain_refund)
+    if min(walk_fee, gain_refund) < 0:
+        raise ValueError('negative payout input')
+    cw = float(claim_weight)
+    if not 0.0 <= cw <= 1.0:
+        raise ValueError('claim_weight must be in [0, 1]')
+    net = int(cw * gain_claim) + gain_refund - walk_fee
+    if net >= 0:
+        return True, 'member-positive', net
+    if subsidised:
+        return True, 'operator-subsidised', net
+    return False, f'refused: claim {gain_claim} + refund {gain_refund} < fees {walk_fee} (net {net})', net
+
+
+def epoch_payout_ok(fees, claims, refunds, credits):
+    """(ok, reason) for a whole epoch: a member-positive epoch needs claim + refund per credit >= fee per credit
+    (GT-B140 KAT: a planted epoch with fee / credit > (claim + refund) / credit is refused). Pure."""
+    fees, claims, refunds, credits = int(fees), int(claims), int(refunds), int(credits)
+    if credits <= 0:
+        return (fees <= 0), ('no credit: every fee is a loss' if fees > 0 else 'no credit, no fee')
+    fpc, cpc = fees / credits, (claims + refunds) / credits
+    if fpc > cpc:
+        return False, f'fee per credit {fpc:.0f} > claim + refund per credit {cpc:.0f}'
+    return True, f'fee per credit {fpc:.0f} <= claim + refund per credit {cpc:.0f}'
+
+
+# ---------------------------------------------------------------- R35 GT-B142 (R35-GT17): ONE declared round budget
+# D-GT-54 (R8): one declared budget for everything we pay. R34 enforced it only in gt_sponsor.py; gt_pool_cycle Funded
+# 100,000 per epoch by default (900,000 into pool v4, gt_status provenance inS) outside it, 100,000 of it into epoch
+# 19,854 that was never proven. Every operator deposit of the pool cycle (Fund, the rollover make-whole Fund, Lock,
+# MakeWhole) is now debited from harness/runtime/gt_round_budget_<round>.json and REFUSED past it. No declared budget
+# (no file, status != 'declared', declared.by != 'user', or no budget_atomic) refuses on mainnet: the default is refuse.
+# A sim / testnet run (no real DERO) without a budget file is allowed and labelled; a budget file given for a sim run
+# is enforced the same way (the pre-flight of a mainnet plan). The debit ledger is private run state
+# (GT_HOME/budget/<round>.jsonl): one JSON line per reserve / release, written BEFORE the send (a crash never reads as
+# "not spent"; a send that raised releases its reserve).
+BUDGET_KINDS = ('pool_fund', 'rollover_fund', 'register', 'lock', 'makewhole', 'prize_fund', 'tips', 'bounties')
+
+
+class BudgetRefused(RuntimeError):
+    """a deposit outside the declared round budget: nothing is sent."""
+
+
+def round_id(root=None):
+    """the current round id ('r35') from harness/round.json via harness/kit/roundtracks.round_info, '' when none."""
+    kit = str(Path(root or ROOT) / 'harness' / 'kit')
+    if kit not in sys.path:
+        sys.path.append(kit)
+    import roundtracks
+    return roundtracks.round_info(root=Path(root or ROOT)).get('id') or ''
+
+
+def round_budget_path(rid, root=None):
+    return Path(root or ROOT) / 'harness/runtime' / f'gt_round_budget_{rid}.json'
+
+
+def budget_ledger_path(rid, home=None):
+    return Path(home or GT_HOME) / 'budget' / f'{rid}.jsonl'
+
+
+def load_round_budget(rid, root=None):
+    """(budget dict or None, problem or None): a budget counts only when the user declared it. Pure apart from the read."""
+    p = round_budget_path(rid, root)
+    try:
+        b = json.loads(p.read_text())
+    except OSError:
+        return None, f'no declared round budget ({p.name} missing)'
+    except ValueError:
+        return None, f'{p.name} is not JSON'
+    if not isinstance(b, dict):
+        return None, f'{p.name} is not an object'
+    if b.get('status') != 'declared' or (b.get('declared') or {}).get('by') != 'user':
+        return None, f'{p.name} is not declared by the user (status {b.get("status")!r})'
+    if not isinstance(b.get('budget_atomic'), int) or isinstance(b.get('budget_atomic'), bool) or b['budget_atomic'] <= 0:
+        return None, f'{p.name} has no positive integer budget_atomic'
+    if b.get('round') not in (None, rid):
+        return None, f'{p.name} names round {b.get("round")!r}, not {rid!r}'
+    return b, None
+
+
+def budget_spent(rid, home=None, network=None):
+    """{'total': atomic, 'by_kind': {kind: atomic}, 'entries': n} of the ledger (reserves minus releases). network given:
+    only that network's lines count (a sim pre-flight's reserves never debit the mainnet budget; a line without a
+    network counts everywhere, so an old or hand-written line over-counts rather than under-counts)."""
+    tot, by, n = 0, {}, 0
+    p = budget_ledger_path(rid, home)
+    try:
+        lines = p.read_text().splitlines()
+    except OSError:
+        lines = []
+    for ln in lines:
+        try:
+            d = json.loads(ln)
+            amt, kind, op = int(d['amount']), str(d['kind']), d.get('op', 'reserve')
+        except (ValueError, KeyError, TypeError):
+            continue
+        if network is not None and d.get('network') not in (None, network):
+            continue
+        sign = -1 if op == 'release' else 1
+        tot += sign * amt
+        by[kind] = by.get(kind, 0) + sign * amt
+        n += 1
+    return {'total': tot, 'by_kind': by, 'entries': n}
+
+
+def budget_check(rid, kind, amount, network, root=None, home=None):
+    """(ok, reason, state) for one deposit of `amount` atomic of `kind`. state = {declared, spent, remaining}. Pure apart
+    from the reads. Refuses: amount <= 0, an unknown kind, mainnet without a declared budget, the total or the kind's
+    split cap (when the budget names one) exceeded."""
+    amount = int(amount)
+    if amount <= 0:
+        return False, f'deposit {amount} <= 0', {}
+    if kind not in BUDGET_KINDS:
+        return False, f'unknown deposit kind {kind!r}', {}
+    b, why = load_round_budget(rid, root)
+    sp = budget_spent(rid, home, network)
+    if b is None:
+        if network == 'mainnet':
+            return False, f'refused: {why} (D-GT-54: no deposit outside one declared round budget)', {'spent': sp}
+        return True, f'{network}: no real DERO, no declared budget needed ({why})', {'spent': sp, 'declared': None}
+    total = int(b['budget_atomic'])
+    st = {'declared': total, 'spent': sp, 'remaining': total - sp['total']}
+    if sp['total'] + amount > total:
+        return False, f'refused: {sp["total"]} spent + {amount} > declared {total} (round {rid})', st
+    split = b.get('split') if isinstance(b.get('split'), dict) else {}
+    if kind in split:
+        cap = int(split[kind])
+        if sp['by_kind'].get(kind, 0) + amount > cap:
+            return False, f'refused: {kind} {sp["by_kind"].get(kind, 0)} + {amount} > its split {cap}', st
+    return True, f'within the declared budget: {sp["total"]} + {amount} <= {total}', st
+
+
+def budget_reserve(rid, kind, amount, network, note=None, root=None, home=None):
+    """budget_check, then the reserve line written before the send; raises BudgetRefused when refused. -> the state."""
+    ok, why, st = budget_check(rid, kind, amount, network, root, home)
+    if not ok:
+        raise BudgetRefused(why)
+    p = budget_ledger_path(rid, home)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, 'a') as f:
+        f.write(json.dumps({'ts': datetime.datetime.now().astimezone().isoformat(timespec='seconds'), 'op': 'reserve',
+                            'kind': kind, 'amount': int(amount), 'network': network, 'note': note}) + '\n')
+    st = dict(st, reason=why)
+    return st
+
+
+def budget_release(rid, kind, amount, network, note=None, home=None):
+    """the release line of a reserve whose send raised (nothing left the wallet)."""
+    p = budget_ledger_path(rid, home)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, 'a') as f:
+        f.write(json.dumps({'ts': datetime.datetime.now().astimezone().isoformat(timespec='seconds'), 'op': 'release',
+                            'kind': kind, 'amount': int(amount), 'network': network, 'note': note}) + '\n')
 
 
 # ---------------------------------------------------------------- r34 GT-B9 / GT-B16: on-chain code = the repo file

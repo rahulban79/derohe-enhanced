@@ -58,7 +58,7 @@ func ScInvoke(ctx context.Context, p SC_Invoke_Fees_Params) (result rpc.Transfer
 	}
 
 	w := FromContext(ctx)
-	if !w.wallet.GetMode() { // if wallet is in online mode, use the fees, provided by the daemon, else we need to use what is provided by the user
+	if !wallet_online(w) { // if wallet is in online mode, use the fees, provided by the daemon, else we need to use what is provided by the user
 		return result, fmt.Errorf("Wallet is in offline mode")
 	}
 
@@ -70,19 +70,19 @@ func ScInvoke(ctx context.Context, p SC_Invoke_Fees_Params) (result rpc.Transfer
 		return result, fmt.Errorf("SCID cannot be empty")
 	}
 
-	tp, err := scinvoke_transfer_params(p, w.wallet.Random_ring_members)
-	if err != nil {
-		return result, err
-	}
+	// r35 B360 (WA-06): the ring members (a daemon call) are fetched only after the idempotency lookup, so a keyed retry
+	// of a scinvoke that was sent answers its txid even while the daemon cannot give ring members
+	tp := func() (rpc.Transfer_Params, error) { return scinvoke_transfer_params(p, scinvoke_ring(w)) }
 
-	//fmt.Printf("transfers %+v\n", tp)
-
-	return transfer(ctx, tp, p.options("scinvoke", struct {
+	return transfer_lazy(ctx, tp, p.options("scinvoke", struct {
 		P    rpc.SC_Invoke_Params
 		Fees uint64
 	}{p.SC_Invoke_Params, p.Fees})) // r34: the request as given is the idempotency digest (the ring pick is random)
 
 }
+
+// scinvoke_ring is the ring-member source of scinvoke (a variable so a test can stand in for the daemon).
+var scinvoke_ring = func(w *WalletContext) func(crypto.Hash) []string { return w.wallet.Random_ring_members }
 
 // scinvoke_transfer_params translates scinvoke arguments into the transfer that carries the SC call (refactor of the
 // inline code of ScInvoke; ring supplies random ring members for the DERO deposit)

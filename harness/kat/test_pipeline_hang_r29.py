@@ -118,6 +118,7 @@ def kat_ph6(over):
     PASS, so the record shows the work while the stage runs (s3k_kats run on two fake KAT files, every helper faked)"""
     tree = ast.parse(P(over).read_text(encoding='utf-8'))
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 's3k_kats')
+    pool = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'kat_pool')   # R35 B370
     events = []
     with tempfile.TemporaryDirectory(prefix='ph6-') as d:
         h = Path(d) / 'harness'
@@ -129,8 +130,9 @@ def kat_ph6(over):
               'finish': lambda code: (_ for _ in ()).throw(SystemExit(code)),
               '_hangkit': lambda: None, '_stepbudget': lambda: None, 'ab_census': lambda: {}, 'contention_factor': lambda c: 1.0,
               'step_timeout': lambda *a: 30, 'sh': None, 'fence_check': lambda *a: [],   # r34 (INF-H4): no live writes
-              'run_step': lambda argv, limit, sh, hk: (0, f'{Path(argv[-1]).name} KATs: 1/1 ok\n', '', None)}
-        exec(compile(ast.Module(body=[fn], type_ignores=[]), str(P(over)), 'exec'), ns)   # noqa: S102 — this repo's own code
+              'run_step': lambda argv, limit, sh, hk: (0, f'{Path(argv[-1]).name} KATs: 1/1 ok\n', '', None),
+              'kat_jobs': lambda *a, **k: 1, 'KAT_SERIAL': ()}   # R35 B370: the serial pool (jobs 1)
+        exec(compile(ast.Module(body=[pool, fn], type_ignores=[]), str(P(over)), 'exec'), ns)   # noqa: S102 — this repo's own code
         ns['s3k_kats']()
     info = [k for st, s, k in events if st == 'kats' and s == 'INFO' and 'kat' in k]
     order = [s for st, s, k in events if st == 'kats']

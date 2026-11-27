@@ -25,13 +25,17 @@ Exit 0 · 2 no usable epoch / no expected share · 6 an address would be printed
 """
 import argparse, glob, json, math, re, sys
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 RUNTIME = ROOT / 'harness/runtime'
 NORMAL_MB = 9                       # normal miniblocks per block (config MINIBLOCK_HIGHDIFF; the 10th is the integrator's)
 ALPHA = 0.05
 POWER = 0.80
-ADDR_RX = re.compile(r'de[rt]o1[0-9a-z]{20,}')
+ADDR_RX = privkit.ADDR_RX
 BIASED = 'follow mode proves only blocks around member work: the share is biased upward (GT-B34)'
 
 

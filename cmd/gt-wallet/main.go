@@ -294,16 +294,18 @@ func run(cmd string, o opts) error {
 			defer w.Close_Encrypted_Wallet()
 			deadline := time.Now().Add(60 * time.Second)
 			for time.Now().Before(deadline) {
-				if walletapi.Connected && w.IsRegistered() {
+				if walletapi.IsConnected() && w.IsRegistered() {
 					break
 				}
 				time.Sleep(500 * time.Millisecond)
 			}
-			_ = w.Sync_Wallet_Memory_With_Daemon()
+			connected := walletapi.IsConnected()
+			syncErr := w.Sync_Wallet_Memory_With_Daemon()
+			registered := w.IsRegistered()
 			m, l := w.Get_Balance()
-			printJSON(map[string]interface{}{"address": w.GetAddress().String(), "registered": w.IsRegistered(),
-				"mature": m, "locked": l, "height": w.Get_Height()})
-			return nil
+			rep, err := balanceReport(w.GetAddress().String(), connected, registered, syncErr, m, l, int64(w.Get_Height()))
+			printJSON(rep)
+			return err
 		}
 		srv, err := rpcserver.RPCServer_Start(w, "gt-wallet")
 		if err != nil {
@@ -320,6 +322,28 @@ func run(cmd string, o opts) error {
 	}
 	usage()
 	return fmt.Errorf("unknown command %q", cmd)
+}
+
+// balanceReport is the balance command's answer (R35 GT-B154, R35-GT29). Before R35 a daemon that never connected,
+// or a sync that failed, printed mature=0 with exit 0 and the earn job recorded that 0 as a balance. Now the answer
+// carries connected/synced, and when the balance is not known (not connected, not registered, or the sync failed)
+// mature and locked are null (never 0) and the error makes the command exit non-zero. Pure.
+func balanceReport(addr string, connected, registered bool, syncErr error, mature, locked uint64, height int64) (map[string]interface{}, error) {
+	rep := map[string]interface{}{"address": addr, "registered": registered, "connected": connected, "synced": syncErr == nil,
+		"height": height, "mature": nil, "locked": nil}
+	if syncErr != nil {
+		rep["sync_error"] = syncErr.Error()
+	}
+	switch {
+	case !connected:
+		return rep, errors.New("balance unknown: the daemon never connected")
+	case !registered:
+		return rep, errors.New("balance unknown: the wallet is not registered on this chain")
+	case syncErr != nil:
+		return rep, fmt.Errorf("balance unknown: sync failed: %w", syncErr)
+	}
+	rep["mature"], rep["locked"] = mature, locked
+	return rep, nil
 }
 
 // grindRegistration searches registration txs until the txid starts with 3 zero bytes (the dero-wallet-cli loop,

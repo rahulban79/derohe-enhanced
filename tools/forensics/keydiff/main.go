@@ -23,9 +23,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/deroproject/derohe/config"
+	"github.com/deroproject/derohe/tools/internal/storeguard"
 	"github.com/deroproject/graviton"
 )
 
@@ -98,11 +98,10 @@ func openCopy(dir string) (*graviton.Store, error) {
 	if _, err := os.Stat(filepath.Join(abs, "version_root.bin")); err != nil {
 		return nil, fmt.Errorf("not a graviton store (no version_root.bin): %w", err)
 	}
-	if underLiveDatadir(abs) {
-		return nil, fmt.Errorf("refused: %s is inside the node's datadir (~/dero-data): work on a copy outside it", abs)
-	}
-	if os.Getenv("FORENSICS_STORE_COPY_OK") != abs {
-		return nil, fmt.Errorf("refused: FORENSICS_STORE_COPY_OK must name this exact copy (graviton opens O_RDWR)")
+	// R35 B377 (FX-01): one shared guard — never a live store (node 1, node 2, any running derod --data-dir), and
+	// FORENSICS_STORE_COPY_OK must name this exact copy
+	if _, err := storeguard.CheckCopy(abs, "FORENSICS_STORE_COPY_OK"); err != nil {
+		return nil, err
 	}
 	return graviton.NewDiskStore(abs)
 }
@@ -110,19 +109,9 @@ func openCopy(dir string) (*graviton.Store, error) {
 // underLiveDatadir: r31 verify (d6 verifier) — the copy must be OUTSIDE the live node's datadir (rft §5: never write under
 // ~/dero-data; graviton opens O_RDWR). Symlinks are resolved, so a link into the datadir is refused too.
 func underLiveDatadir(abs string) bool {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return true // fail closed: without a home the datadir cannot be ruled out
-	}
-	live := filepath.Join(home, "dero-data")
-	if r, err := filepath.EvalSymlinks(live); err == nil {
-		live = r
-	}
-	real := abs
-	if r, err := filepath.EvalSymlinks(abs); err == nil {
-		real = r
-	}
-	return real == live || strings.HasPrefix(real, live+string(filepath.Separator))
+	// R35 B377 (FX-01): the shared guard (node 1, node 2, every running derod --data-dir); fail closed on an error
+	root, err := storeguard.Default().LiveRoot(abs)
+	return err != nil || root != ""
 }
 
 // keyDigests walks the balance tree of one snapshot (read-only) and returns SHA-256 of every key, plus the root.

@@ -13,7 +13,19 @@ package rpc
 //     strconv.ParseUint(.., 0, 64) the interpreter uses), and (2) runs the simulation under a wall-clock deadline
 //     (estimate_deadline) as a backstop for any other non-terminating path. A goroutine cannot be killed in Go: a
 //     simulation that passes its deadline keeps running, so at most estimate_runaway_max may be abandoned before the
-//     method refuses every further estimate (the node itself, its chain and its other methods are unaffected).
+//     method refuses every further estimate. r35 (B346, DVM35-10): an abandoned simulation is NOT harmless to the
+//     node: it keeps one core and every byte it allocates until it returns, and a Go out-of-memory is fatal to the
+//     whole process (not a recoverable panic), so the deadline bounds the caller's wait, not the node's cost. The
+//     r35 bounds below are what limit that cost.
+//   - r35 (B346 / GT-B149, the DVM resource-bound class): (1) a contract with a HEX chain (a HEX() of a value derived
+//     from a HEX() result: HEX doubles a string with no size check, past the 1 MiB cap that only string ADD enforces)
+//     is refused before it is simulated, like DVM-S1 (glue/dvmscreen, the same screen the mempool policy runs);
+//     (2) sc_code is bounded by STARGATE_HE_MAX_TX_SIZE before it is decoded or parsed (an install tx cannot carry
+//     more), and sc_code with scid is refused (it took the install path without SC_ACTION); (3) the screen runs
+//     inside the deadline; (4) at most estimate_runaway_max simulations run at once, counting abandoned ones,
+//     each holding a reservation taken atomically (compare-and-swap) before the simulation starts, so concurrent
+//     callers can no longer all pass the runaway check together (check-then-act); see estimate_reserve (RPC35-05,
+//     B357: remote callers get at most estimate_nonlocal_slots and never the last one). A full table answers -32029.
 //   - GT-B55: a refused estimate re-ran the call once more to locate the refusing RETURN (locate_revert_line, up to
 //     the 10M compute limit again). The replay now draws on one node-wide budget (estimate_replay_rate/s, burst
 //     estimate_replay_burst, one at a time); when it is spent the answer carries line 0 ("line not located"), the
@@ -26,7 +38,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"sort"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +52,7 @@ import (
 	"github.com/deroproject/derohe/config"
 	"github.com/deroproject/derohe/cryptography/crypto"
 	"github.com/deroproject/derohe/dvm"
+	"github.com/deroproject/derohe/glue/dvmscreen"
 	dmetrics "github.com/deroproject/derohe/metrics"
 	"github.com/deroproject/derohe/rpc"
 	"github.com/deroproject/graviton"
@@ -72,6 +85,7 @@ var (
 	estimate_deadline_total   = dmetrics.Set.GetOrCreateCounter(`rpc_estimate_deadline_total`)
 	estimate_capacity_refused = dmetrics.Set.GetOrCreateCounter(`rpc_estimate_capacity_refused_total`)
 	estimate_replay_skipped   = dmetrics.Set.GetOrCreateCounter(`rpc_estimate_replay_skipped_total`)
+	estimate_hex_refused      = dmetrics.Set.GetOrCreateCounter(`rpc_estimate_hexchain_refused_total`)
 	_                         = dmetrics.Set.NewGauge(`rpc_estimate_runaway`, func() float64 { return float64(atomic.LoadInt64(&estimate_runaway)) })
 )
 
@@ -96,49 +110,24 @@ func estimate_deadline_from_env(getenv func(string) string) time.Duration {
 }
 
 // jump_targets returns the line numbers a parsed line can jump to, exactly as dvm/dvm.go interpret_GOTO and
-// interpret_IF read them (same token positions, the same case-insensitive keywords, strconv.ParseUint base 0).
-// A token that does not parse is no target (the interpreter refuses that line with an error, it does not loop).
-func jump_targets(line []string) (out []uint64) {
-	if len(line) == 0 {
-		return nil
-	}
-	parse := func(s string) {
-		if n, err := strconv.ParseUint(s, 0, 64); err == nil && n != 0 {
-			out = append(out, n)
-		}
-	}
-	switch {
-	case strings.EqualFold(line[0], "GOTO"):
-		if len(line) == 2 {
-			parse(line[1])
-		}
-	case strings.EqualFold(line[0], "IF"):
-		l := line[1:]
-		if len(l) >= 4 && strings.EqualFold(l[len(l)-3], "THEN") && strings.EqualFold(l[len(l)-2], "GOTO") {
-			parse(l[len(l)-1])
-		} else if len(l) >= 7 && strings.EqualFold(l[len(l)-6], "THEN") && strings.EqualFold(l[len(l)-5], "GOTO") &&
-			strings.EqualFold(l[len(l)-3], "ELSE") && strings.EqualFold(l[len(l)-2], "GOTO") {
-			parse(l[len(l)-4])
-			parse(l[len(l)-1])
-		}
-	}
-	return
-}
+// interpret_IF read them. r35: the shared non-consensus screen (glue/dvmscreen) holds the one copy.
+func jump_targets(line []string) []uint64 { return dvmscreen.JumpTargets(line) }
 
-// dvms1_jump_hazards lists every jump of a parsed contract whose target line exists and is empty (DVM-S1): reaching
-// any of them never returns. Sorted, one "Function: line A jumps to empty line B" per jump. Pure.
-func dvms1_jump_hazards(sc dvm.SmartContract) (out []string) {
-	for name, f := range sc.Functions {
-		for _, n := range f.LineNumbers {
-			for _, t := range jump_targets(f.Lines[n]) {
-				if tl, ok := f.Lines[t]; ok && len(tl) == 0 {
-					out = append(out, fmt.Sprintf("%s: line %d jumps to empty line %d", name, n, t))
-				}
-			}
-		}
+// dvms1_jump_hazards lists every jump of a parsed contract whose target line exists and is empty (DVM-S1).
+// r35: glue/dvmscreen.JumpHazards, shared with the mempool policy.
+func dvms1_jump_hazards(sc dvm.SmartContract) []string { return dvmscreen.JumpHazards(sc) }
+
+// hex_chain_hazards lists every HEX() of a HEX-derived value (r35 B346, glue/dvmscreen.HexChains).
+func hex_chain_hazards(sc dvm.SmartContract) []string { h, _ := dvmscreen.HexChains(sc); return h }
+
+// refuse_hexchain is the -32602 answer for a contract with a HEX chain (r35 B346).
+func refuse_hexchain(kind string, hazards []string) error {
+	estimate_hex_refused.Inc()
+	more := ""
+	if len(hazards) > 1 {
+		more = fmt.Sprintf(" (and %d more)", len(hazards)-1)
 	}
-	sort.Strings(out)
-	return
+	return refuse_input("GetGasEstimate", kind, fmt.Sprintf("contract not simulated: %s%s; HEX doubles a string with no size bound in this DVM (DVM resource-bound class)", hazards[0], more))
 }
 
 // refuse_dvms1 is the -32602 answer for a contract with a DVM-S1 jump (kind "sc_code" for an install, "scid" for a
@@ -165,6 +154,9 @@ func screen_install(code string) error {
 	if h := dvms1_jump_hazards(sc); len(h) > 0 {
 		return refuse_dvms1("sc_code", h)
 	}
+	if h := hex_chain_hazards(sc); len(h) > 0 { // r35 B346
+		return refuse_hexchain("sc_code", h)
+	}
 	return nil
 }
 
@@ -175,6 +167,9 @@ func screen_installed(sc dvm.SmartContract) error {
 	}
 	if h := dvms1_jump_hazards(sc); len(h) > 0 {
 		return refuse_dvms1("scid", h)
+	}
+	if h := hex_chain_hazards(sc); len(h) > 0 { // r35 B346
+		return refuse_hexchain("scid", h)
 	}
 	return nil
 }
@@ -210,12 +205,26 @@ func estimate_limits() (time.Duration, int64) {
 
 // estimate_bounded runs sim on its own goroutine and answers its result, or an error once the deadline (or ctx)
 // ends first. An abandoned simulation is counted in estimate_runaway until it returns.
+//
+// r35 RPC35-05 (dero-rft B357): admission is a reservation taken atomically BEFORE the simulation starts. Before, the
+// cap was check-then-act (a plain load of estimate_runaway at entry, the increment only after a deadline fired), so
+// any number of concurrent callers passed the check and more than estimate_runaway_max simulations could be
+// abandoned. Now every running or abandoned simulation holds one of estimate_runaway_max reservations (CAS), so at
+// most that many can ever be abandoned; and remote and cross-site callers may hold at most estimate_nonlocal_slots of
+// them and never the last one, so local wallets always keep one. A caller refused only because the slots are held by RUNNING simulations
+// gets -32029 (RPC_CODE_RATE_LIMITED, retry_after_ms: back off and retry); a node whose abandoned simulations fill the
+// cap answers code.SystemError as before.
 func estimate_bounded(ctx context.Context, sim func() (r gas_estimate_out)) gas_estimate_out {
 	deadline, max := estimate_limits()
 	if n := atomic.LoadInt64(&estimate_runaway); n >= max {
 		estimate_capacity_refused.Inc()
 		return gas_estimate_out{err: &jrpc2.Error{Code: code.SystemError,
 			Message: fmt.Sprintf("estimate refused: %d simulated calls are still running past the %v deadline on this node", n, deadline)}}
+	}
+	nonlocal := caller_of(ctx).class != caller_local
+	release, err := estimate_reserve(max, nonlocal, deadline)
+	if err != nil {
+		return gas_estimate_out{err: err}
 	}
 	ch := make(chan gas_estimate_out, 1)
 	go func() {
@@ -231,6 +240,7 @@ func estimate_bounded(ctx context.Context, sim func() (r gas_estimate_out)) gas_
 	var why string
 	select {
 	case o := <-ch:
+		release()
 		return o
 	case <-timer.C:
 		why = fmt.Sprintf("simulated call exceeded the %v estimate deadline", deadline)
@@ -239,11 +249,76 @@ func estimate_bounded(ctx context.Context, sim func() (r gas_estimate_out)) gas_
 		why = "estimate cancelled: " + ctx.Err().Error()
 	}
 	atomic.AddInt64(&estimate_runaway, 1)
-	go func() { <-ch; atomic.AddInt64(&estimate_runaway, -1) }()
+	go func() { <-ch; atomic.AddInt64(&estimate_runaway, -1); release() }() // the reservation is held until it returns
 	estimate_runaway_log.Do(func() {
 		logger.Info("WARNING: GetGasEstimate abandoned a simulation that did not end in time; it keeps one core busy until it returns", "deadline", deadline.String(), "runaway_max", max)
 	})
 	return gas_estimate_out{err: &jrpc2.Error{Code: code.SystemError, Message: why}}
+}
+
+// estimate_reserved: simulations running or abandoned (each holds a reservation until its goroutine returns);
+// estimate_reserved_nonlocal: the part of them run for remote or cross-site callers. Both atomic.
+var estimate_reserved, estimate_reserved_nonlocal int64
+
+var estimate_busy_refused = dmetrics.Set.GetOrCreateCounter(`rpc_estimate_busy_refused_total`)
+
+var _ = dmetrics.Set.NewGauge(`rpc_estimate_reserved`, func() float64 { return float64(atomic.LoadInt64(&estimate_reserved)) })
+
+// estimate_nonlocal_slots: the reservations remote and cross-site callers may hold together: a quarter of the cores
+// (the RPC35-05 proposal), at least 1. They also never take the last of the max reservations (estimate_reserve), so a
+// local caller always finds one while remote estimates run.
+func estimate_nonlocal_slots() int64 {
+	n := int64(runtime.NumCPU() / 4)
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+// cas_reserve adds one to *p if it stays <= limit (atomic: no check-then-act window).
+func cas_reserve(p *int64, limit int64) bool {
+	for {
+		n := atomic.LoadInt64(p)
+		if n >= limit {
+			return false
+		}
+		if atomic.CompareAndSwapInt64(p, n, n+1) {
+			return true
+		}
+	}
+}
+
+// estimate_reserve takes one simulation reservation (and a non-local one for a remote/foreign caller). The answer's
+// release must run exactly once, when the simulation's goroutine has returned.
+func estimate_reserve(max int64, nonlocal bool, deadline time.Duration) (release func(), err error) {
+	busy := func(what string, held int64) error {
+		estimate_busy_refused.Inc()
+		return (&jrpc2.Error{Code: RPC_CODE_RATE_LIMITED, Message: fmt.Sprintf("estimate busy: %d simulated calls %s are running on this node; retry later", held, what)}).
+			WithData(retry_data{retry_ms(deadline / 10)})
+	}
+	limit := max
+	if nonlocal {
+		lim := estimate_nonlocal_slots()
+		if !cas_reserve(&estimate_reserved_nonlocal, lim) {
+			return nil, busy("for remote or cross-site callers", lim)
+		}
+		limit = max - 1 // the last reservation is a local caller's
+	}
+	if !cas_reserve(&estimate_reserved, limit) {
+		if nonlocal {
+			atomic.AddInt64(&estimate_reserved_nonlocal, -1)
+		}
+		return nil, busy("in all", limit)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			atomic.AddInt64(&estimate_reserved, -1)
+			if nonlocal {
+				atomic.AddInt64(&estimate_reserved_nonlocal, -1)
+			}
+		})
+	}, nil
 }
 
 // estimate_replay_admit takes one replay from the node-wide budget (false: skip the replay, answer line 0).

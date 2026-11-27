@@ -172,7 +172,7 @@ def a1(over):
         bad.append('v3.4 carries a /* */ comment (GT-B80)')
     if sum(1 for ln in v34.splitlines() if ln.startswith('//')) != 1:
         bad.append('v3.4 must carry exactly one // pointer line')
-    r = subprocess.run(['git', '-C', str(ROOT), 'show', f'{BASE}:{PATHS["v33"]}'], capture_output=True)
+    r = subprocess.run(['git', '-C', str(ROOT), 'show', f'{BASE}:{PATHS["v33"]}'], capture_output=True, timeout=300)
     if r.returncode != 0 or r.stdout.decode() != v33:
         bad.append('the live v3.3 source differs from the 2ca8e2a9 base (on-chain code = repo file)')
     return not bad, bad or f'{len(f3) - len(CHANGED)} functions identical, {len(CHANGED)} changed, {len(ADDED)} added; v3.3 = base; no /* */'

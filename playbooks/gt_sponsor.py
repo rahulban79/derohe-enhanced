@@ -513,7 +513,7 @@ def main(argv=None):
     ap.add_argument('--rpc', default='http://127.0.0.1:10102/json_rpc', help='dryrun: the node\'s read-only RPC')
     ap.add_argument('--second-rpc', default=None, help='R34 GT-B90 (dryrun): node 2 (http://127.0.0.1:20102/json_rpc): both '
                     'nodes at one pinned topoheight; needs --out <scratch file>; exit 3 on any difference')
-    ap.add_argument('--network', choices=['sim', 'mainnet'], default='mainnet')
+    ap.add_argument('--network', choices=['sim', 'testnet', 'mainnet'], default='mainnet')   # R35 GT-B134: + testnet
     ap.add_argument('--run-id', default=None)
     ap.add_argument('--wallets', default='m1,m2', help='the beacon owner (sponsor) first')
     ap.add_argument('--mainnet-confirm', action='store_true')

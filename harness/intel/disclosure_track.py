@@ -31,6 +31,10 @@ plus the round's new facts and the potential fixes (FORK-REQUIRED designs vs NOD
                L7 r30 (B228, G24 lag): current_round is at or after the newest MEASURED round of harness/round.json (the
                   track said R26 while R27, R28, R28d and R29 were measured, and G24 still passed: it trusted its own
                   current_round).
+               L9 r35 (R35-P3): `classes` books every consensus-level class for disclosure (REQUIRED_CLASSES: range
+                  proof, DVM-S1, DVM HEX amplification, registration identity), each with a due_state in CLASS_DUE, an
+                  owner, a guard text, its finding ids and a resolving non-EXT anchor; a due-user-send class names
+                  due_by and notify 'push'. A missing class FAILS.
                L8 r30 (B228, FX<->BD): a NODE-LOCAL fix that an rft §7 BD row restates ('FX-N4: …' is BD5) agrees with
                   that row's lead class: a BD lead IMPLEMENTED or closed with the fix not implemented FAILS (FX-N4 read
                   feasible-not-implemented while BD5 said IMPLEMENTED since R25), and so does an implemented fix whose
@@ -38,12 +42,18 @@ plus the round's new facts and the potential fixes (FORK-REQUIRED designs vs NOD
   emit_model() harness/model/raw/disclosure.json: one row per claim (history), per R24 fact and per fix, each with its
                anchors, for gen_deroarch's press section (no anchor, no row: its resolver drops an unanchored row).
   --live       read-only RPC on 127.0.0.1:10102 (Content-Type: application/json, B38): GetInfo, GetEmissionAudit,
-               GetMonetaryIntegrity. Recomputes CalcSupply(height) from the tree's own constant lines and checks
-               (S1) GetInfo.total_supply == CalcSupply(h) / 100000 — the published supply is the formula, so it would
-               read the same on an inflated chain (forensics OPERATOR TAKEAWAY); (S2) the auditor's formula_supply ==
-               CalcSupply(segment_to); (S3) GetMonetaryIntegrity.emission agrees with GetEmissionAudit on every shared
-               field (CI24-1: the r23c integrity RPC published issued 0 / false while the auditor said true);
-               (S4) the HF3 exemption window is closed. Writes harness/runtime/disclosure_live_<ts>.txt.
+               GetMonetaryIntegrity, and one GET of /metrics (same port). Recomputes CalcSupply(height) from the tree's
+               own constant lines and checks (S0) GetInfo.total_supply == CalcSupply(h) / 100000 — an IDENTITY: the
+               published supply is the formula, so it would read the same on an inflated chain (forensics OPERATOR
+               TAKEAWAY); (S1, r35 B337) the emission the auditor proved CREDITED (issued_emission) == the formula
+               recomputed here over [segment_from, segment_to] (exactly when every height is verified, <= otherwise);
+               (S2) the auditor's formula_supply == CalcSupply(segment_to), FAIL when segment_to is missing;
+               (S3) GetMonetaryIntegrity.emission agrees with GetEmissionAudit on every shared field and both carry
+               REQUIRED_SHARED (CI24-1: the r23c integrity RPC published issued 0 / false while the auditor said true);
+               (S4) the HF3 exemption window is closed; (S5, B337) the auditor is healthy: enabled, audited > 0,
+               alerts 0, consistent, issued = formula, payees_explained = payees, gaps 0; (S6, B339) the auditor's
+               /metrics families (verified_heights, errors_total, blocks_total{verdict}, alerts, consistent) are
+               exported: absent is not 0. Writes harness/runtime/disclosure_live_<ts>.txt with the denominators.
   --census N   read-only: the proofs of the transactions in the last N blocks, decoded here (transaction.go /
                proof_generate.go layout) and checked for scalar canonicality (every proof scalar < bn256.Order, read
                from cryptography/bn256/constants.go) and shape (IP rounds 7, |f| = 2·log2(ring)). Writes
@@ -72,6 +82,10 @@ INTERP_MIN_ANCHORS = 2   # r26 (FQ5): an INTERPRETATION fact argues from source,
 FIX_KINDS = ('FORK-REQUIRED', 'NODE-LOCAL')
 FIX_STATUS = ('design', 'implemented', 'implemented-earlier', 'feasible-not-implemented', 'infeasible', 'pending')
 ANCHOR_OK = ('OK', 'DRIFT', 'OK-AT-HEAD', 'OK-AT-SEED')
+# r35 (R35-P3, GT35-05/DVM35-01/CPT35-01): every consensus-level class booked for disclosure, each with a due state.
+# L9: the four classes must be present; a class whose send is the user's carries due_by and notify 'push'.
+CLASS_DUE = ('due-user-send', 'sent', 'acknowledged', 'disclosed-upstream', 'closed')
+REQUIRED_CLASSES = ('CL-RANGEPROOF', 'CL-DVM-S1', 'CL-DVM-HEX', 'CL-REG-IDENTITY')
 REGISTRY = HARNESS / 'round.json'
 
 
@@ -399,6 +413,39 @@ def evaluate(track, root=ROOT, rev=None, legacy=None, pages=None, registry=None,
         for cl in x.get('claims') or []:
             if cl not in seen:
                 why.append(f'{tag}: names unknown claim {cl}')
+    cls_seen = set()
+    for x in track.get('classes') or []:
+        tag = f'class {x.get("id")}'
+        if not x.get('id') or x['id'] in cls_seen:
+            why.append(f'{tag}: id missing or repeated')
+            continue
+        cls_seen.add(x['id'])
+        if x.get('consensus') is not True:
+            why.append(f'{tag}: a disclosure class is consensus-level (consensus true)')
+        if x.get('due_state') not in CLASS_DUE:
+            why.append(f'{tag}: due_state {x.get("due_state")!r} not in {CLASS_DUE}')
+        if not norm(x.get('owner')):
+            why.append(f'{tag}: no owner')
+        if x.get('due_state') == 'due-user-send':
+            if not re.fullmatch(r'R\d+\w*', str(x.get('due_by') or '')):
+                why.append(f'{tag}: due-user-send without due_by (a round id)')
+            if x.get('notify') != 'push':
+                why.append(f'{tag}: due-user-send must be push-notified (notify "push")')
+        if len(norm(x.get('guard'))) < 20:
+            why.append(f'{tag}: no guard text (the defensive measure or the fork rule that closes the class)')
+        if not x.get('findings'):
+            why.append(f'{tag}: names no finding')
+        rs = anchors_of(tag, x.get('anchors'))
+        if not [r for r in rs if r['status'] in ANCHOR_OK and not is_external(r)]:
+            why.append(f'{tag}: no resolving non-EXT anchor')
+        for cl in x.get('claims') or []:
+            if cl not in seen:
+                why.append(f'{tag}: names unknown claim {cl}')
+    # like L7/L8, the required set judges the committed track (the CLI and G24 pass round_checks=True); a forged track
+    # in a KAT that books classes is judged too
+    for need in REQUIRED_CLASSES if (round_checks or 'classes' in track) else ():
+        if need not in cls_seen:
+            why.append(f'disclosure class {need} is not booked (L9: every consensus-level class has a due state)')
     pm = track.get('press_map') or {}
     for pid, tgt in pm.items():
         if not (tgt in seen or str(tgt).startswith('NOT-TESTED:')):
@@ -424,6 +471,7 @@ def evaluate(track, root=ROOT, rev=None, legacy=None, pages=None, registry=None,
     for r in resolved:
         st[r['status']] = st.get(r['status'], 0) + 1
     return {'ok': not why, 'why': why, 'rev': rev or 'worktree', 'current_round': cur, 'claims': len(claims),
+            'classes': {x.get('id'): x.get('due_state') for x in track.get('classes') or [] if isinstance(x, dict)},
             'facts': len(track.get('facts') or []), 'fixes': len(track.get('fixes') or []),
             'anchors': len(resolved), 'anchor_status': st,
             'drift': [{k: r[k] for k in ('where', 'file', 'line', 'now')} for r in drift],
@@ -559,37 +607,137 @@ SHARED_EMISSION = ('enabled', 'status', 'audited', 'alerts', 'segment_from', 'se
                    'issued_matches_formula', 'payees', 'payees_verified', 'payees_explained', 'burns', 'gaps', 'reorgs')
 
 
-def live_checks(info, audit, integ, calc):
-    """(checks, ok) — pure; the KAT feeds forged readings"""
+# r35 (rft §7 B337, FX35-02): fields both emission RPCs must CARRY (S3 judges presence as well as equality: two RPCs
+# that both drop a field agree vacuously) and the auditor-health conditions S5 requires
+REQUIRED_SHARED = ('enabled', 'audited', 'alerts', 'segment_from', 'segment_to', 'emission_consistent', 'issued_emission',
+                   'issued_matches_formula', 'payees', 'payees_explained', 'gaps')
+# r35 (B339, FX35-04): the /metrics families of the emission auditor (cmd/derod/rpc/emission_audit.go); a family that
+# is not exported is ABSENT, never 0
+EMISSION_PROM = ('dero_emission_audit_alerts_total', 'dero_emission_audit_consistent',
+                 'dero_emission_audit_verified_heights', 'dero_emission_audit_errors_total',
+                 'dero_emission_audit_blocks_total')
+_PROM_RX = re.compile(r'^(dero_emission_audit_[a-z_]+)(\{verdict="([^"]*)"\})?\s+(\S+)\s*$')
+
+
+def parse_emission_prom(text):
+    """{family: value} and {'blocks_total_by_verdict': {verdict: n}} from derod /metrics text; a family that is not in
+    the text is not in the result (absent is not 0). Pure."""
+    out, by = {}, {}
+    for l in (text or '').splitlines():
+        m = _PROM_RX.match(l)
+        if not m:
+            continue
+        try:
+            v = float(m.group(4))
+        except ValueError:
+            continue
+        v = int(v) if v.is_integer() else v
+        if m.group(3) is not None:
+            by[m.group(3)] = v
+            out[m.group(1)] = out.get(m.group(1), 0) + v
+        else:
+            out[m.group(1)] = v
+    if by:
+        out['blocks_total_by_verdict'] = dict(sorted(by.items()))
+    return out
+
+
+def _int(x):
+    return x if isinstance(x, int) and not isinstance(x, bool) else None
+
+
+def live_checks(info, audit, integ, calc, prom=None):
+    """(checks, ok) — pure; the KAT feeds forged readings.
+    r35 (B337, FX35-02): S0 is the published-supply IDENTITY (GetInfo.total_supply is CalcSupply: it reads the same on
+    an inflated chain, so it proves only that this build's formula is the tree's); S1 is the falsifiable one: the
+    emission the auditor saw CREDITED (issued_emission, the coinbase payouts it proved in the balance tree) against the
+    formula recomputed HERE from the tree's own constants over the audited segment. S2 FAILS when segment_to is
+    missing (it used to be skipped), S3 needs the core fields present in both RPCs, S5 is the auditor's health (enabled,
+    audited > 0, alerts 0, consistent, issued = formula, every payee explained, no gaps) and S6 (B339) needs the
+    auditor's /metrics families exported (absent is not 0)."""
     out = []
+    audit, info = audit or {}, info or {}
     h = int(info.get('height') or 0)
     want = calc(h) // 100000
-    out.append(('S1 GetInfo.total_supply is the formula', info.get('total_supply') == want,
+    out.append(('S0 GetInfo.total_supply is the formula (identity: cannot detect inflation)', info.get('total_supply') == want,
                 f'height {h}: total_supply {info.get("total_supply")} vs CalcSupply(h)/100000 = {want}'))
-    st = audit.get('segment_to')
-    if isinstance(st, int):
+    sf, st = _int(audit.get('segment_from')), _int(audit.get('segment_to'))
+    vh, uh, iss = _int(audit.get('verified_heights')), _int(audit.get('unverified_heights')), _int(audit.get('issued_emission'))
+    if sf and st and st >= sf and vh is not None and uh is not None and iss is not None:
+        hf, span = calc(st) - calc(sf - 1), st - sf + 1
+        full = uh == 0 and vh == span
+        s1 = (iss == hf) if full else (vh + uh == span and iss <= hf)
+        out.append(('S1 credited emission == formula recomputed here over the audited segment', s1,
+                    f'segment {sf}..{st} ({span} heights, verified {vh}, unverified {uh}): issued_emission {iss} vs '
+                    f'CalcSupply({st}) - CalcSupply({sf - 1}) = {hf}' + ('' if full else ' (partial: issued <= formula)')))
+    else:
+        out.append(('S1 credited emission == formula recomputed here over the audited segment', False,
+                    f'cannot judge: segment_from {audit.get("segment_from")}, segment_to {audit.get("segment_to")}, '
+                    f'verified_heights {audit.get("verified_heights")}, unverified_heights {audit.get("unverified_heights")}, '
+                    f'issued_emission {audit.get("issued_emission")} (absent is not 0)'))
+    if st:
         out.append(('S2 auditor formula_supply == CalcSupply(segment_to)', audit.get('formula_supply') == calc(st),
                     f'segment_to {st}: formula_supply {audit.get("formula_supply")} vs {calc(st)}'))
+    else:
+        out.append(('S2 auditor formula_supply == CalcSupply(segment_to)', False,
+                    f'segment_to missing ({audit.get("segment_to")!r}): the auditor published no segment'))
     em = (integ or {}).get('emission') or {}
     diff = [k for k in SHARED_EMISSION if k in audit and k in em and audit[k] != em[k]]
     miss = [k for k in SHARED_EMISSION if k in audit and k not in em]
-    out.append(('S3 GetMonetaryIntegrity.emission agrees with GetEmissionAudit', not diff and not miss,
-                'disagree: ' + ', '.join(f'{k} audit={audit[k]} integrity={em[k]}' for k in diff)
-                + (f'; integrity lacks {miss}' if miss else '') if (diff or miss) else
-                f'{len([k for k in SHARED_EMISSION if k in audit])} shared fields equal'))
+    need = [k for k in REQUIRED_SHARED if k not in audit or k not in em]
+    out.append(('S3 GetMonetaryIntegrity.emission agrees with GetEmissionAudit', not diff and not miss and not need,
+                ('disagree: ' + ', '.join(f'{k} audit={audit[k]} integrity={em[k]}' for k in diff)
+                 + (f'; integrity lacks {miss}' if miss else '') + (f'; required field(s) absent {need}' if need else ''))
+                if (diff or miss or need) else f'{len([k for k in SHARED_EMISSION if k in audit])} shared fields equal'))
     hx = (integ or {}).get('hf3_exemption') or {}
     out.append(('S4 HF3 exemption window closed', hx.get('window_closed') is True and hx.get('all_below_hf3') is True,
                 f'entries {hx.get("entries")}, heights {hx.get("min_height")}..{hx.get("max_height")} < hf3 '
                 f'{hx.get("hf3_height")}, last_includable {hx.get("last_includable_height")}, chain {hx.get("chain_height")}, '
                 f'window_closed {hx.get("window_closed")}'))
+    sick = []
+    if audit.get('enabled') is not True:
+        sick.append(f'enabled {audit.get("enabled")}')
+    if not (_int(audit.get('audited')) or 0) > 0:
+        sick.append(f'audited {audit.get("audited")}')
+    if _int(audit.get('alerts')) != 0:
+        sick.append(f'alerts {audit.get("alerts")}')
+    if audit.get('emission_consistent') is not True:
+        sick.append(f'emission_consistent {audit.get("emission_consistent")}')
+    if audit.get('issued_matches_formula') is not True:
+        sick.append(f'issued_matches_formula {audit.get("issued_matches_formula")}')
+    if _int(audit.get('payees')) is None or audit.get('payees_explained') != audit.get('payees'):
+        sick.append(f'payees_explained {audit.get("payees_explained")} of payees {audit.get("payees")}')
+    if _int(audit.get('gaps')) != 0:
+        sick.append(f'gaps {audit.get("gaps")}')
+    out.append(('S5 emission auditor healthy', not sick,
+                '; '.join(sick) if sick else f'enabled, audited {audit.get("audited")}, alerts 0, consistent, issued = formula, '
+                f'payees_explained {audit.get("payees_explained")} = payees, gaps 0'))
+    pr = prom if isinstance(prom, dict) else {}
+    absent = [k for k in EMISSION_PROM if k not in pr]
+    out.append(('S6 emission auditor /metrics exported (absent is not 0)', prom is not None and not absent,
+                'no /metrics reading' if prom is None else (f'absent: {absent}' if absent else
+                f'alerts {pr["dero_emission_audit_alerts_total"]} of {pr["dero_emission_audit_blocks_total"]} audited '
+                f'(verified_heights {pr["dero_emission_audit_verified_heights"]}, errors {pr["dero_emission_audit_errors_total"]}, '
+                f'by verdict {pr.get("blocks_total_by_verdict")})')))
     return out, all(ok for _, ok, _ in out)
 
 
-def run_live(root=ROOT, get=rpc):
+def fetch_metrics(url=RPC.replace('/json_rpc', '/metrics'), timeout=15):
+    """derod /metrics, one read-only GET (the same port as the RPC)."""
+    with urllib.request.urlopen(urllib.request.Request(url, method='GET'), timeout=timeout) as r:
+        return r.read().decode(errors='replace')
+
+
+def run_live(root=ROOT, get=rpc, metrics=fetch_metrics):
     calc, consts = supply_formula(root)
     when = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     info, audit, integ = get('DERO.GetInfo'), get('DERO.GetEmissionAudit'), get('DERO.GetMonetaryIntegrity')
-    checks, ok = live_checks(info, audit, integ, calc)
+    try:
+        prom = parse_emission_prom(metrics())
+    except Exception:                                                # noqa: BLE001 — no reading: S6 FAILS, said so
+        prom = None
+    checks, ok = live_checks(info, audit, integ, calc, prom)
+    sf, st = audit.get('segment_from'), audit.get('segment_to')
     em = (integ or {}).get('emission') or {}
     hx = (integ or {}).get('hf3_exemption') or {}
     lines = [f'disclosure_track live read {when} (read-only RPC 127.0.0.1:10102, Content-Type: application/json)',
@@ -597,6 +745,20 @@ def run_live(root=ROOT, get=rpc):
              f'getinfo.total_supply {info.get("total_supply")}',
              f'calcsupply.recomputed {calc(int(info.get("height") or 0))} (consts {json.dumps(consts["src"], sort_keys=True)})']
     lines += [f'audit.{k} {audit.get(k)}' for k in SHARED_EMISSION if k in audit]
+    # r35 (B339): the denominators, so 'alerts 0' is read against what was audited (absent is printed as absent)
+    lines += [f'audit.{k} {audit[k] if k in audit else "absent"}' for k in ('verified_heights', 'unverified_heights',
+                                                                           'deep_rewinds', 'last_error')]
+    vd = audit.get('verdicts')
+    lines += ([f'audit.verdicts.{k} {v}' for k, v in sorted(vd.items())] if isinstance(vd, dict) else ['audit.verdicts absent'])
+    if isinstance(sf, int) and isinstance(st, int) and st >= sf:
+        lines.append(f'independent.formula_emission {calc(st) - calc(sf - 1)} (CalcSupply({st}) - CalcSupply({sf - 1}), '
+                     f'recomputed here)')
+    if prom is None:
+        lines.append('metrics.emission unreadable')
+    else:
+        lines += [f'metrics.{k} {prom[k] if k in prom else "absent"}' for k in EMISSION_PROM]
+        lines += [f'metrics.dero_emission_audit_blocks_total{{verdict="{k}"}} {v}'
+                  for k, v in (prom.get('blocks_total_by_verdict') or {}).items()]
     lines += [f'integrity.emission.{k} {em.get(k)}' for k in SHARED_EMISSION if k in em]
     lines += [f'integrity.hf3_exemption.{k} {hx.get(k)}' for k in ('entries', 'min_height', 'max_height', 'hf3_height',
                                                                    'all_below_hf3', 'tx_parity_true', 'parity_true',
@@ -982,7 +1144,8 @@ def main(argv=None):
         rep['snapshot'] = write_snapshot(track, rep, legacy)
     print(f"disclosure track {'PASS' if rep['ok'] else 'FAIL'} ({rep['rev']}): {rep['claims']} claims, {rep['facts']} facts, "
           f"{rep['fixes']} fixes; anchors {rep['anchors']} {rep['anchor_status']}; drift {len(rep['drift'])}; "
-          f"lint {len(rep['lint_hits'])}; legacy lint {len(rep['legacy_lint'])}; model {'current' if rep['model_current'] else 'STALE'}")
+          f"lint {len(rep['lint_hits'])}; legacy lint {len(rep['legacy_lint'])}; model {'current' if rep['model_current'] else 'STALE'}; "
+          f"classes {' '.join(f'{k}={v}' for k, v in (rep.get('classes') or {}).items()) or 'none'}")
     for d in rep['drift']:
         print(f"  DRIFT {d['file']}:{d['line']} -> :{d['now']} ({d['where']})")
     for w in rep['why']:

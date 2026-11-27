@@ -421,9 +421,14 @@
     <div id="proof-result-container">
     {{if .info.Proof_amount}}
     <div class="proof-result proof-result-success">
-        <div class="proof-result-title">✓ Proof Verified Successfully</div>
+        <div class="proof-result-title">Proof matches a commitment of this transaction (amount NOT authenticated)</div>
         <div style="color: #fff; margin-top: 0.75rem;">
-            <strong>{{.info.Proof_address}}</strong> received <strong style="color: #4ade80;">{{.info.Proof_amount}} DERO</strong>
+            The proof names <strong>{{.info.Proof_address}}</strong> and claims <strong>{{.info.Proof_amount}} DERO</strong>.
+        </div>
+        <div id="proof-amount-disclaimer" style="color: #fbbf24; margin-top: 0.75rem;">
+            This page cannot authenticate the amount: a proof for this transaction can be restated to show any amount and
+            still pass this check. Only the receiving wallet can authenticate it (dero-wallet-cli
+            <code>verify_payment_proof &lt;proof&gt; &lt;txid&gt;</code>, or the wallet RPC method <code>VerifyPaymentProof</code>).
         </div>
         {{if .info.Proof_Payload}}
         <div style="margin-top: 1rem; padding: 1rem; background: rgba(0,0,0,0.3); border-radius: 6px;">

@@ -123,13 +123,10 @@ func (connection *Connection) update(common *Common_Struct) {
 	connection.state_mu.Unlock()
 
 	// parse delivered peer list as grey list
-	if len(common.PeerList) > 1 {
+	// r35 (B351): at most one list per connection per PEERLIST_MIN_INTERVAL, admitted in one batch (diversity.go)
+	if len(common.PeerList) > 1 && connection.peerlist_allowed(time.Now()) {
 		connection.logger.V(4).Info("Peer provides peers", "count", len(common.PeerList))
-		for i := range common.PeerList {
-			if i < 31 {
-				peer_add_gossip(common.PeerList[i].Addr, Address(connection))
-			}
-		}
+		gossip_list(common.PeerList, 31, Address(connection))
 	}
 }
 

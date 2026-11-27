@@ -26,11 +26,11 @@ import "bufio"
 import "strings"
 import "strconv"
 import "sync"
+import "sync/atomic"
 import "runtime"
 import "runtime/debug"
 import "math/big"
 import "os/signal"
-import "syscall"
 
 //import "crypto/sha1"
 import "encoding/hex"
@@ -50,6 +50,7 @@ import "github.com/deroproject/derohe/p2p"
 import "github.com/deroproject/derohe/glue/txpolicy"
 import "github.com/deroproject/derohe/globals"
 import "github.com/deroproject/derohe/glue/dvmobs"
+import "github.com/deroproject/derohe/glue/dvmscreen"
 import "github.com/deroproject/derohe/block"
 import "github.com/deroproject/derohe/transaction"
 import "github.com/deroproject/derohe/config"
@@ -123,7 +124,9 @@ func close_once(once *sync.Once, ch chan bool) {
 // P2P_Shutdown's peers/bans/first-relay saves or chain.Shutdown. Closing the console makes Readline return io.EOF;
 // readline_loop then waits for Exit_In_Progress (already closed) and main runs the ordered shutdown.
 // exit_signals are the signals main hands to exit_on_signal (a variable so a test pins SIGTERM, verifier OBS-06).
-var exit_signals = []os.Signal{os.Interrupt, syscall.SIGTERM}
+// r35 (B366, CMD-02): SIGHUP too, unless ignored at start (derod_exit_signals, lifecycle_r35.go): closing the
+// terminal of the tty-attached node killed it by SIGHUP's default action, with no ordered shutdown.
+var exit_signals = derod_exit_signals(signal.Ignored)
 
 func exit_on_signal(sigs <-chan os.Signal, console io.Closer, request func()) {
 	for sig := range sigs {
@@ -219,6 +222,7 @@ func apply_contention_profiling(getenv func(string) string) (mutex_fraction, blo
 }
 
 func main() {
+	refuse_big_endian() // R35 GL35-05: a big-endian build computes a different PoW hash
 	runtime.MemProfileRate = mem_profile_rate(os.Getenv("DERO_MEMPROFILE_RATE"))
 	apply_contention_profiling(os.Getenv)
 	var err error
@@ -226,7 +230,7 @@ func main() {
 
 	if err != nil {
 		fmt.Printf("Error while parsing options err: %s\n", err)
-		return
+		os.Exit(1) // r35 B365: a start-up failure is a non-zero exit (docopt exits 1 itself for a bad flag)
 	}
 
 	// We need to initialize readline first, so it changes stderr to ansi processor on windows
@@ -234,7 +238,7 @@ func main() {
 	l, err := readline.NewEx(&readline.Config{
 		//Prompt:          "\033[92mDERO:\033[32m»\033[0m",
 		Prompt:          "\033[92mDERO:\033[32m>>>\033[0m ",
-		HistoryFile:     filepath.Join(os.TempDir(), "derod_readline.tmp"),
+		HistoryFile:     "", // r35 B366: set under the datadir once it is known (console_history_file), not in TempDir
 		AutoComplete:    completer,
 		InterruptPrompt: "^C",
 		EOFPrompt:       "exit",
@@ -244,7 +248,7 @@ func main() {
 	})
 	if err != nil {
 		fmt.Printf("Error starting readline err: %s\n", err)
-		return
+		os.Exit(1)
 	}
 	defer l.Close()
 
@@ -271,12 +275,23 @@ func main() {
 	logger.Info("Copyright 2017-2021 DERO Project. All rights reserved.")
 	logger.Info("", "OS", runtime.GOOS, "ARCH", runtime.GOARCH, "GOMAXPROCS", runtime.GOMAXPROCS(0))
 	logger.Info("", "Version", config.Version.String())
-	report_consensus_env_overrides() // r27 (config): an environment variable must not move a consensus parameter unseen
-	refuse_on_consensus_env_overrides(os.Exit)
-
 	logger.V(1).Info("", "Arguments", globals.Arguments)
 
 	globals.Initialize() // setup network and proxy
+
+	// r35 (B367, GL35-03): after Initialize (InitNetwork), so the check knows the network: a testnet node may run with
+	// TESTNET_* (the documented low-difficulty recipe); mainnet still refuses every override.
+	report_consensus_env_overrides() // r27 (config): an environment variable must not move a consensus parameter unseen
+	refuse_on_consensus_env_overrides(os.Exit, globals.IsMainnet())
+	// r35 (B365, CMD-01): a bind flag that does not resolve stops derod before the chain is opened
+	if err := check_bind_flags(globals.Arguments, globals.IsMainnet(), globals.Config.GETWORK_Default_Port); err != nil {
+		startup_failed(err, "refusing to start")
+	}
+	if hist, err := console_history_file(globals.GetDataDirectory()); err != nil {
+		logger.Error(err, "console history disabled")
+	} else {
+		l.Operation.SetHistoryPath(hist)
+	}
 
 	logger.V(0).Info("", "MODE", globals.Config.Name)
 	warn_testnet_getwork_default(globals.Arguments, globals.IsMainnet()) // r34 W34-11 (testnet_r34.go)
@@ -297,11 +312,11 @@ func main() {
 	if _, ok := globals.Arguments["--prune-history"]; ok && globals.Arguments["--prune-history"] != nil { // user specified a limit, use it if possible
 		i, err := strconv.ParseInt(globals.Arguments["--prune-history"].(string), 10, 64)
 		if err != nil {
-			logger.Error(err, "error Parsing --prune-history ")
+			startup_failed(err, "error Parsing --prune-history ")
 			return
 		} else {
 			if i <= 1 {
-				logger.Error(fmt.Errorf("--prune-history should be positive and more than 1"), "invalid argument")
+				startup_failed(fmt.Errorf("--prune-history should be positive and more than 1"), "invalid argument")
 				return
 			} else {
 				prune_topo = i
@@ -311,11 +326,11 @@ func main() {
 
 		if err := prune_preflight(globals.GetDataDirectory(), func(p string) uint64 { return metrics.NewDiskUsage(p).Available() },
 			blockchain.DirSize); err != nil { // r21: refuse before anything is touched (prune_preflight.go)
-			logger.Error(err, "not pruning")
+			startup_failed(err, "not pruning")
 			return
 		}
 		if err := blockchain.Prune_Blockchain(prune_topo); err != nil {
-			logger.Error(err, "Error pruning blockchain ")
+			startup_failed(err, "Error pruning blockchain ")
 			return
 		} else {
 			logger.Info("blockchain pruning successful")
@@ -339,7 +354,7 @@ func main() {
 	chain, err := blockchain.Blockchain_Start(params)
 	globals.Logger = core_logger // every other package keeps the plain logger
 	if err != nil {
-		logger.Error(err, "Error starting blockchain")
+		startup_failed(err, "Error starting blockchain")
 		return
 	}
 
@@ -348,6 +363,8 @@ func main() {
 	// r24: node-local mempool admission policy (glue/txpolicy): identical bytes verified once, known-invalid bytes
 	// refused without re-verification, pool capped at POOL_CAP_BLOCKS block templates with fee-rate eviction
 	txpolicy.Attach(chain.Mempool, 0)
+	// r35 (B347, GT-B149): SC installs/calls carrying a DVM resource-bound hazard are not pooled, relayed or templated
+	dvmscreen.Attach(sc_code_lookup(chain))
 	txpolicy.SetMinedSource(derodrpc.RecentlyMined) // mined txs stay pooled until HouseKeeping (recent_mined.go)
 	// r24 verify-txpool: never evict a tx a mining job's template carries (template_txs.go)
 	txpolicy.SetProtectedSource(derodrpc.TemplateTxs)
@@ -365,8 +382,17 @@ func main() {
 		derodrpc.SetTxResultCache(true)
 		logger.Info("GetTransaction result cache enabled (--rpc-tx-cache)")
 	}
-	rpcserver, _ := derodrpc.RPCServer_Start(params)
+	rpcserver, err := derodrpc.RPCServer_Start(params)
+	if err != nil { // r35 B365 (CMD-01): the RPC port is bound synchronously; a failure is an ordered exit 1
+		logger.Error(err, "RPC server cannot start")
+		fmt.Fprintf(os.Stderr, "derod: RPC server cannot start: %v\n", err)
+		p2p.P2P_Shutdown()
+		chain.Shutdown()
+		exit_process(1)
+		return
+	}
 
+	derodrpc.GetworkFailed = func(err error) { fail_after_shutdown(err, "GETWORK server cannot start", l) }
 	go derodrpc.Getwork_server()
 
 	// setup function pointers
@@ -485,7 +511,7 @@ func main() {
 					last_peer_count = peer_count
 					last_mempool_tx_count = mempool_tx_count
 					last_regpool_tx_count = regpool_tx_count
-					last_topo_height = best_topo_height
+					last_topo_height = topo_height // r35 (CMD-12): was best_topo_height, compared against topo_height
 				}
 			}()
 			time.Sleep(1 * time.Second)
@@ -523,6 +549,10 @@ func main() {
 		logger.Info("Exit in Progress, Please wait.", "active subsystems", globals.Subsystem_Active)
 		time.Sleep(1000 * time.Millisecond)
 	}
+	if code := atomic.LoadInt32(&exit_status); code != 0 {
+		logger.Info("exiting with failure status", "status", code)
+		exit_process(int(code))
+	}
 }
 
 func readline_loop(l *readline.Instance, chain *blockchain.Blockchain, logger logr.Logger) (err error) {
@@ -546,6 +576,7 @@ restart_loop:
 		if err == readline.ErrInterrupt {
 			if len(line) == 0 {
 				logger.Info("Ctrl-C received, Exit in progress")
+				request_exit() // r35 (B366, CMD-12): the status goroutine and every <-Exit_In_Progress waiter stop too
 				return nil
 			} else {
 				continue
@@ -566,17 +597,25 @@ restart_loop:
 
 		case command == "profile": // writes cpu and memory profile
 			// TODO enable profile over http rpc to enable better testing/tracking
-			cpufile, err := os.Create(filepath.Join(globals.GetDataDirectory(), "cpuprofile.prof"))
+			// r35 (B366, CMD-11): 0600 and no symlink (create_private_file), a second profile is refused (it truncated
+			// the file the running profile writes), and the file is closed when the profile stops
+			if cpu_profile_file != nil {
+				logger.Info("CPU profiling is already running; it is written when derod exits")
+				continue
+			}
+			cpufile, err := create_private_file(filepath.Join(globals.GetDataDirectory(), "cpuprofile.prof"))
 			if err != nil {
 				logger.Error(err, "Could not start cpu profiling.")
 				continue
 			}
 			if err := pprof.StartCPUProfile(cpufile); err != nil {
+				cpufile.Close()
 				logger.Error(err, "could not start CPU profile")
 				continue
 			}
+			cpu_profile_file = cpufile
 			logger.Info("CPU profiling will be available after program exits.", "path", filepath.Join(globals.GetDataDirectory(), "cpuprofile.prof"))
-			defer pprof.StopCPUProfile()
+			defer stop_cpu_profile()
 
 			/*
 				        	memoryfile,err := os.Create(filepath.Join(globals.GetDataDirectory(), "memoryprofile.prof"))
@@ -773,12 +812,17 @@ restart_loop:
 
 			cbl_bytes := p2p.Convert_CBL_TO_P2PCBL(cbl, true)
 
-			if err := write_private_file(fmt.Sprintf("/tmp/%s.block", hash), cbl_bytes); err != nil {
+			path, err := console_file(fmt.Sprintf("%s.block", hash)) // r35 (B366, CMD-11): <datadir>/console, not /tmp
+			if err != nil {
+				fmt.Printf("err writing block %s\n", err)
+				continue
+			}
+			if err := write_private_file(path, cbl_bytes); err != nil {
 				fmt.Printf("err writing block %s\n", err)
 				continue
 			}
 
-			fmt.Printf("successfully exported block to %s\n", fmt.Sprintf("/tmp/%s.block", hash))
+			fmt.Printf("successfully exported block to %s\n", path)
 
 		case command == "block_import":
 			var hash crypto.Hash
@@ -797,7 +841,12 @@ restart_loop:
 
 			var cbl *block.Complete_Block
 
-			if block_data, err := os.ReadFile(fmt.Sprintf("/tmp/%s.block", hash)); err == nil {
+			path, err := console_file(fmt.Sprintf("%s.block", hash)) // r35 (B366, CMD-11): <datadir>/console, not /tmp
+			if err != nil {
+				fmt.Printf("err reading block %s\n", err)
+				continue
+			}
+			if block_data, err := os.ReadFile(path); err == nil {
 
 				cbl = p2p.Convert_P2PCBL_TO_CBL(block_data)
 			} else {
@@ -1119,30 +1168,27 @@ restart_loop:
 				continue
 			}
 
-			logger.Info("Writing block chain graph dot format  /tmp/graph.dot\n", "start", start, "stop", stop)
-			WriteBlockChainTree(chain, "/tmp/graph.dot", start, stop)
+			path, err := console_file("graph.dot") // r35 (B366, CMD-11): <datadir>/console, not /tmp
+			if err != nil {
+				logger.Error(err, "cannot write the graph")
+				continue
+			}
+			logger.Info("Writing block chain graph dot format", "path", path, "start", start, "stop", stop)
+			WriteBlockChainTree(chain, path, start, stop)
 
 		case command == "pop":
-			switch len(line_parts) {
-			case 1:
-				chain.Rewind_Chain(1)
-			case 2:
-				pop_count := 0
-				if s, err := strconv.Atoi(line_parts[1]); err == nil {
-					pop_count = s
-
-					if chain.Rewind_Chain(int(pop_count)) {
-						logger.Info("Rewind successful")
-					} else {
-						logger.Error(fmt.Errorf("Rewind failed"), "")
-					}
-
-				} else {
-					logger.Error(fmt.Errorf("POP needs argument n to pop this many blocks from the top"), "")
-				}
-
-			default:
-				logger.Error(fmt.Errorf("POP needs argument n to pop this many blocks from the top"), "")
+			// r35 (B366, CMD-04): guarded in the console; Rewind_Chain (blockchain/) is unchanged
+			tip_age := time.Since(time.UnixMilli(int64(chain.Load_Block_Timestamp(chain.Get_Top_ID()))))
+			pop_count, err := pop_request(line_parts[1:], tip_age)
+			if err != nil {
+				logger.Error(err, "")
+				continue
+			}
+			logger.Info("pop requested", "blocks", pop_count, "tip_age", tip_age.Round(time.Second).String())
+			if chain.Rewind_Chain(pop_count) {
+				logger.Info("Rewind successful")
+			} else {
+				logger.Error(fmt.Errorf("Rewind failed"), "")
 			}
 
 		case command == "gc":
@@ -1185,11 +1231,14 @@ restart_loop:
 				break
 			}
 
-			err := p2p.UnBan_Address(line_parts[1])
+			// r35 (B352): print the key actually removed, and any subnet ban that still covers the address
+			removed, still, err := p2p.UnBan_Address_Key(line_parts[1])
 			if err != nil {
-				fmt.Printf("err unbanning %s, err = %s", line_parts[1], err)
+				fmt.Printf("err unbanning %s, err = %s\n", line_parts[1], err)
+			} else if len(still) > 0 {
+				fmt.Printf("unbanned %s (removed %s), but it is still inside banned subnet(s) %v\n", line_parts[1], removed, still)
 			} else {
-				fmt.Printf("unbann %s successful", line_parts[1])
+				fmt.Printf("unbann %s successful (removed %s)\n", line_parts[1], removed)
 			}
 
 		case command == "bans":
@@ -1314,12 +1363,12 @@ func usage(w io.Writer) {
 	io.WriteString(w, "\t\033[1mhelp\033[0m\t\t\tthis help\n")
 	io.WriteString(w, "\t\033[1mban\033[0m\t\t\tBan specific ip from making any connections, ban <ip> [seconds]\n")
 	io.WriteString(w, "\t\033[1mbans\033[0m\t\t\tPrint current ban list\n")
-	io.WriteString(w, "\t\033[1mblock_export\033[0m\t\tExport a block to /tmp, block_export <block_hash>\n")
-	io.WriteString(w, "\t\033[1mblock_import\033[0m\t\tImport a block from /tmp, block_import <block_hash>\n")
+	io.WriteString(w, "\t\033[1mblock_export\033[0m\t\tExport a block to <datadir>/console, block_export <block_hash>\n")
+	io.WriteString(w, "\t\033[1mblock_import\033[0m\t\tImport a block from <datadir>/console, block_import <block_hash>\n")
 	io.WriteString(w, "\t\033[1mdiff\033[0m\t\t\tShow difficulty\n")
 	io.WriteString(w, "\t\033[1mfix\033[0m\t\t\tRun corruption repair on the topo store\n")
 	io.WriteString(w, "\t\033[1mgc\033[0m\t\t\tTrigger garbage collection\n")
-	io.WriteString(w, "\t\033[1mgraph\033[0m\t\t\tWrite block chain graph to /tmp/graph.dot, graph <start_height> <end_height>\n")
+	io.WriteString(w, "\t\033[1mgraph\033[0m\t\t\tWrite block chain graph to <datadir>/console/graph.dot, graph <start_height> <end_height>\n")
 	io.WriteString(w, "\t\033[1mheap\033[0m\t\t\tWrite heap dump to file, heap <filename>\n")
 	io.WriteString(w, "\t\033[1mmempool_delete_tx\033[0m\t\tDelete specific tx from mempool\n")
 	io.WriteString(w, "\t\033[1mmempool_dump\033[0m\t\tDump mempool transactions to disk\n")
@@ -1327,7 +1376,7 @@ func usage(w io.Writer) {
 	io.WriteString(w, "\t\033[1mmempool_print\033[0m\t\tPrint mempool contents\n")
 	io.WriteString(w, "\t\033[1mparse_block\033[0m\t\tParse and print a block given in hex, parse_block <hex>\n")
 	io.WriteString(w, "\t\033[1mpeer_list\033[0m\t\tPrint peer list\n")
-	io.WriteString(w, "\t\033[1mpop\033[0m\t\t\tPop n blocks from the top of the chain, pop [n]\n")
+	io.WriteString(w, "\t\033[1mpop\033[0m\t\t\tPop n blocks from the top of the chain, pop [n] (refused on a fresh tip unless --i-know-the-node-is-healthy)\n")
 	io.WriteString(w, "\t\033[1mprint_bc\033[0m\t\tPrint blockchain info in a given blocks range, print_bc <begin_height> <end_height>\n")
 	io.WriteString(w, "\t\033[1mprint_block\033[0m\t\tPrint block, print_block <block_hash> or <block_height>\n")
 	io.WriteString(w, "\t\033[1mprint_tx\033[0m\t\tPrint transaction, print_tx <transaction_hash>\n")

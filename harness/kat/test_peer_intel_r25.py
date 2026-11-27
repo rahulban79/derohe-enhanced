@@ -289,7 +289,7 @@ MUTATIONS = [
     ('PI24', PI, "        return ps.entry(k) if '/' in str(k) else ps.peer(k)", "        return str(k)", 'an offender scope is written raw'),
     ('PI24', PI, "'source': next((x for x in [((cap.get('ban_reasons.json') or {}).get(k) or {}).get('source')] if x and REASON_RX.match(str(x))), None)})", "'source': None})", 'ban sources are not read from the sidecar'),
     ('PI25', 'intel/log_intel.py', "    report = privacy_scrub(report)                                       # r25 (B71): no peer address in the snapshot\n", "", 'log_intel writes raw peer addresses (B71)'),
-    ('PI25', 'miners/mine_triage.py', "    return privkit.pseudonymise_obj(snap, salt or privkit.load_salt())", "    return snap", 'the triage snapshot keeps raw peer addresses (B71)'),
+    ('PI25', 'miners/mine_triage.py', "    return pseud_addresses(privkit.pseudonymise_obj(snap, salt), salt)", "    return snap", 'the triage snapshot keeps raw peer addresses (B71)'),   # R35 B343 anchor
 ]
 
 

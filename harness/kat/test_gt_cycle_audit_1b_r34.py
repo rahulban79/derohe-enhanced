@@ -19,7 +19,7 @@ Planted defects (each must be caught by an assertion; a crash is INVALID, never 
 
   python3 -I harness/kat/test_gt_cycle_audit_1b_r34.py      exit 0 all pass · 1 a KAT failed or a planted defect survived
 """
-import importlib.util, sys, types
+import contextlib, importlib.util, sys, types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -76,7 +76,8 @@ def kats(m):
     if b5:                                      # behaviour: a refused Enter is logged, not raised
         i = full.index('    def enter_or_log(')
         j = full.index('    def par(self, jobs):')
-        ns = {'arg_u': lambda k, v: (k, v), 'arg_s': lambda k, v: (k, v)}
+        ns = {'arg_u': lambda k, v: (k, v), 'arg_s': lambda k, v: (k, v),
+              'action_scope': lambda *a, **k: contextlib.nullcontext()}      # R35 GT-B138: enter_or_log scopes its Enter
         exec('class C:\n' + full[i:j], ns)
         c = ns['C']()
         evs = []

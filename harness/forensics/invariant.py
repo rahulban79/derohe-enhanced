@@ -134,8 +134,15 @@ def check(path, root=ROOT):
     old = json.loads(Path(path).read_text())
     now = read_anchors(root)
     rec = old['Q-CS2']['anchors']
-    return [f'{a["id"]}: recorded {a["anchor"]} now {b["anchor"]}' for a, b in zip(rec, now) if a['anchor'] != b['anchor']] + (
-        ['anchor count changed'] if len(rec) != len(now) else [])
+    # R35 wave 2: the evidence is the quote in its file. A quote that only moved to another line of the SAME file still
+    # re-reads (an edit above it, e.g. walletapi/daemon_communication.go:573 -> :594 by B302); a quote that vanished,
+    # or an anchor now in another file, is a change.
+    def moved_only(a, b):
+        fa, _, la = str(a['anchor']).rpartition(':')
+        fb, _, lb = str(b['anchor']).rpartition(':')
+        return b.get('ok') is True and fa == fb and la.isdigit() and lb.isdigit()
+    return [f'{a["id"]}: recorded {a["anchor"]} now {b["anchor"]}' for a, b in zip(rec, now)
+            if a['anchor'] != b['anchor'] and not moved_only(a, b)] + (['anchor count changed'] if len(rec) != len(now) else [])
 
 
 def main(argv=None):

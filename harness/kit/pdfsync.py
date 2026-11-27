@@ -179,8 +179,15 @@ def chrome_print(print_html, out_pdf, profile, chrome=None, offline=False):
     return rc
 
 
+TOOL_TIMEOUT_S = 600.0        # R35 (B371, HK-09): one print-recipe tool run (pdfscrub / privacy checks)
+
+
 def _tool(rel, *args):
-    r = subprocess.run([PY, '-I', str(TOOLS / rel), *map(str, args)], capture_output=True, text=True)
+    try:
+        r = subprocess.run([PY, '-I', str(TOOLS / rel), *map(str, args)], capture_output=True, text=True, errors='replace',
+                           timeout=TOOL_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return 124, f'HUNG: {rel} did not finish within {TOOL_TIMEOUT_S:g} s'
     return r.returncode, ((r.stdout + r.stderr).strip().splitlines() or [''])[-1][:200]
 
 

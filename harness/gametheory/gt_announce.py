@@ -24,6 +24,10 @@ KAT: harness/kat/test_gt_outside_r34.py (OA1-OA6, planted defects).
 """
 import glob, hashlib, json, re, sys
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+import privkit  # noqa: E402  (R35 B375 FX-GT-11: the shared privacy recogniser)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 RT = 'harness/runtime'
@@ -32,7 +36,7 @@ OUT = f'{RT}/gt_announce_mainnet.json'
 RFT = 'artifacts/dero-game-theory-rft.md'
 KEY_MAX, VALUE_MAX = 32, 512
 FORWARD_RX = re.compile(r'\b(?:APY|APR|expected|projected|projection|guarantee[ds]?|per year|annual(?:ised|ized)?)\b', re.I)
-PRIV_RX = (re.compile(r'(?<![0-9a-fA-F])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{66})(?![0-9a-fA-F])'), re.compile(r'\bde[rt]o1[0-9a-z]{50,}'),
+PRIV_RX = (privkit.HEX_KEY_RX, privkit.ADDR_RX,
            re.compile(r'/Users/|/home/\w|/private/(?:tmp|var)|(?<![\w/])~/'))
 
 
@@ -62,6 +66,28 @@ def audit_rows(text):
     return sum(1 for s in st if s.startswith('FIXED')), len(st)
 
 
+def k1_span(omv, K1):
+    """R35 GT-B154 (R35-GT29): the heights K1 covers: the envelope of the run spans (from_h..upto_h) of K1's round in
+    gt_omv_mainnet.json `runs` (K1's `blocks` is their union). Without run spans the figure is a point at the measured
+    height (aggregate false, cited 'at height'), never a single-point range dressed as a span. Pure."""
+    rs = [r for r in omv.get('runs') or [] if r.get('round') == K1.get('round') and r.get('from_h') is not None
+          and r.get('upto_h') is not None]
+    if not rs:
+        return {'from': int(omv['height']), 'upto': int(omv['height']), 'aggregate': False}
+    return {'from': min(int(r['from_h']) for r in rs), 'upto': max(int(r['upto_h']) for r in rs), 'aggregate': True}
+
+
+def outside_span(ext):
+    """R35 GT-B154: the outside counts cover every outside action recorded (their heights and claimed ranges) up to the
+    contracts' read height; none recorded -> a point at the read height (aggregate false). Pure."""
+    hs = [int(v) for x in ext.get('externals') or [] for a in x.get('actions') or [] for v in (a.get('height'), a.get('from_h'))
+          if v is not None]
+    h = int(ext['height'])
+    if not hs:
+        return {'from': h, 'upto': h, 'aggregate': False}
+    return {'from': min(hs + [h]), 'upto': h, 'aggregate': True}
+
+
 def figures(root):
     """{name: {text, record, from, upto}} from the records. Raises Missing."""
     pr = pool_records(root)
@@ -81,32 +107,48 @@ def figures(root):
         raise Missing(f'{RT}/gt_external_mainnet.json has no OR-7 / OR-8 field (run harness/gametheory/gt_external.py)')
     fx, tot = audit_rows((Path(root) / RFT).read_text())
     F = {}
+    def per_credit_text(rec):
+        # R35 GT-B140 (R35-GT15): the cost of one proof next to what a credit earns, so a reader sees the member's net
+        au = rec.get('audit') or {}
+        cr = sum(int(x) for x in (au.get('credits') or {}).values())
+        if not cr:
+            return ''
+        pa = sum(int(c.get('fee') or 0) for c in rec.get('calls') or []
+                 if str(c.get('entry', '')).startswith(('Prove', 'Stage', 'DropStage')) or c.get('entry') == 'Anchor')
+        cl = sum(int(x) for x in (rec.get('claims') or {}).values())
+        fp = int((au.get('provenance') or {}).get('Fp') or 0)
+        return (f'; per credit ({cr} credits): proof + anchor fees {round(pa / cr):,}, claims {round(cl / cr):,}, prover-fee '
+                f'refunds {round(fp / cr):,} atomic (net {round((cl + fp - pa) / cr):,}: proving cost more than it earned)'
+                if cl + fp < pa else
+                f'; per credit ({cr} credits): proof + anchor fees {round(pa / cr):,}, claims {round(cl / cr):,}, prover-fee '
+                f'refunds {round(fp / cr):,} atomic')
     F['pool'] = {'text': (f'pool epoch {p["epoch"]:,}: {a.get("proven", 0)} blocks proven inside the contract, every credit equal to the '
                           f'tagged miniblocks of those blocks (chain audit {"PASS" if a.get("ok") else "FAIL"}); one block proof cost '
-                          f'{min(fees):,}–{max(fees):,} atomic' if fees else 'no proof fee recorded'),
-                 'record': prel, 'from': int(rng[0]), 'upto': int(rng[1])}
+                          f'{min(fees):,}–{max(fees):,} atomic' if fees else 'no proof fee recorded') + per_credit_text(p),
+                 'record': prel, 'from': int(rng[0]), 'upto': int(rng[1]), 'aggregate': int(a.get('proven') or 0) > 1}
     F['epochs'] = {'text': (f'{len(ok_epochs)} mainnet pool epochs re-audited from the chain with no problem '
                             f'({", ".join(f"{e:,}" for e in ok_epochs)})'), 'record': f'{RT}/gt_pool_mainnet_2*.json',
-                   'from': min(r['start_height'] for _, r in pr), 'upto': max(r['end_height'] for _, r in pr)}
+                   'from': min(r['start_height'] for _, r in pr), 'upto': max(r['end_height'] for _, r in pr), 'aggregate': True}
     F['burned'] = {'text': f'{int(a.get("burned") or 0):,} atomic burned and held by the pool contract at the end of epoch {p["epoch"]:,} '
-                           '(locked forever; checkable with DERO.GetSC)', 'record': prel, 'from': int(p['start_height']), 'upto': int(p['end_height'])}
+                           '(locked forever; checkable with DERO.GetSC)', 'record': prel, 'from': int(p['start_height']), 'upto': int(p['end_height']),
+                   'aggregate': True}
     F['census'] = {'text': (f'miner concentration seen by the contract over epochs {ce[0]:,}–{ce[-1]:,}: {cen["miniblocks"]:,} verified '
                             f'miniblocks from {cen["keyhashes"]} miner keys, the largest {100 * cen["top_share"]:.1f} % (alarm threshold '
                             f'{100 * cen["threshold"]:.0f} %: {cen["state"]})'), 'record': f'{RT}/gt_pool_census_mainnet.json',
-                   'from': ce[0] * L, 'upto': (ce[-1] + 1) * L - 1}
+                   'from': ce[0] * L, 'upto': (ce[-1] + 1) * L - 1, 'aggregate': True}
     F['k1'] = {'text': (f'fees the games paid to outside miner keys by the consensus fee split: {K1["value"]} {K1["unit"]} over '
                         f'{K1["blocks"]:,} blocks of {K1["round"]} (measured to height {omv["height"]:,}); internal prizes, bounties '
-                        'and locks count 0'), 'record': f'{RT}/gt_omv_mainnet.json', 'from': int(omv['height']), 'upto': int(omv['height'])}
+                        'and locks count 0'), 'record': f'{RT}/gt_omv_mainnet.json', **k1_span(omv, K1)}
     c = o['counts']
     aggs = '; '.join(f'{g["name"]}: {g["value"]:,}' if g['published'] else f'{g["name"]}: not published ({g["reason"]})' for g in o['aggregates'])
     F['outside'] = {'text': (f'outside accounts seen in our contracts: {c["outside_accounts"]} ({c["outside_actions"]} actions), every '
                              f'operator key excluded ({o["opset"]["size"]} keys, overlap {c["opset_overlap"]}); {aggs}'),
-                    'record': f'{RT}/gt_external_mainnet.json', 'from': int(ext['height']), 'upto': int(ext['height'])}
+                    'record': f'{RT}/gt_external_mainnet.json', **outside_span(ext)}
     F['opset'] = {'text': (f'operator set: {o["opset"]["size"]} keys, salted sha3-256 Merkle root {o["opset"]["root_b64"]} (base64url; a '
                            'salt is shown to a jury only, OR-7)'), 'record': f'{RT}/gt_external_mainnet.json',
-                  'from': int(ext['height']), 'upto': int(ext['height'])}
+                  'from': int(ext['height']), 'upto': int(ext['height']), 'aggregate': False}   # a set at one height
     F['audit'] = {'text': f'contract audit findings GT-A01..GT-A{tot:02d}: {fx} of {tot} fixed, each with a regression test',
-                  'record': RFT, 'from': int(ext['height']), 'upto': int(ext['height'])}
+                  'record': RFT, 'from': int(ext['height']), 'upto': int(ext['height']), 'aggregate': False}
     return F
 
 
@@ -120,7 +162,12 @@ def beacon(F):
 
 
 def cite(f, heights=True):
-    return f'(record `{f["record"]}`, heights {f["from"]:,}–{f["upto"]:,})' if heights else f'(record `{f["record"]}`)'
+    """R35 GT-B154: a span for an aggregate, 'at height h' for a point figure (never 'heights h–h')."""
+    if not heights:
+        return f'(record `{f["record"]}`)'
+    if f.get('aggregate') is False or f['from'] == f['upto']:
+        return f'(record `{f["record"]}`, at height {f["upto"]:,})'
+    return f'(record `{f["record"]}`, heights {f["from"]:,}–{f["upto"]:,})'
 
 
 def draft(F):
@@ -149,10 +196,14 @@ def draft(F):
     return '\n'.join(L)
 
 
-def rule_problems(text, entries, claim_ok=None):
+def rule_problems(text, entries, claim_ok=None, figs=None):
     """[why] the draft or the beacon entries break: OR-5 forward-looking words, privacy, the beacon limits, a hashrate
-    claim (claim_ok: miner_value's gate, injectable). Pure."""
+    claim (claim_ok: miner_value's gate, injectable); R35 GT-B154: an aggregate figure (figs[n]['aggregate']) whose
+    span is a single point (from >= upto). Pure."""
     bad = []
+    for n, f in (figs or {}).items():
+        if f.get('aggregate') and int(f['from']) >= int(f['upto']):
+            bad.append(f'OR-4: the aggregate {n!r} cites a single-point span {f["from"]}–{f["upto"]}')
     blob = text + '\n' + '\n'.join(str(e[1]) for e in entries)
     if FORWARD_RX.search(blob):
         bad.append(f'OR-5: a forward-looking word ({FORWARD_RX.search(blob).group(0)!r})')
@@ -191,7 +242,7 @@ def build(root=ROOT):
                    'Publish list (playbooks/gt_cycle.py --beacon-publish); the draft is gametheory/ANNOUNCE_DRAFT.md',
            'network': 'mainnet', 'figures': F, 'beacon': ents,
            'draft_sha256_12': hashlib.sha256(text.encode()).hexdigest()[:12]}
-    return text, rec, rule_problems(text, ents, _claim_ok(root))
+    return text, rec, rule_problems(text, ents, _claim_ok(root), figs=F)
 
 
 def main(argv):

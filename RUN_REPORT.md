@@ -2047,4 +2047,43 @@ harness upgrades (child rft D-GT-34, §8.4). Discovery (27 agents, 26 reports; s
 `gametheory/research/r34/`): no critical or high contract finding, 7 medium confirmed by DVM proofs of concept, 25 stale
 §7 status cells; eleven workstreams merged by branch, then an independent re-audit and the full pipeline.
 
-<!-- doc-current-through: r34 -->
+## Round 35 (2026-11-25 .. 2026-11-26) — an overhaul round: core stack, harness, forensics, testnet and game theory, node build +22102026.r35 installed on both nodes
+
+**Why.** The user asked on 2026-11-25 for an overhaul round that resumes the broad tracks parked since R31 and continues
+R34's game theory, with the miner track still PAUSED (parent rft §2.31, D-42; child D-GT-86). The plan came from an
+analysis of every measurement and a code review of the core and non-core stack: 247 verified findings (211 CONFIRMED,
+36 PLAUSIBLE) plus 10 code-review candidates, booked as parent rows B336-B395 and child rows GT-B126-GT-B160, each with
+its finding ids, so each row is closed by its own evidence.
+
+**Built.** Two waves of workstreams, each merged by branch and re-verified (wave 1, D-43 for wave 2: 15 workstreams,
+per-conflict merges that keep the stronger design and port the other side's tests). Of the 60 parent R35 rows, 30 are
+FIXED, 25 PARTIAL, 3 OPEN, 1 RECORDED and 1 ANALYSED; of the 35 child rows, 17 are FIXED, 11 PARTIAL, 3 ANALYSED,
+2 OPEN, 1 RECORDED and 1 waits on the user (GT-B146). Node build `+22102026.r35` (config/version.go build metadata, D-46).
+
+**Closing pipeline.** Runs 7-13 each failed on a real defect, fixed in the round before the next run:
+- D-44: go_mutate scratch-worktree controls collided on fixed test ports (a cross-worktree port lock); two mutation rows
+  re-anchored after wave 2; the untracked-KAT registration gap; a time-based test port replaced by a kernel-chosen one.
+- D-45: the shared store guard counted a `go test` binary of the node package as a running node and failed closed with
+  the wrong reason while the race stage ran tests in parallel (a test binary needs both a .test name and a -test.* flag).
+- D-46: the miner benchmark ran without the machine-wide bench lock (the run command now passes it) and the build
+  still named r34 (bumped to r35).
+- D-47: the two-node comparison counted each node's own last observed reorg (finality.last) as a chain difference.
+Run 13 (`pipeline_20261126T094455`, commit 6459b601) passed every stage to install: go mutations 1,960 / 1,960 caught,
+race 27 packages with 0 races, the miner benchmark under the bench lock, the shadow node 120 / 120 blocks with 0
+mismatches; derod, dero-miner and dero-wallet-cli `+22102026.r35` installed 2026-11-26 12:28 with r34 backups.
+
+**Restart and certification.** The user restarted node 1 (19:31:38) and node 2 (19:32:10) on the r35 build; both were
+verified at one tip with the same hash, node 2 log free of errors, the peer bans reloaded. The first certifying
+project-only run (D-48) then found: the emission auditor's segment starts at each process's own start tip, so the
+segment totals of two nodes restarted 40 s apart differ by construction (compared now only when both segments start at
+the same height; the segment-independent fields are always compared); one consensus-observatory coverage gap
+(backfilled, 0 uncovered heights); a block-interval check that ran 3 minutes after the restart (9 blocks; certify at
+least 20 blocks after a node restart).
+
+**Carried, by name.** G37: four objective tensions hold with zero exercised instances and wait on the user's mainnet
+decisions (O6 stake, O9 lock-up; child D-GT-88). The round-rows rule now covers both rfts: every open row is carried by
+an explicit token to R36 (parent D-49: 94 rows, of which 25 REPORT-ONLY monitors, 39 pre-R35 rows and 30 R35 rows;
+child D-GT-89: 31 rows), and 184 parent rows that no area owned are now in an area backlog. Mainnet value-moving steps
+stay the user's (sim/testnet record and approval first).
+
+<!-- doc-current-through: r35 -->

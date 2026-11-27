@@ -218,6 +218,10 @@ def main(argv):
             mut = Path(d) / PATHS[key]
             mut.parent.mkdir(parents=True, exist_ok=True)
             mut.write_text(text.replace(find, repl, 1), encoding='utf-8')
+            # R35 B372 (HT-13): current_round() is kit/roundtracks.round_info; the mutant tree carries the kit
+            (Path(d) / 'harness/kit').mkdir(parents=True, exist_ok=True)
+            (Path(d) / 'harness/kit/roundtracks.py').write_text((ROOT / 'harness/kit/roundtracks.py').read_text(encoding='utf-8'),
+                                                               encoding='utf-8')
             try:
                 compile(mut.read_text(encoding='utf-8'), str(mut), 'exec')
             except SyntaxError as e:

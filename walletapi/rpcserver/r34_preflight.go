@@ -12,8 +12,10 @@ package rpcserver
 //
 // INF-G5 idempotency (opt-in "idempotency_key"). A caller that retries a write after a client timeout used to get a
 // second transaction. With a key, a repeat of the same request answers the first txid without building anything, and
-// the same key with different params is refused. Only successful sends are recorded, so a request that failed can be
-// retried with the same key. Kept in memory for IDEMPOTENCY_TTL and only for this wallet process.
+// the same key with different params is refused. Successful sends are recorded, so a request that failed can be
+// retried with the same key; r35 B360: so is an AMBIGUOUS send (the call failed after the tx was sent), as pending, and
+// a retry of it answers that txid (resolved through the daemon) and never builds a second transaction. Kept in memory
+// for IDEMPOTENCY_TTL and only for this wallet process.
 
 import (
 	"crypto/sha256"
@@ -142,9 +144,10 @@ const IDEMPOTENCY_MAX_KEYS = 4096
 const IDEMPOTENCY_MAX_KEY_LEN = 128
 
 type idem_entry struct {
-	digest [32]byte
-	txid   string
-	at     time.Time
+	digest  [32]byte
+	txid    string
+	at      time.Time
+	pending bool // r35 B360: the send of txid was ambiguous; a retry resolves it and never rebuilds
 }
 
 type idem_store struct {
@@ -159,25 +162,37 @@ var idempotent = &idem_store{m: map[string]idem_entry{}, now: time.Now}
 // too long or reused with other params. Callers hold the transfer lock, so a retry that arrives while the first
 // request runs waits and then finds its record.
 func (s *idem_store) lookup(opt transfer_options) (string, bool, error) {
+	txid, ok, _, err := s.lookup_state(opt)
+	return txid, ok, err
+}
+
+// lookup_state is lookup plus whether the record is pending (r35 B360: its send was ambiguous).
+func (s *idem_store) lookup_state(opt transfer_options) (txid string, ok bool, pending bool, err error) {
 	if opt.key == "" {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	if len(opt.key) > IDEMPOTENCY_MAX_KEY_LEN {
-		return "", false, fmt.Errorf("idempotency_key longer than %d characters", IDEMPOTENCY_MAX_KEY_LEN)
+		return "", false, false, fmt.Errorf("idempotency_key longer than %d characters", IDEMPOTENCY_MAX_KEY_LEN)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e, ok := s.m[opt.key]
-	if !ok || s.now().Sub(e.at) > IDEMPOTENCY_TTL {
-		return "", false, nil
+	e, found := s.m[opt.key]
+	if !found || s.now().Sub(e.at) > IDEMPOTENCY_TTL {
+		return "", false, false, nil
 	}
 	if e.digest != opt.digest {
-		return "", false, fmt.Errorf("idempotency_key %q was already used for a different request (txid %s); nothing was sent", opt.key, e.txid)
+		return "", false, false, fmt.Errorf("idempotency_key %q was already used for a different request (txid %s); nothing was sent", opt.key, e.txid)
 	}
-	return e.txid, true, nil
+	return e.txid, true, e.pending, nil
 }
 
-func (s *idem_store) record(opt transfer_options, txid string) {
+func (s *idem_store) record(opt transfer_options, txid string) { s.put(opt, txid, false) }
+
+// record_pending keeps the txid of an ambiguous send under the key (r35 B360), so a keyed retry answers that txid
+// instead of building a second transaction.
+func (s *idem_store) record_pending(opt transfer_options, txid string) { s.put(opt, txid, true) }
+
+func (s *idem_store) put(opt transfer_options, txid string, pending bool) {
 	if opt.key == "" || len(opt.key) > IDEMPOTENCY_MAX_KEY_LEN || txid == "" {
 		return
 	}
@@ -197,5 +212,5 @@ func (s *idem_store) record(opt transfer_options, txid string) {
 			delete(s.m, oldest)
 		}
 	}
-	s.m[opt.key] = idem_entry{digest: opt.digest, txid: txid, at: now}
+	s.m[opt.key] = idem_entry{digest: opt.digest, txid: txid, at: now, pending: pending}
 }

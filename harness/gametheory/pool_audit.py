@@ -77,7 +77,16 @@ def _g():
     return gt_pool_cycle
 
 
+RPC_MIN_INTERVAL_S = 0.06      # R35: live reads paced (<= ~16 requests per second; the hard rule is <= 20)
+_RPC_LAST = [0.0]
+
+
 def rpc(url, method, params):
+    import time as _t
+    w = _RPC_LAST[0] + RPC_MIN_INTERVAL_S - _t.monotonic()
+    if w > 0:
+        _t.sleep(w)
+    _RPC_LAST[0] = _t.monotonic()
     body = {'jsonrpc': '2.0', 'id': 1, 'method': method}
     if params is not None:                    # derod refuses params on parameterless methods (-32602, r27 B132)
         body['params'] = params
@@ -813,7 +822,41 @@ def _gtl():
 SETTLE = 8          # the pinned topoheight sits this many blocks under the lower tip (config.STABLE_LIMIT): a tip race
                     # between the nodes is not a disagreement
 HEX64_RX = re.compile(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])')
-DIFF_IGNORE = ('read_at', 'nodes', 'measured_at')
+DIFF_IGNORE = ('read_at', 'nodes', 'measured_at', 'node')
+NODE_ROLES = {10102: 'node1', 20102: 'node2', 40102: 'shadow'}   # R35 GT-B129: the RPC port names the node
+
+
+def node_of(url, info=None, now=None):
+    """R35 GT-B129: the node provenance a re-audit record carries: role (by RPC port: node1 10102, node2 20102, shadow
+    40102, else other), the port (no host), version, prunedheight, topoheight and started_at (10 s bucket) from its
+    GetInfo. Pure."""
+    m = re.search(r':(\d+)(?:/|$)', str(url))
+    port = int(m.group(1)) if m else None
+    i = info or {}
+    import time as _t
+    now = int(now if now is not None else _t.time())
+    return {'role': NODE_ROLES.get(port, 'other'), 'rpc_port': port, 'version': str(i.get('version', ''))[:60],
+            'prunedheight': int(i.get('prunedheight') or 0), 'topoheight': int(i.get('topoheight') or 0),
+            'started_at': (now - int(i.get('uptime') or 0)) // 10 * 10 if i.get('uptime') is not None else None}
+
+
+def stamp(res, url, info=None):
+    """R35 GT-B129: res with `node` (node_of) and `measured_at` added (a _node2 record names node 2). Pure but the clock."""
+    import time as _t
+    res['node'] = node_of(url, info)
+    res['measured_at'] = _t.strftime('%Y-%m-%dT%H:%M:%S%z')
+    return res
+
+
+def pair_records(a, b):
+    """R35 GT-B129: the comparator of one epoch's two re-audit records (node 1's and the _node2 one): {'epoch', 'roles',
+    'match', 'diff_n', 'diff' (field_diff, node-local fields ignored), 'ok'}; ok needs both records to name their node
+    (node1 / node2), the same epoch and identical results. Pure."""
+    ra, rb = ((a or {}).get('node') or {}).get('role'), ((b or {}).get('node') or {}).get('role')
+    d = field_diff(a or {}, b or {})
+    same_epoch = (a or {}).get('epoch') is not None and (a or {}).get('epoch') == (b or {}).get('epoch')
+    return {'epoch': (a or {}).get('epoch'), 'roles': [ra, rb], 'match': not d, 'diff_n': len(d), 'diff': d[:20],
+            'ok': ra == 'node1' and rb == 'node2' and same_epoch and not d}
 
 
 class NodeMismatch(RuntimeError):
@@ -1056,6 +1099,11 @@ def main(argv):
                                 strict=True, settle=a.settle)
             else:
                 res = audit(f'http://{a.rpc}/json_rpc', a.scid.lower(), a.epoch, tg, strict=True)
+                try:
+                    _info = rpc(f'http://{a.rpc}/json_rpc', 'DERO.GetInfo', None)
+                except Exception:  # noqa: BLE001 — provenance without GetInfo: role and port only
+                    _info = None
+                stamp(res, a.rpc, _info)                # R35 GT-B129: the record names the node it came from
         except ValueError as ex:
             if not str(ex).startswith('--tags refused'):
                 raise

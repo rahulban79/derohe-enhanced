@@ -68,6 +68,13 @@ Exit 0 every target met · 5 a §0.9 rule-2 target is violated (the record is st
 """
 import datetime, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
+_KIT = str(Path(__file__).resolve().parents[1] / 'kit')
+if _KIT not in sys.path:
+    sys.path.append(_KIT)
+try:
+    import privkit  # noqa: E402  (R35 B375: the shared address / IPv6 recogniser)
+except ImportError:  # an isolated copy (a KAT runs this file alone): every private check below fails closed
+    privkit = None
 
 HARNESS = Path(__file__).resolve().parent.parent
 ROOT = HARNESS.parent
@@ -75,6 +82,9 @@ PENDING = 'pending'
 INDEX_MAX_LINE = 300          # §0.9 rule 4: one line per topic, at most 300 characters
 INDEX_MAX_LINES = 200         # §0.9 rule 4: under 200 lines
 INDEX_MAX_BYTES = INDEX_MAX_LINE * INDEX_MAX_LINES   # r31 (B295): the most §0.9 rule 4 allows (areas.json alert_if)
+# R35 B372 (HT-14): the compaction target the B193 close set (memory_index_bytes 8,756, target <= 8,875). It had no
+# check, so the index grew to 12,165 B (tooling_20261123T222834) with no violation; now it is a §0.9 rule-2 target.
+INDEX_TARGET_BYTES = 8875
 # r31 (B296, §0.4 a reading is booked to the round it was produced in): KPIs read from a pipeline record name the round
 # of that record (its BEGIN event), not the round open when tooling_intel ran; kpi_rounds maps each to it.
 RECORD_ROUND_OF = {'project_wall_s': 'harness_record_round', 'kat_mutation_kill_pct': 'harness_record_round',
@@ -194,10 +204,16 @@ PRIVATE_RX = [
     ('home-path', re.compile(r'/Users/[A-Za-z0-9._-]+')),
     ('project-dirname', re.compile(r'-Users-[A-Za-z0-9._]+-')),
     ('email', re.compile(r'[\w.+-]+@[\w-]+\.[\w.]+')),
-    ('dero-address', re.compile(r'\bdero[i1]q[0-9a-z]{30,}')),
+    # R35 B375 (FX-GT-11): the shared shape (de[rt]o1 and integrated de[rt]oi1, any case); the r25 shape
+    # 'dero[i1]q' read an integrated address as 'deroiq' and so missed every real one ('deroi1q...')
+    ('dero-address', privkit.ADDR_RX if privkit else re.compile(r'(?s).')),   # no recogniser: any text is a hit
     # r25: '(?!\d|\.\d)', not '(?![\d.])': an address that ends a sentence ('gateway 192.0.2.1.') is still an address
     # (the in-repo mirror carried one past both this check and pubscrub's IP scan, 2026-11-03)
     ('ipv4', re.compile(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)')),
+    # R35 B375 (cr-tools-mirror FX-07): a LAN subnet written with its host part elided ('a.b.c.x', 'a.b.x.x') and a
+    # session UUID (the memory front matter's originSessionId) passed every shape above
+    ('ipv4-partial', re.compile(r'(?<![\w.])(?:\d{1,3}\.){3}[xX*](?![\w.])|(?<![\w.])(?:\d{1,3}\.){2}[xX*]\.[xX*](?![\w.])')),
+    ('uuid', re.compile(r'(?i)(?<![0-9a-f-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f-])')),
     # r28 (N28-06): the box's process census, case-insensitive. The export check matches one mixed-case spelling only, so
     # the lower-case daemon name in a memory reached the in-repo mirror (R27 verifier advisory). Built from parts, so
     # this published file carries none of the names.
@@ -307,7 +323,10 @@ def project_summary(ev, rel):
     end = next((o for o in ev if o.get('stage') == 'project' and o.get('status') in ('PASS', 'FAIL')), None)
     if not end:
         return {'harness_record': rel, 'kats_passed': PENDING, 'harness_record_round': k['harness_record_round']}
-    kf, mf = frac(end.get('kats')), frac(end.get('mutations'))
+    # R35 B372 (HT-05): 'kats'/'mutations' are verify_deroarch's own DK suite (KAT_LAST.json), not the KAT files; a
+    # record since R35 also names them deroarch_kats/deroarch_mutations and carries kat_files 'passed/total'
+    kf = frac(end.get('deroarch_kats', end.get('kats')))
+    mf = frac(end.get('deroarch_mutations', end.get('mutations')))
     g = GATES_RX.match(str(end.get('gates') or ''))
     k['harness_record'] = rel
     k['project_status'] = end.get('status')
@@ -319,6 +338,9 @@ def project_summary(ev, rel):
         k['gates_pass'], k['gates_total'], k['gates_paused'] = int(g.group(1)), int(g.group(2)), int(g.group(3) or 0)
     lines = [l for o in ev if o.get('stage') == 'project' and str(o.get('step', '')).startswith('harness/kat/')
              for l in (o.get('last') or [])]
+    ff = frac(end.get('kat_files')) or kat_file_steps(ev)
+    if ff:
+        k['kat_files_passed'], k['kat_files_run'] = ff
     p, t = kat_mutations(lines)
     if t:
         k['kat_mutations_proved'], k['kat_mutations_total'] = p, t
@@ -330,6 +352,28 @@ def project_summary(ev, rel):
     rt = sorted(step_runtimes(ev), key=lambda x: -x[1])
     k['slowest_steps'] = [f'{s} {n}s' for s, n in rt[:5]]
     return k
+
+
+KAT_FILE_STEP_RX = re.compile(r'harness/kat/test_[^ /]+\.py$')
+
+
+def kat_file_steps(ev):
+    """R35 B372 (HT-05): (passed, run) of the KAT-file steps (harness/kat/test_*.py) of one record's S7: run = every
+    such step that finished (an INFO event with its rc) or failed (a FAIL / failed_step event: a HUNG step writes no
+    INFO); passed = rc 0 and never booked as failed. None when the record ran none. Pure."""
+    rc, failed = {}, set()
+    for o in ev:
+        if o.get('stage') != 'project':
+            continue
+        st = str(o.get('failed_step') or (o.get('step') if o.get('status') == 'FAIL' else '') or '')
+        if KAT_FILE_STEP_RX.match(st):
+            failed.add(st)
+        if o.get('status') == 'INFO' and 'rc' in o and KAT_FILE_STEP_RX.match(str(o.get('step') or '')):
+            rc[o['step']] = o['rc']
+    run = set(rc) | failed
+    if not run:
+        return None
+    return sum(1 for s, c in rc.items() if c == 0 and s not in failed), len(run)
 
 
 def harness_kpis(root):
@@ -458,7 +502,7 @@ SYM_RX = re.compile(r'(?:[:.]|\s)([A-Za-z_]\w*)\(\)')
 
 def tracked_files(root):
     """the tree's tracked paths (git ls-files), else every file under `root` (.git aside). Sorted posix paths."""
-    r = subprocess.run(['git', '-C', str(root), 'ls-files'], capture_output=True, text=True)
+    r = subprocess.run(['git', '-C', str(root), 'ls-files'], capture_output=True, text=True, timeout=300)
     if r.returncode == 0 and r.stdout.strip():
         return sorted(r.stdout.split('\n')[:-1] if r.stdout.endswith('\n') else r.stdout.split('\n'))
     return sorted(p.relative_to(root).as_posix() for p in Path(root).rglob('*') if p.is_file() and '.git' not in p.parts)
@@ -595,8 +639,15 @@ def private_hits(text):
         hits = rx.findall(text)
         if kind == 'ipv4':
             hits = [h for h in hits if not IP_OK.match(h) and all(0 <= int(x) <= 255 for x in h.split('.'))]
+        elif kind == 'ipv4-partial':
+            hits = [h for h in hits if not IP_OK.match(h)]
         if hits:
             out.append((kind, len(hits)))
+    if privkit is None:
+        return out + [('privkit-missing', 1)]
+    v6 = [ip for ip in privkit.ips_in(text) if ':' in ip and not privkit.reserved(ip)]   # R35 B375 (HK-04)
+    if v6:
+        out.append(('ipv6', len(v6)))
     return out
 
 
@@ -920,7 +971,7 @@ def isolated_copy(root, dest):
     data copied), else a plain copy. r25 (merge, harnesstool verify OPEN): --determinism ran the generators IN PLACE
     and left tracked files modified (SKILL.md, artifacts/*.html, harness/corpus, model/verified.json, stamp.json)."""
     dest = Path(dest)
-    r = subprocess.run(['cp', '-cR', str(Path(root)) + '/', str(dest)], capture_output=True, text=True)
+    r = subprocess.run(['cp', '-cR', str(Path(root)) + '/', str(dest)], capture_output=True, text=True, timeout=1800)
     if r.returncode != 0 or not dest.is_dir():
         shutil.rmtree(dest, ignore_errors=True)
         shutil.copytree(root, dest, symlinks=True)
@@ -1180,6 +1231,8 @@ def targets(k):
         v.append(f"generator double run not byte-exact {k['determinism']}")
     if isinstance(k.get('memory_index_over_300'), int) and k['memory_index_over_300']:
         v.append(f"memory index lines over {INDEX_MAX_LINE} chars: {k['memory_index_over_300']}")
+    if isinstance(k.get('memory_index_bytes'), int) and k['memory_index_bytes'] > INDEX_TARGET_BYTES:
+        v.append(f"memory index {k['memory_index_bytes']} B (target <= {INDEX_TARGET_BYTES} B, B193; compact it, pointers kept)")
     if isinstance(k.get('memory_index_lines'), int) and k['memory_index_lines'] >= INDEX_MAX_LINES:
         v.append(f"memory index {k['memory_index_lines']} lines (>= {INDEX_MAX_LINES})")
     if k.get('memory_stale_claims'):
@@ -1250,6 +1303,12 @@ def r28_kpis(root):
                 k['steps_over_budget_count'] = len(r['over'])
                 k['project_wall_budget_s'] = r['wall_budget_s']
                 k['project_wall_over_budget'] = r['wall_over']
+                # R35 B389 (CR-4): 'over' is judged against budget x the contention factor, so growth under load left
+                # the KPI at 0; the unstretched overruns and wall verdict are KPIs of their own (report-only)
+                k['steps_over_budget_raw'] = r.get('over_raw', PENDING)
+                k['steps_over_budget_raw_count'] = len(r['over_raw']) if isinstance(r.get('over_raw'), list) else PENDING
+                k['project_wall_over_budget_raw'] = r.get('wall_over_raw', PENDING)
+                k['steps_budget_contention_factor'] = r.get('contention_factor', PENDING)
                 break
     PA = _kit(root, 'intel/privacy_audit.py', 'privacy_audit')
     k['privacy_writer_leaks'] = k['privacy_historical_files'] = PENDING
@@ -1391,7 +1450,7 @@ def main(argv):
     rel = write(ROOT, k)
     # r27: 'KATs 35/35' was the verify_deroarch DK suite next to kat_files 47 (harness/kat/test_*.py): two counts, one word
     print(f"tooling_intel: round {k['round']} · DK KATs (verify_deroarch) {k.get('kats_passed')}/{k.get('kats_total')} · "
-          f"KAT files {k.get('kat_files')} · KAT mutations "
+          f"KAT files {k.get('kat_files_passed')}/{k.get('kat_files_run')} passed in the record ({k.get('kat_files')} in the tree) · KAT mutations "
           f"{k.get('kat_mutations_proved')}/{k.get('kat_mutations_total')} (coupled {k.get('kat_mutations_coupled')}) · "
           f"tools with a KAT {k.get('tools_with_kat')}/{k.get('tools_total')} · without --help {k.get('tools_without_help_count')} · gates {k.get('gates_pass')}/{k.get('gates_total')} "
           f"(+{k.get('gates_paused')} PAUSED) · memory index {k.get('memory_index_bytes')} B, longest {k.get('memory_index_longest')} · "

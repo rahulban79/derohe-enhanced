@@ -180,7 +180,7 @@ MUTANTS = [
     ('playbooks/gt_cycle.py', "    want = 'inprocess' if kind == 'D-NODE' else 'sim'", "    want = 'sim'", 'a sim record passes as the D-NODE pre-flight'),
     ('playbooks/gt_cycle.py', "    if a.drill == 'D-NODE' and a.network == 'mainnet' and not any(", "    if False and not any(",
      'mainnet D-NODE runs without a second-node auditor'),
-    ('playbooks/gt_cycle.py', "            pre_ok = self.a.network == 'sim' or (self.a.network == 'mainnet' and getattr(self.a, 'dnode_preflight_ok', False))",
+    ('playbooks/gt_cycle.py', "            pre_ok = self.a.network in ('sim', 'testnet') or (self.a.network == 'mainnet' and getattr(self.a, 'dnode_preflight_ok', False))",
      "            pre_ok = True", 'audit_round runs D-NODE on mainnet without the verified pre-flight'),
     ('harness/gametheory/audit_verify.py', "        if (facts or {}).get('dissent_correct') and len(truths) == 1 and cycle_ok is True:",
      "        if (facts or {}).get('dissent_correct'):", 'a real-node D-NODE pass ignores node agreement and the cycle check'),
