@@ -35,6 +35,8 @@
 // pooled txs). Blocks never pass here: a block that carries such a tx is validated by the unchanged consensus code,
 // so this node accepts exactly the blocks it accepted before. It is risk reduction for this node's pool, relay and
 // templates, not a fix: a block mined elsewhere that carries a hazard tx still executes it (disclosure only, D-21).
+// It also refuses an SC_INSTALL whose SCID starts with 0x3a (ColonSCID, r36 B396): such an install is mined but its
+// contract tree is never committed (TestR31ValueSiteColonSCIDInstallNeverCommits pins the chain's behaviour).
 // Residuals: an SC_CALL whose target is installed in the same, not yet mined block (no installed code to read), and
 // a contract that rewrites itself at run time (UPDATE_SC_CODE takes a run-time string) are not seen here.
 //
@@ -716,6 +718,10 @@ var (
 	m_screened  = metrics.Set.GetOrCreateCounter(`mempool_sc_screened_total`)
 	m_refused_1 = metrics.Set.GetOrCreateCounter(`mempool_sc_hazard_refused_total{class="dvms1"}`)
 	m_refused_h = metrics.Set.GetOrCreateCounter(`mempool_sc_hazard_refused_total{class="hexchain"}`)
+	// r36 (rft B396, child GT-B165): an SC_INSTALL whose SCID (= its txid, blockchain/transaction_execute.go
+	// `scid := txhash`) starts with 0x3a (':') can never commit its data tree (graviton check_tree_name refuses a tree
+	// name that starts with ':'); consensus still mines it and the sender loses the fee for a contract that is absent.
+	m_refused_c = metrics.Set.GetOrCreateCounter(`mempool_sc_hazard_refused_total{class="colonscid"}`)
 )
 
 // Attach turns the screen on; l reads installed code for SC_CALL screening (nil: calls are not screened, installs
@@ -778,6 +784,18 @@ func Refusal(kind string, r Report) error {
 	return fmt.Errorf("%w: %s %s: %s", ErrHazard, kind, h[0], site)
 }
 
+// ColonSCID is the refusal of an install whose SCID would start with 0x3a (r36 B396): graviton cannot create a tree
+// whose name starts with ':' (vendor/github.com/deroproject/graviton/snapshot.go check_tree_name), and the upstream
+// simulator re-draws such an SCID (dvm/simulator.go SCInstall), but a mined install keeps it. Refusing it here costs
+// the sender nothing: the wallet rebuilds the transaction, which gives a new txid (1 in 256 txids hit this).
+func ColonSCID(scid crypto.Hash) error {
+	if scid[0] != 0x3a {
+		return nil
+	}
+	m_refused_c.Inc()
+	return fmt.Errorf("%w: install colonscid: the SCID (this txid) starts with 0x3a, a contract tree that cannot be committed; rebuild the transaction for a new txid", ErrHazard)
+}
+
 // Screen is the mempool policy (see the package comment): nil for every tx that is not an SC install or call, and
 // for every SC tx while the screen is off.
 func Screen(tx *transaction.Transaction) (err error) {
@@ -796,7 +814,10 @@ func Screen(tx *transaction.Transaction) (err error) {
 			return nil
 		}
 		m_screened.Inc()
-		return Refusal("install", analyzeCached(tx.SCDATA.Value(rpc.SCCODE, rpc.DataString).(string)))
+		if err := Refusal("install", analyzeCached(tx.SCDATA.Value(rpc.SCCODE, rpc.DataString).(string))); err != nil {
+			return err
+		}
+		return ColonSCID(tx.GetHash()) // r36 B396: after the hazard classes, so their counters keep their meaning
 	case rpc.SC_CALL:
 		if l == nil || !tx.SCDATA.Has(rpc.SCID, rpc.DataHash) {
 			return nil

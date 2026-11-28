@@ -218,7 +218,16 @@ bullet lists:
   pproc 150 (the epoch grace, ACCEPTED R2D-03): an old block stays provable for ever, harmless because wcred reads
   only epochs e and e - 1 of a round's start, so a late proof of an old epoch never admits anyone to a later round
   (TestR34DAuditR2LateProofBounded: block 150 proven at height 1,000,000 credits w0_ with 9 and does not admit the
-  key to a round posted at 1,000,001; a block of that round's epoch does);
+  key to a round posted at 1,000,001; a block of that round's epoch does); and WITHOUT the RA1-01 start anchor of
+  gt_pool v4 pproc 115 (`IF q != 112 + hvl(h)`). R35 GT-B152 verdict (dvm/r35_contract_assurance_test.go
+  TestR35AuditV34RA101ShiftedParse): RA1-01 CONFIRMED on v3.4 Work AND WorkParent: a miner of a whole 1-tx block
+  gets the parse with claimed ntx 0 accepted, stores a fake tip (the walk-back to the true parent is refused for good,
+  the true parse is refused because `pr<h>` is set) and gets 10 credits instead of the 9 a true block can give (the
+  shifted window has no final miniblock). Impact while `pw = 0` (the installed default; SetWork has never been
+  called on mainnet): none, credits are read only by a gated Enter. Before any GT-B83 round with `pw > 0` the fix is
+  the v3.5 CANDIDATE gametheory/contracts/r35/gt_audit_v35.bas (wproc 115, the same test proves it refuses both
+  shifted parses and keeps the true parses and the walk-back); it is NOT installed (a new generation is a user
+  decision with the D-GT-37 re-audit);
   every NON-FINAL miniblock with a non-zero tag adds 1 to `w<e>_<tag>`, e = h / pwin (pwin = 400, the gt_pool epoch).
   Final (integrator) miniblocks never count. The varint and count bytes are compared with `hx2(x)` (two hex digits)
   instead of gt_pool's 512-character table T.

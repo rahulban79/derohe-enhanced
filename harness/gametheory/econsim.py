@@ -588,7 +588,8 @@ W13_MEMBER_SHARE = _MS['share'] if _MS else MEMBER_SHARE_FALLBACK    # R35: meas
 W13_MEMBER_SHARE_SOURCE = _MS or {'share': MEMBER_SHARE_FALLBACK, 'source': 'fallback: child rft §8.2 W13 4/324 (R34)'}
 # R35 GT-B147: the live gt_audit generation the R8 budget and the live plans model (r34e-mainnet-v4 installed
 # gt_audit v3.4, gametheory/contracts/r34/gt_audit_v34.bas lines 165 / 177: efee_r = floor(b / maxn) + efee)
-AUDIT_VER_LIVE = 34
+# R36 GT-B162: set 35 at the v3.5 install (v3.5 keeps the v3.4 entry fee, so m4_live holds at 35)
+AUDIT_VER_LIVE = 35   # R36 GT-B162: gt_audit v3.5 installed on mainnet 2026-11-27 (run r36-mainnet-v35, round 0 PASS)
 # measured outside share of gt_pool members (gt_external_mainnet.json / gt_contracts_mainnet.json at height 7,928,401:
 # v3 pool 5 members, 0 external). r34_rank weights the miners column by it; supply_lock --check fails when the chain
 # record disagrees (the constant is stale the moment an outside miner registers).
@@ -2032,7 +2033,7 @@ def analyse(seed=32, params=None):
     res['m4_live'] = {'ver': AUDIT_VER_LIVE, 'efee_r': fl['efee_r'], 'bound': fl['bound'], 'efee_1000_efee_r': fk['efee_r']}
     checks.append((f'M4 live gt_audit v{AUDIT_VER_LIVE / 10:.1f}: efee_r = floor(15,000 / 8) + efee = 1,876 at efee 1 and 2,875 at '
                    'efee 1,000 (the v3.3 formula would stay 1,875); the bound is the empty round less efee_r and the fees',
-                   AUDIT_VER_LIVE == 34 and fl['efee_r'] == 1876 and fk['efee_r'] == 2875
+                   AUDIT_VER_LIVE >= 34 and fl['efee_r'] == 1876 and fk['efee_r'] == 2875   # R36 GT-B162: v3.5 keeps the v3.4 fee
                    and fl['bound'] == R34_AUDIT['bounty'] - 1876 - fpi))
 
     # M3 (r33 W14 / GT-B14): win frequency follows the boosted weights (a boosted 100000 principal weighs 200000)

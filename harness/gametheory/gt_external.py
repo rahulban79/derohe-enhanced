@@ -82,7 +82,8 @@ def __getattr__(name):
 KEY_RX = re.compile(r'[0-9a-f]{66}')
 STATUS = {0: 'open', 1: 'challenged', 2: 'finalized, minted', 3: 'rejected', 4: 'undecided'}
 K_ANON = 5                                     # OR-8: an aggregate over outside keys is published only from k >= 5
-GEN = (('r34e', 'v4 (R34e)'), ('r34', 'v3 (R34)'),   # r34e: install step 1 (attest v4, audit v3.4, prize v3.2, service v3.1)
+GEN = (('r36', 'v3.5 (R36)'), ('r34e', 'v4 (R34e)'),   # r36: gt_audit v3.5 (run r36-mainnet-v35, GT-B162)
+       ('r34', 'v3 (R34)'),   # r34e: install step 1 (attest v4, audit v3.4, prize v3.2, service v3.1)
        ('r33', 'v2 (R33)'), ('r32a', 'v1 (R32a)'), ('r32', 'v1 (R32)'))
 
 

@@ -20,7 +20,12 @@ transfer audit and the status summary, with planted defects that each assertion 
      + v4 pool 161,000, 2.36e-7; the v4 pool's balance 665,799 = burned 161,000 + pots 504,799 + stakes 0, provenance
      805,000; every identity ok, check PASS. R34 close (records at 7,942,807, after epoch 19,855's 25 proofs): burned-held
      418,238 (v4 pool 181,000, the rest unchanged), 2.48e-7; the v4 pool's balance 735,461 = burned 181,000 + pots 554,461
-     + stakes 0, provenance 905,000; every identity ok, check PASS
+     + stakes 0, provenance 905,000; every identity ok, check PASS. R36 GT-B146 (records at 7,964,540, the operator O9 lock
+     of 17,146 on T=2000 held from 7,963,343): burned-held 438,238 (v4 pool 201,000), 2.6e-7; locked 17,146 (ours 17,146,
+     external 0); the v4 pool's balance 846,807 = burned 201,000 + pots 628,661 + stakes 17,146, stk 17,146 = sum s,
+     lkb 34,292,000 = 17,146 x 2,000, provenance 1,005,000; every identity ok, check PASS
+     R36 GT-B162 (records at 7,964,947, after the gt_audit v3.5 install, run r36-mainnet-v35): 23 contracts (the v3.5
+     audit, generation 'v3.5 (R36)', holds no burned counter yet), burned-held 438,238 unchanged
   S2 burn_rule: every v3/v2 source with a counter is unspendable (the R33 pool has no SweepAsset at all); a SweepAsset
      that does not refuse DERO, a send of LOAD("burned") and a decreasing counter are each refused
   S3 live mode on a fake node (a v4 pool: our 300,000 + an outsider's 100,000 locked, ul / stk / lkb; an attest with a
@@ -152,18 +157,18 @@ def kat_s1(over):
     per = {k: by[k]['classes']['burned_held'] for k in by if by[k]['classes']['burned_held']}
     econsim = load(over, 'econ')
     bad = sl.check(rec, rootof(over))
-    ok = (rec['height'] == json.loads((rootof(over) / 'harness/runtime/gt_status_mainnet.json').read_text())['height'] >= 7931750 and len(rec['contracts']) == 22 and len({(r['contract'], r['generation']) for r in rec['contracts']}) == 22 and rec['totals']['burned_held'] == 418238
+    ok = (rec['height'] == json.loads((rootof(over) / 'harness/runtime/gt_status_mainnet.json').read_text())['height'] >= 7931750 and len(rec['contracts']) == 23 and len({(r['contract'], r['generation']) for r in rec['contracts']}) == 23 and ('audit', 'v3.5 (R36)') in {(r['contract'], r['generation']) for r in rec['contracts']} and rec['totals']['burned_held'] == 438238
           and per == {('pool', 'v3 (R34)'): 61000, ('pool', 'v2 (R33)'): 41000, ('audit', 'v3 (R34)'): 60000, ('prize', 'v3 (R34)'): 25000,
-                      ('audit', 'v4 (R34e)'): 25238, ('prize', 'v4 (R34e)'): 25000, ('pool', 'v4 (R34e)'): 181000}   # R34 close: records at 7,942,807 (after epoch 19,855)
-          and sum(per.values()) == rec['totals']['burned_held'] and rec['totals']['locked'] == 0
-          and ids == {'classes': (735461, 735461, True), 'pool_balance': (735461, 735461, True), 'provenance': (905000, 905000, True),
-                      'v4_stk': (0, 0, True), 'v4_lkb': (0, 0, True)} and ids3 == {'classes': (285900, 285900, True)}
-          and p4['storage']['burned_key'] == 181000 and p4['storage']['pots'] == 554461 and p4['storage']['sum_stakes'] == 0
-          and p4['storage']['stk'] == 0 and p4['storage']['lkb'] == 0 and p3['storage']['sum_stakes'] == 0
+                      ('audit', 'v4 (R34e)'): 25238, ('prize', 'v4 (R34e)'): 25000, ('pool', 'v4 (R34e)'): 201000}   # R36 GT-B146: records at 7,964,540 (the O9 lock held)
+          and sum(per.values()) == rec['totals']['burned_held'] and rec['totals']['locked'] == 17146 and rec['K2']['locked_ours'] == 17146 and rec['K2']['locked_external'] == 0
+          and ids == {'classes': (846807, 846807, True), 'pool_balance': (846807, 846807, True), 'provenance': (1005000, 1005000, True),
+                      'v4_stk': (17146, 17146, True), 'v4_lkb': (34292000, 34292000, True)} and ids3 == {'classes': (285900, 285900, True)}
+          and p4['storage']['burned_key'] == 201000 and p4['storage']['pots'] == 628661 and p4['storage']['sum_stakes'] == 17146
+          and p4['storage']['stk'] == 17146 and p4['storage']['lkb'] == 34292000 and p3['storage']['sum_stakes'] == 0
           and p2['classes']['temporary'] == 54780 and by[('attest', 'v3 (R34)')]['sides']['temporary']['external_upper_bound'] == 0
-          and round(rec['K3']['burned_over_formula_supply'], 9) == 2.48e-7 and rec['K3']['block_reward'] == 30750
-          and rec['K3']['daily_emission'] == 30750 * econsim.BLOCKS_PER_DAY and rec['K2']['locked_over_formula_supply'] == 0
-          and rec['circulating']['circulating_ours_adjusted'] == rec['supply']['formula_atomic'] - 418238
+          and round(rec['K3']['burned_over_formula_supply'], 9) == 2.6e-7 and rec['K3']['block_reward'] == 30750
+          and rec['K3']['daily_emission'] == 30750 * econsim.BLOCKS_PER_DAY and rec['K2']['locked_over_formula_supply'] > 0
+          and rec['circulating']['circulating_ours_adjusted'] == rec['supply']['formula_atomic'] - 438238 - 17146
           and rec['pool_members'] == {'n': 10, 'external': 0, 'outside_share': 0.0, 'econsim_constant': 0.0}
           and len(rec['lock_leverage']['rows']) == 55 and all(rec['econsim_lock_gates'].values()) and not bad)
     return ok, rec['totals'], per, ids, bad[:3]
@@ -302,7 +307,7 @@ def kat_s5(over):
         drift = copy.deepcopy(base)
         drift['supply_lock']['live_pool']['burned'] += 1
         b1, b2 = st.check(nolabel), st.check(drift)
-    ok = (attached and not clean and base['supply_lock']['burned_held'] == 418238 and base['supply_lock']['live_pool']['pots'] == 554461
+    ok = (attached and not clean and base['supply_lock']['burned_held'] == 438238 and base['supply_lock']['live_pool']['pots'] == 628661
           and _has(b1, "without its label") and _has(b2, 'supply_lock live pool'))
     return ok, clean, b1[:1], b2[:1]
 

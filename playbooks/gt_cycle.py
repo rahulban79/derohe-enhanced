@@ -790,6 +790,22 @@ def claim_index(nc_before, nc_after):
     return int(nc_before)
 
 
+def wait_wallet(n, ask, alive, tries=240, sleep=time.sleep, grace=3):
+    """R36 GT-B161: the address a served wallet answers (ask()), polled once a second. A wallet process that has exited
+    (alive() False after the first `grace` tries: e.g. 'connection refused' from a sim chain that is not running) fails
+    at once instead of after the full wait; no answer within `tries` raises (before R36 the loop fell through and the
+    next line raised a bare KeyError, 4 min per dead wallet). Pure apart from ask / alive / sleep."""
+    for i in range(tries):
+        try:
+            return ask()
+        except RuntimeError:
+            if i >= grace and not alive():
+                raise RuntimeError(f'cycle-wallet-{n} exited before it answered GetAddress (see cycle-wallet-{n}.out in '
+                                   f'the run dir; is the daemon of this network running?)')
+            sleep(1)
+    raise RuntimeError(f'cycle-wallet-{n} did not answer GetAddress within {tries} s')
+
+
 def serve_login():
     """r34 INF-P14: a random user:password for one gt-wallet serve (GT_WALLET_RPC_LOGIN). A gt-wallet that reads it
     turns on --rpc-login, so another local process cannot call `transfer` on the loopback port; one that does not ignores
@@ -1339,12 +1355,9 @@ class Cycle:
             gtlib.start_proc(self.run, f'cycle-wallet-{n}', [str(gtlib.BIN / 'gt-wallet'), 'serve', '--file', str(self.wdir / f'{n}.db'),
                                                              *flag, '--daemon', self.net['daemon'], '--rpc-bind', f'127.0.0.1:{self.port[n]}'], env=env)
         for n in self.names:
-            for _ in range(240):
-                try:
-                    self.addr[n] = self.wallet(n, 'GetAddress')['address']
-                    break
-                except RuntimeError:
-                    time.sleep(1)
+            p = self.run.state['procs'].get(f'cycle-wallet-{n}') or {}
+            self.addr[n] = wait_wallet(n, lambda n=n: self.wallet(n, 'GetAddress')['address'],
+                                       lambda: bool(p) and gtlib.pid_alive(p['pid'], p['exe']))
             banguard.assert_allowed(self.addr[n], f'wallet {n}')
 
     def export_turnstile(self, scids):
@@ -1451,7 +1464,7 @@ class Cycle:
         want = getattr(self.a, 'audit_version', '3.3') or '3.3'
         v, _ = self.vars('audit')
         ver = gtlib.audit_version(v)
-        if (ver >= 34) != (want == '3.4'):
+        if ver != gtlib.AUDIT_VER.get(want):            # R36 GT-B162: exact (3.3 -> 33, 3.4 -> 34, 3.5 -> 35)
             raise RuntimeError(f'postcondition: the run holds gt_audit ver {ver}, --audit-version {want}')
         pw = int(getattr(self.a, 'audit_pw', 0) or 0)
         if ver >= 34 and pw > gtlib.audit_pw_max(v.get('pwin', 400) or 400, v.get('mcount', 10) or 10):
@@ -1485,7 +1498,7 @@ class Cycle:
                 self.ev('audit_work_cut', h=h, ntx=ntx, maxtx=int(v.get('maxtx', AUDIT_MAXTX) or AUDIT_MAXTX),
                         note='blocks <= h unprovable without their own Anchor (keeper REQUIRED when pw > 0)')
                 break
-            want = gtlib.audit_v34_credits(b['blob'], ntx, h, m)
+            want = gtlib.audit_v34_credits(b['blob'], ntx, h, m, gtlib.audit_version(v))   # R36 GT-B162: v3.5 anchor
             before = {t: int(v.get(f'w{h // pwin}_{t}', 0) or 0) for t in want}
             self.call(self.names[k % len(self.names)], 'audit', 'Work' if h == H else 'WorkParent',
                       [arg_u('h', h), arg_s('hx', b['blob']), arg_u('ntx', ntx)])
@@ -2293,7 +2306,7 @@ def main(argv):
                     help='R34c: 4 installs gametheory/contracts/r34/gt_attest_v4.bas (a NEW SCID); 3 (default) the live v3')
     ap.add_argument('--attest-minfrom', type=int, default=None, help='AUD-ATT4-R1-01: v4 only, the lowest claimable '
                     'height (SetMinFrom before Freeze); must be above every range of --attest-v3-run; required on mainnet')
-    ap.add_argument('--audit-v33-run', default='', help='r34c AUD3-01: --audit-version 3.4 only, run ids (comma) whose state '
+    ap.add_argument('--audit-v33-run', default='', help='r34c AUD3-01: --audit-version 3.4 / 3.5 only, run ids (comma) whose state '
                     'names a raw-digest gt_audit (v3.3 or earlier); a triple it posted is never posted on v3.4 (mainnet: every mainnet '
                     'run with an audit SCID is read as well, and all RAW_DIGEST_AUDITS_MAINNET must be among them, R4D-03)')
     ap.add_argument('--attest-v3-run', default='', help='AUD-ATT4-R1-01: v4 only, run ids (comma) whose state names an older '
@@ -2340,8 +2353,9 @@ def main(argv):
     ap.add_argument('--beacon-publish', default=None, help='r34 WS3: publish the `beacon` entries of a record (audit_verify, '
                     'sentinel_respond) with the first wallet on the gt_beacon of --publish-beacon, then stop')
     ap.add_argument('--audit-version', choices=sorted(gtlib.AUDIT_SRC), default='3.3', help='R34 closure: 3.4 installs '
-                    'gametheory/contracts/r34/gt_audit_v34.bas (a NEW SCID; default 3.3 = the live gt_audit.bas)')
-    ap.add_argument('--audit-pw', type=int, default=0, help='R34 closure GT-B83, v3.4 only: SetWork(pw), the proven-work '
+                    'gametheory/contracts/r34/gt_audit_v34.bas (a NEW SCID; default 3.3 = the live gt_audit.bas); R36 '
+                    'GT-B162: 3.5 installs gametheory/contracts/r35/gt_audit_v35.bas (v3.4 + the RA1-01 start anchor, a NEW SCID)')
+    ap.add_argument('--audit-pw', type=int, default=0, help='R34 closure GT-B83, v3.4 / v3.5 only: SetWork(pw), the proven-work '
                     'credits an auditor key needs to Enter (0 = off, the default)')
     ap.add_argument('--audit-work-depth', type=int, default=8, help='v3.4 with --audit-pw: WorkParent steps back from the anchor '
                     '(0..800 = two 400-block epochs; each step is one tx of ~1,300-1,500 storage gas at small ntx (measured: '
@@ -2372,8 +2386,8 @@ def main(argv):
             print('--audit-range must be LO-HI with at most 100 heights; nothing done')
             return 2
         a.audit_range = (lo_, hi_)
-    if a.audit_pw and a.audit_version != '3.4':
-        print('--audit-pw needs --audit-version 3.4 (v3.3 has no PoW gate); nothing done')
+    if a.audit_pw and gtlib.AUDIT_VER[a.audit_version] < 34:     # R36 GT-B162: 3.4 or 3.5
+        print('--audit-pw needs --audit-version 3.4 or 3.5 (v3.3 has no PoW gate); nothing done')
         return 2
     if not 0 <= a.audit_pw <= gtlib.audit_pw_max() or not 0 <= a.audit_work_depth <= 800:
         print(f'--audit-pw must be 0..{gtlib.audit_pw_max()} and --audit-work-depth 0..800 (gt_audit v3.4 SetWork bound '

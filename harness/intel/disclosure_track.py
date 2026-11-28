@@ -34,7 +34,8 @@ plus the round's new facts and the potential fixes (FORK-REQUIRED designs vs NOD
                L9 r35 (R35-P3): `classes` books every consensus-level class for disclosure (REQUIRED_CLASSES: range
                   proof, DVM-S1, DVM HEX amplification, registration identity), each with a due_state in CLASS_DUE, an
                   owner, a guard text, its finding ids and a resolving non-EXT anchor; a due-user-send class names
-                  due_by and notify 'push'. A missing class FAILS.
+                  due_by and notify 'push'. A missing class FAILS. r36 (B398): nine required classes; a wallet or
+                  sync class books consensus false with its scope (CLASS_SCOPES); `published` names the public note.
                L8 r30 (B228, FX<->BD): a NODE-LOCAL fix that an rft §7 BD row restates ('FX-N4: …' is BD5) agrees with
                   that row's lead class: a BD lead IMPLEMENTED or closed with the fix not implemented FAILS (FX-N4 read
                   feasible-not-implemented while BD5 said IMPLEMENTED since R25), and so does an implemented fix whose
@@ -83,9 +84,14 @@ FIX_KINDS = ('FORK-REQUIRED', 'NODE-LOCAL')
 FIX_STATUS = ('design', 'implemented', 'implemented-earlier', 'feasible-not-implemented', 'infeasible', 'pending')
 ANCHOR_OK = ('OK', 'DRIFT', 'OK-AT-HEAD', 'OK-AT-SEED')
 # r35 (R35-P3, GT35-05/DVM35-01/CPT35-01): every consensus-level class booked for disclosure, each with a due state.
-# L9: the four classes must be present; a class whose send is the user's carries due_by and notify 'push'.
+# L9: the required classes must be present (four in r35, nine since r36); a class whose send is the user's carries due_by and notify 'push'.
 CLASS_DUE = ('due-user-send', 'sent', 'acknowledged', 'disclosed-upstream', 'closed')
-REQUIRED_CLASSES = ('CL-RANGEPROOF', 'CL-DVM-S1', 'CL-DVM-HEX', 'CL-REG-IDENTITY')
+# r36 (D-56, B398): plus the five classes the R36 disclosure sweep booked from the rfts' disclosure lists
+REQUIRED_CLASSES = ('CL-RANGEPROOF', 'CL-DVM-S1', 'CL-DVM-HEX', 'CL-REG-IDENTITY', 'CL-DECODE-CANON', 'CL-DVM-GAS',
+                    'CL-SC-STATE', 'CL-WALLET-PROOF', 'CL-STATEROOT')
+# r36 (D-56, B398): the non-consensus scopes a disclosure class may name (consensus false): an upstream wallet / proof
+# format, or node sync. `published` (optional) names the class's public note, which must exist in the tree.
+CLASS_SCOPES = ('wallet', 'sync')
 REGISTRY = HARNESS / 'round.json'
 
 
@@ -420,8 +426,10 @@ def evaluate(track, root=ROOT, rev=None, legacy=None, pages=None, registry=None,
             why.append(f'{tag}: id missing or repeated')
             continue
         cls_seen.add(x['id'])
-        if x.get('consensus') is not True:
-            why.append(f'{tag}: a disclosure class is consensus-level (consensus true)')
+        # r36 (D-56, B398): a wallet or sync class is booked too, but only with consensus False AND its named scope
+        if x.get('consensus') is not True and not (x.get('consensus') is False and x.get('scope') in CLASS_SCOPES):
+            why.append(f'{tag}: a disclosure class is consensus-level (consensus true) or names its scope {CLASS_SCOPES} '
+                       'with consensus false')
         if x.get('due_state') not in CLASS_DUE:
             why.append(f'{tag}: due_state {x.get("due_state")!r} not in {CLASS_DUE}')
         if not norm(x.get('owner')):
@@ -438,6 +446,9 @@ def evaluate(track, root=ROOT, rev=None, legacy=None, pages=None, registry=None,
         rs = anchors_of(tag, x.get('anchors'))
         if not [r for r in rs if r['status'] in ANCHOR_OK and not is_external(r)]:
             why.append(f'{tag}: no resolving non-EXT anchor')
+        # r36 (B398): `published` names the class's public note; one of the class's own anchors must resolve in it
+        if x.get('published') and not [r for r in rs if r['status'] in ANCHOR_OK and str(r.get('file')) == str(x['published'])]:
+            why.append(f'{tag}: published note {x["published"]} has no resolving anchor of this class')
         for cl in x.get('claims') or []:
             if cl not in seen:
                 why.append(f'{tag}: names unknown claim {cl}')

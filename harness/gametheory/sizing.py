@@ -339,7 +339,7 @@ PRIZE_FEE = 1000                 # gt_prize STORE("fee", 1000), the deployed def
 PRIZE_MAXN = 32                  # gt_prize STORE("maxn", 32)
 PRIZE_VER_CAP = 32               # the paid-prize cap exists from gt_prize v3.2
 PRIZE_VER_LIVE = 32              # the live generation (r34e-mainnet-v4: gt_prize v3.2)
-AUDIT_VER_LIVE = 34              # R35 GT-B147: the live gt_audit generation (r34e-mainnet-v4: gt_audit v3.4, efee_r =
+AUDIT_VER_LIVE = 35              # R36 GT-B162: v3.5 live since 2026-11-27 (r36-mainnet-v35). R35 GT-B147: the live gt_audit generation (r34e-mainnet-v4: gt_audit v3.4, efee_r =
                                  # floor(b / maxn) + efee); r8_plan sizes the live budget's bounties with it
 
 

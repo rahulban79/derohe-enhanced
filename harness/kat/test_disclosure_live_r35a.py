@@ -20,8 +20,10 @@ are fakes; the supply formula is the tree's own (supply_formula re-reads config/
       blocks_total{verdict} and keeps an absent family absent
   K9  run_live with fakes: the record carries verified_heights, unverified_heights, verdicts, the independent formula and
       the metrics families; an absent field is written 'absent', never 0; an unreadable /metrics FAILS S6
-  K10 L9 classes: the committed track books the 4 classes with due states and passes; a dropped class, a bad due_state,
-      a due-user-send without notify 'push' or due_by, and a class with no resolving anchor each FAIL
+  K10 L9 classes: the committed track books the required classes (9 since r36) with due states and passes; a dropped
+      class, a bad due_state, a due-user-send without notify 'push' or due_by, a class with no resolving anchor, a
+      consensus-false class without a scope or with an unknown one, and a published note with no anchor of its class
+      each FAIL (r36 B398)
 Planted defects: one per condition above (each anchor occurs exactly once in the module).
   python3 -I harness/kat/test_disclosure_live_r35a.py      exit 0 all pass and all caught · 1 otherwise
 """
@@ -165,7 +167,13 @@ def kats(m):
     k10['bad_state'] = forged(lambda t: t['classes'][1].__setitem__('due_state', 'someday'))
     k10['no_push'] = forged(lambda t: t['classes'][1].pop('notify'))
     k10['no_due_by'] = forged(lambda t: t['classes'][1].pop('due_by'))
-    k10['no_anchor'] = forged(lambda t: t['classes'][2].__setitem__('anchors', []))
+    k10['no_anchor'] = [w for w in forged(lambda t: t['classes'][2].__setitem__('anchors', [])) if 'no resolving non-EXT anchor' in w]
+    # r36 (B398): a non-consensus class must name its scope; a published note needs a resolving anchor of the class
+    wi = next(i for i, c in enumerate(track['classes']) if c['id'] == 'CL-WALLET-PROOF')
+    k10['no_scope'] = [w for w in forged(lambda t: t['classes'][wi].pop('scope')) if 'names its scope' in w]
+    k10['bad_scope'] = [w for w in forged(lambda t: t['classes'][wi].__setitem__('scope', 'anything')) if 'names its scope' in w]
+    k10['published_unanchored'] = [w for w in forged(lambda t: t['classes'][wi].__setitem__('published', 'gametheory/research/r36/none.md'))
+                                   if 'has no resolving anchor of this class' in w]
     out.append(('K10', base_ok and all(k10.values()), {'classes': cls, **{k: len(v) for k, v in k10.items()},
                                                         'committed_why': [w for w in rep['why'] if 'class' in w][:2]}))
     return out
@@ -199,6 +207,10 @@ MUTANTS = [
     ("            if not re.fullmatch(r'R\\d+\\w*', str(x.get('due_by') or '')):\n", "            if False:\n",
      'L9: a user send need not name due_by'),
     ("            why.append(f'{tag}: no resolving non-EXT anchor')\n", "            pass\n", 'L9: an unanchored class passes'),
+    ("        if x.get('consensus') is not True and not (x.get('consensus') is False and x.get('scope') in CLASS_SCOPES):\n",
+     "        if x.get('consensus') is not True and not (x.get('consensus') is False):\n", 'L9 r36: any scope accepted'),
+    ("            why.append(f'{tag}: published note {x[\"published\"]} has no resolving anchor of this class')\n", "            pass\n",
+     'L9 r36: an unanchored published note passes'),
 ]
 
 

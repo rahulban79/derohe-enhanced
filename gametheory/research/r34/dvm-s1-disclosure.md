@@ -101,3 +101,15 @@ call that does not hit the hazard (the R34 `dvm/r34_diff_test.go` corpus runner 
 - Do not publish a block-level trigger.
 - The public copy of this tree carries this note (class, impact, mitigation, fix) and no further detail. This is the
   same rule as the range-proof disclosure (defensive detection only).
+
+## Update (R36): the mempool, relay and template screen
+
+Since R35 (rft B346-B349, child GT-B149) the same static screen also runs as mempool policy: `glue/dvmscreen.Screen`
+(`JumpHazards`) in `glue/txcanon.Admit`, the wrapper of every `Add_TX_To_Pool` call (RPC SendRawTransaction and p2p
+relay). An SC install with a DVM-S1 jump, or a call whose entrypoint (or a function it calls) reaches one in the
+installed code, is refused before it is pooled, relayed or put in this node's block templates
+(`mempool_sc_hazard_refused_total{class="dvms1"}`; tests `TestR35DvmscreenClasses`, `TestR35DvmscreenMempoolPolicy`,
+`TestR35DvmscreenCallEntrypoint` in `./glue/dvmscreen`, `TestR35AdmitRunsDvmscreen` in `./glue/txcanon`). Blocks
+never pass there, so the node accepts exactly the blocks it accepted before; a block mined elsewhere that carries
+such a transaction still executes it, which is why the consensus fix above is still needed. All disclosures of this
+tree are listed in `gametheory/research/r36/foundation-disclosures.md`.

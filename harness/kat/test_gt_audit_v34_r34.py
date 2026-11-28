@@ -1202,7 +1202,7 @@ MUTATIONS = [  # (KAT, file key, old, new, what)
      "    return {'credits': c, 'W': None, 'lock_factor': 2.0, 'lock': 'gt_audit v3.4 credits (no stake on chain)',\n            'weight': float(2 * c),", 'an unproven lock factor 2'),
     ('A5', 'ai', "    if int(av.get('ver', 33) or 33) < 34:\n        return None\n", '', 'v3.3 storage read as v3.4'),
     ('A5', 'ai', "    es = [x for x in (e - 1, e) if x >= 0]\n", "    es = [x for x in range(0, e + 1)]\n", 'every past epoch counted'),
-    ('A6', 'cycle', "    if a.audit_pw and a.audit_version != '3.4':\n", "    if False:\n", '--audit-pw accepted on v3.3'),
+    ('A6', 'cycle', "    if a.audit_pw and gtlib.AUDIT_VER[a.audit_version] < 34:", "    if False:", '--audit-pw accepted on v3.3'),   # R36 GT-B162 anchor
     ('A6', 'cycle', "    if not 0 <= a.audit_pw <= gtlib.audit_pw_max() or", "    if False or", 'pw bound not checked'),
     ('A6', 'cycle', "    CONTRACTS['audit'] = gtlib.AUDIT_SRC[a.audit_version]", "    pass", 'v3.4 never installed'),
     ('A6', 'gtlib', "    c = int(v.get(f'w{e}_{tag}', 0) or 0) + (int(v.get(f'w{e - 1}_{tag}', 0) or 0) if e > 0 else 0)",
@@ -1215,7 +1215,7 @@ MUTATIONS = [  # (KAT, file key, old, new, what)
     ('A8', 'md', 'LOCK FACTOR (DECIDED)', 'LOCK FACTOR', 'lock factor decision not stated'),
     ('A8', 'cap', '"r34/gt_audit_v34.bas": 15000', '"r34/gt_audit_v34.bas": 25000', 'install target above 15,000'),
     ('A9', 'fbv', '|TestR34V34SquatPriced', '', 'a v3.4 Go test not registered'),
-    ('A10', 'cycle', "        if (ver >= 34) != (want == '3.4'):\n", "        if False:\n", 'a v3.3 run played as v3.4'),
+    ('A10', 'cycle', "        if ver != gtlib.AUDIT_VER.get(want):", "        if False:", 'a v3.3 run played as v3.4'),   # R36 GT-B162 anchor
     ('A10', 'cycle', "        if ver >= 34 and int(v.get('pw', 0) or 0) != pw:\n", "        if ver >= 34:\n", 'SetWork re-sent every run'),
     ('A10', 'cycle', "            if f'pr{h}' in v:\n                break\n", "", 'already proven blocks re-proven'),
     ('A10', 'cycle', "                if int(v.get(f'w{h // pwin}_{t}', 0) or 0) != before[t] + c:\n", "                if False:\n", 'credit drift not checked'),

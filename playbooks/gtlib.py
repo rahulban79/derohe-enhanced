@@ -168,7 +168,10 @@ def audit_efee_r(bounty, maxn, efee, ver=33):
 
 
 # R34 closure (GT-B83): gt_audit sources by version. v3.3 is the live mainnet code; v3.4 is a NEW SCID
-AUDIT_SRC = {'3.3': 'gt_audit.bas', '3.4': 'r34/gt_audit_v34.bas'}
+# R36 GT-B162: v3.5 (gametheory/contracts/r35/gt_audit_v35.bas, storage "ver" 35, a NEW SCID) = v3.4 + the RA1-01 start anchor
+AUDIT_SRC = {'3.3': 'gt_audit.bas', '3.4': 'r34/gt_audit_v34.bas', '3.5': 'r35/gt_audit_v35.bas'}
+# R36 GT-B162: --audit-version string -> the contract's stored "ver" (v3.3 and earlier store none: audit_version 33)
+AUDIT_VER = {'3.3': 33, '3.4': 34, '3.5': 35}
 
 
 def audit_version(stringkeys):
@@ -217,11 +220,18 @@ def audit_runs(runs_dir, network):
     return out
 
 
-def audit_v34_credits(blob_hex, ntx, h, m=10):
+def varint_len(h):
+    """bytes of the unsigned LEB128 varint of h (gt_pool v4 / gt_audit v3.5 hvl(h), capped at 5 as hvl is). Pure."""
+    h = int(h)
+    return 1 if h < 128 else 2 if h < 16384 else 3 if h < 2097152 else 4 if h < 268435456 else 5
+
+
+def audit_v34_credits(blob_hex, ntx, h, m=10, ver=34):
     """{tag: credits} that gt_audit v3.4 Work / WorkParent(h) adds for this block, parsed exactly as its wproc does: the
     gt_pool v3 layout checks (varint tx count, miniblock count m, one tip), every miniblock must carry height h, final
     miniblocks and the all-zero tag never count. The credits land in w<h // pwin>_<tag>. Raises on a layout mismatch
-    (the contract reverts). Pure."""
+    (the contract reverts). R36 GT-B162: ver >= 35 (gt_audit v3.5 wproc 115, the RA1-01 start anchor) also refuses a
+    block whose miniblock-count offset q is not 112 + varint_len(h) (a non-standard header: accepted limit L1). Pure."""
     b = bytes.fromhex(blob_hex)
     ntx, m = int(ntx), int(m)
     if ntx > 280 or len(b) <= 32 * ntx + 48 * m + 47:
@@ -235,6 +245,8 @@ def audit_v34_credits(blob_hex, ntx, h, m=10):
             raise ValueError('tx count varint')
         p -= 1
     q = p - 48 * m - 1
+    if int(ver) >= 35 and q != 112 + varint_len(h):     # v3.5 wproc 115 (R36 GT-B162)
+        raise ValueError(f'start anchor: miniblock count at {q}, want 112 + varint_len({int(h)}) = {112 + varint_len(h)}')
     if b[q] != m or b[q - 33] != 1:
         raise ValueError('miniblock count / tip count')
     out = {}

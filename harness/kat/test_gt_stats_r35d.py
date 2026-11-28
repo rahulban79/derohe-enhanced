@@ -16,7 +16,7 @@ Offline: committed records, temp files, and given numbers only.
      W13_MEMBER_SHARE is that value; Clopper-Pearson matches closed forms (0 / 10, 10 / 10) and (5 / 10) = [0.1871, 0.8129]
   S4 block_time_lint: [] on the tree; a planted file reading block_interval_ms mean is listed
   S5 time_to_coins --difficulty 3,000,000 --hs 20,000 (offline): t_normal_s = round(BLOCK_S - final, 1)
-  S6 efee: AUDIT_VER_LIVE 34 in econsim and sizing; m4_live 1,876 / 2,875; r8_plan at efee 1,000 sizes the v3.4 floor
+  S6 efee: AUDIT_VER_LIVE 35 (R36: v3.5 live; 34 in R35) in econsim and sizing; m4_live 1,876 / 2,875; r8_plan at efee 1,000 sizes the v3.4 floor
 Planted defects: block_s from the 59-block sample again; the measured split not the headline; the PHASE_MIN_N refusal
   dropped; the member share slots on the old block time; the fallback 0.0123 kept; AUDIT_VER_LIVE 33; r8_plan without the
   live version; time_to_coins on the sample mean.
@@ -98,7 +98,7 @@ def kats(M):
     b3 = tiers.get('3_audit_bounties')
     b3 = b3.get('atomic', b3.get('amount')) if isinstance(b3, dict) else b3
     got6 = (e.AUDIT_VER_LIVE, z.AUDIT_VER_LIVE, fl['efee_r'], fk['efee_r'], floor34 != floor33, b3 == floor34)
-    out.append(('S6', got6 == (34, 34, 1876, 2875, True, True), (got6, floor33, floor34, b3)))
+    out.append(('S6', got6 == (35, 35, 1876, 2875, True, True), (got6, floor33, floor34, b3)))   # R36: v3.5 live
     return out
 
 
@@ -110,7 +110,7 @@ MUTANTS = [
     ('econsim', '    bs = float(block_s or BLOCK_S)\n    slots = ', '    bs = float(block_s or 17.874)\n    slots = ', 'member-share slots on the 59-block time'),
     ('econsim', "W13_MEMBER_SHARE = _MS['share'] if _MS else MEMBER_SHARE_FALLBACK", "W13_MEMBER_SHARE = MEMBER_SHARE_FALLBACK",
      'the 0.0123 fallback kept'),
-    ('econsim', '\nAUDIT_VER_LIVE = 34\n', '\nAUDIT_VER_LIVE = 33\n', 'econsim AUDIT_VER_LIVE 33'),
+    ('econsim', '\nAUDIT_VER_LIVE = 35   # R36', '\nAUDIT_VER_LIVE = 33   # R36', 'econsim AUDIT_VER_LIVE 33'),
     ('sizing', '    floor = audit_bounty_floor(auditors, fee_call, maxn, efee, aver)', '    floor = audit_bounty_floor(auditors, fee_call, maxn, efee)',
      'r8_plan without the live audit version'),
     ('time_to_coins', '    block_ms = econsim.BLOCK_S * 1000.0', "    block_ms = live.get('block_interval_ms', {}).get('mean') or 18000.0",

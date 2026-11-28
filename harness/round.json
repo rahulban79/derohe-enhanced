@@ -1,6 +1,6 @@
 {
  "_doc": "r23c round registry: the one place a round's ids live (read by harness/pipeline/fix_build_verify.py and harness/pipeline/benchlock.py, checked by harness/kat/test_round_registry_r23c.py). The literal string 'pending' means not known yet: never replace it with a guess. Protocol: artifacts/dero-rft.md and harness/README.md.",
- "current": "r35",
+ "current": "r36",
  "upstream_base": "bf274e5",
  "benchlock": "~/derohe-persist/bench.lock",
  "rounds": [
@@ -322,8 +322,9 @@
    "go_mutations": "1960/1960",
    "new_rpc_methods": {},
    "github_sync": {
-    "base": "pending",
-    "target": "pending"
+    "base": "fb639d93",
+    "target": "eb8757ba",
+    "public_commit": "f351bd8"
    },
    "tracks": {
     "miner": "paused",
@@ -334,6 +335,27 @@
   },
   {
    "id": "r36",
+   "status": "in-progress",
+   "version_suffix": "pending",
+   "new_tests_base": "eb8757ba",
+   "merge_commit": "pending",
+   "head_after": "pending",
+   "pipeline_full": "pending",
+   "go_mutations": "pending",
+   "new_rpc_methods": {},
+   "github_sync": {
+    "base": "pending",
+    "target": "pending"
+   },
+   "tracks": {
+    "miner": "paused",
+    "node": "active"
+   },
+   "evidence": "Opened 2026-11-27 after the R35 publish (public f351bd8, pushed by the user 11:04 from private eb8757ba). The user's decisions 2026-11-27 (D-55, child D-GT-90): R36 budget 2.5 DERO (250,000 atomic, gt_round_budget_r36.json); mainnet steps approved, each only after its sim/testnet record passes: O9 lock-up (GT-B146), O6 stake, gt_audit v3.5 install; disclosure notes drafted for the user's send; node-1 handover bans renewed by the user. Carried rows: D-49 (parent), D-GT-89 (child). Node build unchanged (+22102026.r35); miner track PAUSED.",
+   "pipeline_project": "pending"
+  },
+  {
+   "id": "r37",
    "status": "planned",
    "version_suffix": "pending",
    "new_tests_base": "pending",
@@ -350,7 +372,7 @@
     "miner": "paused",
     "node": "active"
    },
-   "evidence": "listed when r35 became the current round (B90: the registry keeps a next planned round); nothing is planned for it yet",
+   "evidence": "listed when r36 became the current round (B90: the registry keeps a next planned round); nothing is planned for it yet",
    "pipeline_project": "pending"
   }
  ]

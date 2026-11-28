@@ -2252,6 +2252,18 @@ OWNED += [f for f in (
     'walletapi/xswd/r35_xswd_test.go',
 ) if f not in OWNED]
 
+# R36 GT-B162: the gt_audit v3.4 behaviour suite on the v3.5 candidate (dvm/r36_audit_v35_suite_test.go; tests only, D-21)
+for _pkg, _pat in {
+    './dvm/': 'TestR36AuditV35CreditsAndVersion|TestR36AuditV35Defaults|TestR36AuditV35GasFigures|TestR36AuditV35HeaderAnchor|TestR36AuditV35OnlyAnchorDiffers|TestR36AuditV35PowGate|TestR36AuditV35Random|TestR36AuditV35SetWorkBoundWindow|TestR36AuditV35SquatAndEfee|TestR36AuditV35WorkGuards',
+}.items():
+    NEW_TESTS[_pkg] = f'{NEW_TESTS[_pkg]}|{_pat}' if _pkg in NEW_TESTS else _pat
+OWNED += [f for f in ('dvm/r36_audit_v35_suite_test.go',) if f not in OWNED]
+
+# R36 B396 / GT-B165 (D-56, D-GT-92): the mempool policy refuses an SC_INSTALL whose SCID starts with 0x3a (glue/dvmscreen
+# ColonSCID; its contract tree can never be committed). Policy only, block validation unchanged (D-21).
+NEW_TESTS['./glue/dvmscreen/'] = f"{NEW_TESTS['./glue/dvmscreen/']}|TestR36DvmscreenColonSCIDInstall"
+OWNED += [f for f in ('glue/dvmscreen/r36_colon_scid_test.go',) if f not in OWNED]
+
 # r23c: the round registry. Before r23c every round re-typed its ids into the run command (--new-tests-base) and into
 # this file (ROUND_NEW_METHODS), and the next session had to dig them out of a transcript. harness/round.json now
 # names them once; 'pending' means not known yet and is never used as a value. A missing or unreadable registry

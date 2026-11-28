@@ -487,8 +487,8 @@
    "file": "cmd/dero-miner/gpu_worker.go",
    "pkg": "./cmd/dero-miner/",
    "test": "TestGPUWorkerRestartsDeadServer",
-   "find": "\t\t\tlogger.Error(err, \"gpu: hash server failed — restarting it\")\n",
-   "replace": "\t\t\tlogger.Error(err, \"gpu: hash server failed — restarting it\")\n\t\t\treturn\n"
+   "find": "\t\t\tlogger.Error(err, \"gpu: hash server failed \u2014 restarting it\")\n",
+   "replace": "\t\t\tlogger.Error(err, \"gpu: hash server failed \u2014 restarting it\")\n\t\t\treturn\n"
   },
   {
    "id": "gm-gpu-mismatch-permanent",
@@ -15727,6 +15727,22 @@
    "find": "\t\tif strings.HasPrefix(a, \"-test.\") {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}",
    "replace": "\t\tif strings.HasPrefix(a, \"-test.\") {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn true\n}",
    "note": "R35 D-45: the name alone must not exempt a process; a derod.test without -test.* flags stays a node (fail closed)"
+  },
+  {
+   "id": "gm-r36-dvmscreen-colon-byte",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR36DvmscreenColonSCIDInstall",
+   "find": "if scid[0] != 0x3a {",
+   "replace": "if scid[0] != 0x3b {"
+  },
+  {
+   "id": "gm-r36-dvmscreen-colon-unwired",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR36DvmscreenColonSCIDInstall",
+   "find": "return ColonSCID(tx.GetHash()) // r36 B396",
+   "replace": "return nil // r36 B396"
   }
  ]
 }

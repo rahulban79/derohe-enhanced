@@ -76,12 +76,13 @@ def ig1(root):
     f = c.contract_files('v3.2', 'v3.1')
     d = c.contract_files()
     ok = (g.ATTEST_SRC == {3: 'gt_attest.bas', 4: 'r34/gt_attest_v4.bas'} and g.attest_src(3) == 'gt_attest.bas'
-          and g.AUDIT_SRC == {'3.3': 'gt_audit.bas', '3.4': 'r34/gt_audit_v34.bas'}
+          and g.AUDIT_SRC == {'3.3': 'gt_audit.bas', '3.4': 'r34/gt_audit_v34.bas', '3.5': 'r35/gt_audit_v35.bas'}   # R36 GT-B162
           and f['prize'] == 'r34/gt_prize_v32.bas' and f['service'] == 'r34/gt_service_v31.bas'
           and d['prize'] == 'gt_prize.bas' and d['service'] == 'gt_service.bas' and d['attest'] == 'gt_attest.bas'
           and d['audit'] == 'gt_audit.bas'
           and all(vc(None, k, new) == old for k, old, new in (('attest', 'gt_attest.bas', 'r34/gt_attest_v4.bas'),
                                                                ('audit', 'gt_audit.bas', 'r34/gt_audit_v34.bas'),
+                                                               ('audit', 'gt_audit.bas', 'r35/gt_audit_v35.bas'),
                                                                ('prize', 'gt_prize.bas', 'r34/gt_prize_v32.bas'),
                                                                ('service', 'gt_service.bas', 'r34/gt_service_v31.bas')))
           and all(vc(None, k, old) is None for k, old in (('attest', 'gt_attest.bas'), ('audit', 'gt_audit.bas')))

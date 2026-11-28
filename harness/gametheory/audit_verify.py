@@ -323,6 +323,15 @@ def list_hashes(records):
             if x.get('task') in AT.TOPO_TASKS and x.get('audit_round') is not None}
 
 
+def contract_label(sv):
+    """R36 GT-B162: the record's contract label from the stored "ver" (none: v3.3; 34: v3.4; 35: v3.5). Pure."""
+    try:
+        v = int((sv or {}).get('ver', 33) or 33)
+    except (TypeError, ValueError):
+        v = 33
+    return f'gt_audit v{v // 10}.{v % 10}'
+
+
 def bind_truth(truth, ver, scid, a):
     """(answer, why) the contract compares for round a: v3.3 the task digest itself; v3.4 (AUD1-04) the digest bound
     to the deployment and the round, gtlib.audit_answer_v34(digest, scid, a). v3.4 without the SCID: (None, why). Pure."""
@@ -628,7 +637,7 @@ def main(argv=None):
                       'missing': (split or {}).get('missing', []), 'global_diff': len((split or {}).get('global') or []),
                       'rounds_diff': sorted((split or {}).get('rounds', {}))}
     doc.update(network=a.network, measured_at=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
-               contract='gt_audit v3.4' if int(sv.get('ver', 33) or 33) >= 34 else 'gt_audit v3.3')
+               contract=contract_label(sv))
     bad = check(doc)
     if bad:
         print('audit_verify: refused to write: ' + '; '.join(bad))
