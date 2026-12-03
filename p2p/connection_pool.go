@@ -109,6 +109,7 @@ type Connection struct {
 	tx_asked           tx_ask_set    // txids recently requested from this peer (tx_ask.go)
 	tx_known           tx_known_set  // txids this peer announced to us; broadcast_Tx skips it for them (tx_known.go)
 	inv_budget         inv_budget    // r22: announced-txid budget of NotifyINV (inv_budget.go)
+	inv_chunk_budget   inv_budget    // r36 B351: announced chunk-ID budget of NotifyINV (r36_inv_chunk_budget.go)
 	obs                conn_observe  // r25 (peers, CO24-N3/N5/N6, B47): per-connection counters for GetPeerInfo (peer_observe.go)
 	traffic            *conn_traffic // payload bytes read/written by the codec (traffic.go)
 

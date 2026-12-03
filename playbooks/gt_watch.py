@@ -49,6 +49,9 @@ ROOT = gx.ROOT
 RT = gx.RT
 MAX_EVERY = 100
 DEFAULT_RUN = 'r34-mainnet-v3'           # the run whose state.json names the live v3 gt_attest
+# R36 GT-B144: every installed gt_attest generation is watched (v3 and v4); a run without a state is skipped
+DEFAULT_RUNS = 'r34-mainnet-v3,r34e-mainnet-v4'
+B60_DECISIONS = ('ok', 'unresolved', 'final-band', 'over-claim')   # gt_external.b60_rule (None = unchecked)
 DRILL_OUT = RT / 'gt_watch_drill_sim.json'
 DRILL_OUT_V4 = RT / 'gt_watch_drill_v4_sim.json'
 
@@ -262,7 +265,46 @@ def check(rec):
                 bad.append(f'{x.get("claim")}: unknown alert kind {x.get("kind")}')
     if rec.get('every', 0) > MAX_EVERY:
         bad.append(f'poll interval above {MAX_EVERY} blocks')
+    claims = [r.get('claim') for r in rows]
+    if len(claims) != len(set(claims)):
+        bad.append('two rows name the same claim (claims of different gt_attest generations must be told apart)')
     return bad
+
+
+def check_record(rec):
+    """R36 GT-B144: --check of a written record: check(), every decision in the b60_rule vocabulary (a pre-R34c
+    'ambiguous' is refused) and its two-node read point ('nodes'), which every poll since GT-B95 writes (gt_fresh
+    watch_vocab refuses the same). The writer runs check_record on every new record too. Pure."""
+    bad = check(rec)
+    for r in rec.get('rows', []):                      # the rule's vocabulary (gt_fresh watch_vocab agrees)
+        if r.get('decision') is not None and r.get('decision') not in B60_DECISIONS:
+            bad.append(f"{r.get('claim')}: decision {r.get('decision')!r} is not a b60_rule decision")
+    return bad + ([] if 'nodes' in rec else ["no 'nodes' read point (a pre-GT-B95 single-node poll)"])
+
+
+def claim_label(i, ver, first):
+    """R36 GT-B144: the record name of claim i: 'c<i>' on the first (v3) generation, as before (gt_omv b60 names its
+    claims so), '<v<ver> or g<n>>:c<i>' on every other generation. Pure."""
+    return f'c{i}' if first else f'{ver}:c{i}'
+
+
+def combine(gens):
+    """R36 GT-B144: one record body from the polls of every watched gt_attest generation. gens = [{'scid12', 'ver',
+    'run', 'rows', 'nodes', 'alerts', 'sent', 'window'}] (rows already public, claims named 'c<i>'). Returns rows (each
+    with 'attest' = scid12 and a claim label unique across generations), the per-generation summary, the first
+    generation's 'nodes' plus 'nodes_by_attest', and the alerts. Pure."""
+    rows, att, by, al = [], [], [], []
+    for n, g in enumerate(gens):
+        tag = f"v{g['ver']}" if g.get('ver') else f'g{n}'
+        for r in g['rows']:
+            r = dict(r, attest=g['scid12'])
+            r['claim'] = claim_label(str(r['claim'])[1:], tag, n == 0)
+            rows.append(r)
+        att.append({'run': g['run'], 'attest_scid': g['scid12'], 'ver': g.get('ver'), 'outside_claims': len(g['rows']),
+                    'checked': sum(1 for r in g['rows'] if r.get('decision')), 'coverage': coverage(g['rows'])})
+        by.append({'attest_scid': g['scid12'], **(g.get('nodes') or {})})
+        al += [dict(x, attest=g['scid12']) for x in g.get('alerts') or []]
+    return rows, att, (gens[0].get('nodes') if gens else None), by, al
 
 
 # ───────────────────────────── drill (DVM) ─────────────────────────────
@@ -416,6 +458,7 @@ def _poll(a, run, url, scid, ours, labels, prev_checks, sender_box, cross=()):
     h = int(gx.rpc(url, 'DERO.GetInfo')['height'])
     r = gx.rpc(url, 'DERO.GetSC', {'scid': scid, 'code': False, 'variables': True})
     sv = r.get('stringkeys') or {}
+    sender_box['ver'] = gx.iv(sv.get('ver'))           # R36 GT-B144: the generation's stated version (v4: 4; v3: none)
     al = alerts(sv)
     for osc in cross:                                     # AUD-ATT4-R1-01: the other gt_attest deployments (read-only)
         osv = gx.rpc(url, 'DERO.GetSC', {'scid': osc, 'code': False, 'variables': True}).get('stringkeys') or {}
@@ -473,7 +516,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--network', choices=['mainnet', 'sim', 'testnet'], default='mainnet')   # R35 GT-B134: + testnet
     ap.add_argument('--run-id', default=None)
-    ap.add_argument('--scid-run', default=DEFAULT_RUN, help='the run whose state.json names the attest SCID')
+    ap.add_argument('--scid-run', default=DEFAULT_RUNS, help='the runs (comma) whose state.json names an attest SCID; '
+                    'R36 GT-B144: every installed generation is watched, a run without a state is skipped')
     ap.add_argument('--wallets', default='m2,m3', help='the challenger first (a second name for the gt_cycle wallet pair)')
     ap.add_argument('--every', type=int, default=50, help=f'blocks between polls (<= {MAX_EVERY})')
     ap.add_argument('--once', action='store_true')
@@ -502,7 +546,7 @@ def main(argv=None):
     if a.check:
         if prev is None:
             print('no record'); return 3
-        bad = check(prev)
+        bad = check_record(prev)
         print('ok' if not bad else 'FAIL ' + '; '.join(bad)); return 3 if bad else 0
     import gtlib  # noqa: E402
     a.run_id = a.run_id or f'r34-watch-{a.network}'
@@ -511,7 +555,15 @@ def main(argv=None):
     url = f'http://{daemons[0]}/json_rpc'
     gt_home = str(gtlib.GT_HOME)
     try:
-        scid = attest_scid(gt_home, a.scid_run)
+        gens = []                                                      # R36 GT-B144: [(run, scid)] of every generation
+        for rn in [x for x in (a.scid_run or '').split(',') if x]:
+            try:
+                gens.append((rn, attest_scid(gt_home, rn)))
+            except (OSError, RuntimeError, ValueError):
+                continue
+        if not gens:
+            raise RuntimeError(f'no attest in the runs {a.scid_run}')
+        scid = gens[0][1]
         cross = [attest_scid(gt_home, x) for x in (a.cross_run or '').split(',') if x]
         ours = our_keys(url, gt_home)
     except (OSError, RuntimeError, ValueError) as e:
@@ -523,24 +575,33 @@ def main(argv=None):
     while True:
         h = int(tip_read(url, gtlib)['height'])                        # R34 GT-B93: failover-safe (decides when only)
         if poll_due(last_h, h, a.every):
-            h, rows, sent, due, window, al = poll(a, run, url, scid, ours, labels, prev_checks, sender, cross)
-            nodes, nal = nodes_agree(daemons, scid, lambda hp, m, p: gx.rpc(f'http://{hp}/json_rpc', m, p))   # R34 GT-B95
-            al = al + nal
-            if nal:
-                run.event('watch_nodes_alarm', kinds=[x['kind'] for x in nal], detail=nodes)
+            polled = []
+            for rn, sc in gens:                                        # R36 GT-B144: every generation, one poll each
+                h, grows, sent, due, window, al = poll(a, run, url, sc, ours, labels, prev_checks, sender.setdefault(sc, {}),
+                                                       cross)
+                nodes, nal = nodes_agree(daemons, sc, lambda hp, m, p: gx.rpc(f'http://{hp}/json_rpc', m, p))   # R34 GT-B95
+                al = al + nal
+                if nal:
+                    run.event('watch_nodes_alarm', kinds=[x['kind'] for x in nal], detail=nodes)
+                polled.append({'scid12': sc[:12], 'ver': sender[sc].get('ver'), 'run': rn, 'rows': grows, 'nodes': nodes, 'alerts': al,
+                               'sent': sent, 'due': due, 'window': window})
+            rows, attests, nodes, nodes_by, al = combine(polled)
+            sent = [x for g in polled for x in g['sent']]
+            window = polled[0]['window']
             run.state['watch_checks'] = prev_checks          # chain counts only (no key): resumable across restarts
             run.save()
             sent_all += sent
             polls += 1
             last_h = h
             rec = {'measured_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'network': a.network, 'height': h, 'attest_scid': scid[:12],
+                   'attests': attests, 'nodes_by_attest': nodes_by,
                    'window': window, 'every': a.every, 'polls': polls, 'rule': 'gt_external.b60_rule (README §10a)',
                    'outside_claims': len(rows), 'checked': sum(1 for r in rows if r.get('decision')), 'coverage': coverage(rows),
                    'rows': rows, 'verdicts': {r['claim']: r['decision'] for r in rows}, 'challenges_sent': sent_all,
                    'challenges_due_unsent': sum(1 for r in rows if str(r.get('action', '')).startswith('challenge due')),
                    'alerts': al, 'nodes': nodes, 'mat_value': 'none until coverage is measured near 1 (H9 deferred); MAT is per SCID, '
                    'never added across gt_attest versions'}
-            bad = check(rec)
+            bad = check_record(rec)                                    # R36 GT-B144: vocabulary + read point too
             if bad:
                 print('FAIL ' + '; '.join(bad)); return 3
             text = json.dumps(rec, indent=1) + '\n'

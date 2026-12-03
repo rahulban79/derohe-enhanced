@@ -59,14 +59,30 @@ def kat_dc3(over):
     return rc == 0 and rc_behind == 5 and {'harness/README.md', 'cmd/derod/rpc/RPC_METHODS.md'} <= listed, (rc, rc_behind, sorted(listed))
 
 
-KATS = [('DC1', kat_dc1), ('DC2', kat_dc2), ('DC3', kat_dc3)]
-OWNERS = {'r31 doc-currency': [k for k, _ in KATS]}
+def kat_dc4(over):
+    """R36 GT-B157: header_problems: an rft whose '## How to start' heading names the current round passes ('Round 36'
+    or 'R36'); one naming only older rounds, one without the heading and a missing file are each a problem"""
+    m = load(over)
+    P, C = m.RFT_HEADERS
+    ok_t = {P: '# x\n## How to start (Round 36: opened ...)\n', C: '## How to start (R36 open; R35 measured)\n'}
+    a = m.header_problems(ok_t, 'r36')
+    b = m.header_problems({P: '## How to start (R35 measured; Round 34)\n', C: 'no heading'}, 'r36')
+    c = m.header_problems({P: ok_t[P]}, 'r36')
+    d = m.header_problems(ok_t, 'r361')
+    ok = a == [] and [x for x, _ in b] == [P, C] and [x for x, _ in c] == [C] and len(d) == 2
+    return ok, f'ok {a} old/none {len(b)} missing {len(c)} other-round {len(d)}'
+
+
+KATS = [('DC1', kat_dc1), ('DC2', kat_dc2), ('DC3', kat_dc3), ('DC4', kat_dc4)]
+OWNERS = {'r31 doc-currency': [k for k, _ in KATS], 'r36 GT-B157': ['DC4']}
 MUTATIONS = [
     ('dc', "    ids = [r['id'] for r in reg.get('rounds', []) if r.get('status') == 'measured']",
      "    ids = [r['id'] for r in reg.get('rounds', [])]", 'r31 doc-currency: an unmeasured round counts'),
     ('dc', "        elif marks[-1] != want:", "        elif marks[0] != want:", 'r31 doc-currency: the first marker counts'),
     ('dc', "        if not marks:\n", "        if False:\n", 'r31 doc-currency: a doc without a marker passes'),
     ('dc', "    return 0 if not probs else 5", "    return 0", 'r31 doc-currency: a doc behind exits 0'),
+    ('dc', "        elif not want.search(h.group(1)):", "        elif False:", 'r36 GT-B157: a stale rft heading passes'),
+    ('dc', "        elif not h:\n", "        elif False:\n", 'r36 GT-B157: an rft without the heading passes'),
 ]
 
 

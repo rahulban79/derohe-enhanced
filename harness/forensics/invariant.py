@@ -30,7 +30,7 @@ QCS2_ANCHORS = [
     ('ciphertext_add', 'ciphertext addition is component-wise point addition', 'cryptography/crypto/algebra_elgamal.go',
      'func (e *ElGamal) Add(addendum *ElGamal) *ElGamal {'),
     ('opening_needs_secret', 'opening a balance uses the holder\'s secret key', 'walletapi/daemon_communication.go',
-     'balance_point.Add(el.Left, new(bn256.G1).Neg(new(bn256.G1).ScalarMult(el.Right, w.account.Keys.Secret.BigInt())))'),
+     'balance_point.Add(el.Left, new(bn256.G1).Neg(ct_scalar_mult(el.Right, w.account.Keys.Secret.BigInt())))'),   # r36 B299: the wallet-local fixed-window mult; still the holder's secret
     ('supply_is_formula', 'the reported supply is the emission formula, not a sum of balances', 'cmd/derod/rpc/rpc_dero_getinfo.go',
      'result.Total_Supply = blockchain.CalcSupply(uint64(chain.Get_Height()))'),
     ('sole_magnitude_gate', 'consensus accepts a payload on one proof boolean', 'blockchain/transaction_verify.go',

@@ -49,7 +49,7 @@ registry by hand). open_page() does it from the newest EARLIER round's page:
 Run by harness/pipeline/regen_round.py --apply (pre step; the regeneration a round opens with, rft §6 step 3a) and by
 the pipeline's S7 before --check-gen. KAT: harness/kat/test_regen_close_r34.py RC1-RC3.
 """
-import html, importlib.util, json, re, sys
+import hashlib, html, importlib.util, json, re, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -201,6 +201,175 @@ def write_known(root=ROOT, check=False):
     cp = root / CLAIMS
     reg = json.loads(cp.read_text())
     reg2 = merge_claims(reg, ent)
+    changed = new != old or reg2 != reg
+    if not check and changed:
+        pp.write_text(new)
+        cp.write_text(json.dumps(reg2, indent=1, ensure_ascii=False) + '\n')
+    return changed, rel(root)
+
+
+# ───────────────────────────── R36 B400: the inflation-window forensics section ─────────────────────────────
+# (R36 pre-HF3 VIS: every record, one block per window, see infwin_records; one record renders as before.)
+# The newest harness/runtime/inflation_window_*.json record (harness/forensics/inflation_window_r36.py derive) is
+# rendered by that tool's render() and spliced between IW_BEGIN and IW_END, right after the "What can be known" block
+# (the forensics part of the page); its units become infwin-* claim entries (G22) sourced to the record and its SHA-256.
+# No record: no section (the page is unchanged). Entry order: before the first gen-/measured-/known- entry, so the
+# other three writers' checks stay current after this one writes (and this one's after theirs).
+IW_BEGIN, IW_END = '<!--infwin-sec:begin-->', '<!--infwin-sec:end-->'
+INFWIN_ID = 'infwin-'
+INFWIN_GLOB = 'harness/runtime/inflation_window_*.json'
+
+
+def infwin_record(root=ROOT):
+    """the newest inflation-window record path (by name: the window dates sort), or None"""
+    fs = sorted(Path(root).glob(INFWIN_GLOB))
+    return fs[-1] if fs else None
+
+
+def _iw_key(rec, name):
+    """the window a record covers: its heights (h0, h1), else its dates (from, to); a record that names neither pair in
+    full is its own window (keyed by its file name), so two such records never collide and drop one another (pure)"""
+    w = rec['window']
+    if w.get('h0') is not None and w.get('h1') is not None:
+        return ('h', str(w['h0']), str(w['h1']))
+    if w.get('from_utc') and w.get('to_utc'):
+        return ('d', str(w['from_utc']), str(w['to_utc']))
+    return ('f', str(name))
+
+
+def _iw_order(item):
+    p, rec, err = item
+    w = (rec or {}).get('window') or {}
+    h0 = w.get('h0')
+    return (0, h0, '', p.name) if isinstance(h0, int) else (1, 0, str(w.get('from_utc', '')), p.name)
+
+
+def infwin_records(root=ROOT):
+    """R36 (pre-HF3 VIS): EVERY inflation-window record, one per window (rendering only the newest by file name hid an
+    older window once a second record existed). For one window the newest file (by name) wins; an unreadable record
+    stays listed with its error (rendered as pending, never dropped). [(path, record or None, error or None)] ordered by
+    the window start."""
+    out = {}
+    for p in sorted(Path(root).glob(INFWIN_GLOB)):
+        try:
+            rec = json.loads(p.read_text())
+            out[_iw_key(rec, p.name)] = (p, rec, None)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            out[('x', p.name)] = (p, None, type(e).__name__)
+    return sorted(out.values(), key=_iw_order)
+
+
+def _iw_one(IW, root, p, rec, err):
+    """(html, rel, sha16) of one window's block inside a multi-window section"""
+    rel_rp = p.relative_to(root).as_posix()
+    dig = hashlib.sha256(p.read_bytes()).hexdigest()
+    w = (rec or {}).get('window') or {}
+    if rec is None:
+        body = f'<p class="pending">This record could not be read ({html.escape(err)}): pending.</p>'
+    else:
+        try:
+            body = IW.render(rec)
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
+            body = (f'<p class="pending">This record is not in the shape inflation_window_r36.py renders '
+                    f'({html.escape(type(e).__name__)} {html.escape(str(e)[:60])}): pending.</p>')
+    span = (f'heights {w["h0"]:,}..{w["h1"]:,}' if isinstance(w.get('h0'), int) and isinstance(w.get('h1'), int) else 'heights pending')
+    when = (f'{w["from_utc"]} to {w["to_utc"]} (UTC), ' if w.get('from_utc') and w.get('to_utc') else '')
+    slug = re.sub(r'[^0-9A-Za-z]+', '-', f'{w.get("h0", "")}-{w.get("h1", "")}-{p.stem}').strip('-')
+    out = '\n'.join([f'<div class="iwrec" id="inflation-window-{html.escape(slug)}">',
+                      f'<h3>Window {html.escape(when + span)}</h3>', body,
+                      f'<p class="src">From <code>{html.escape(rel_rp)}</code> (SHA-256 <code>{dig[:16]}</code>).</p>', '</div>'])
+    return out, rel_rp, dig[:16]
+
+
+def _iw_count(recs):
+    """the section header's count: readable windows and unreadable records named apart, singular for one (pure)"""
+    n, bad = sum(r[1] is not None for r in recs), sum(r[1] is None for r in recs)
+    parts = ([f'{n} window' + ('' if n == 1 else 's')] if n else []) + \
+            ([f'{bad} unreadable record' + ('' if bad == 1 else 's') + ' (pending)'] if bad else [])
+    return ', '.join(parts)
+
+
+def infwin_section(root=ROOT):
+    """(html, [claim entries]) or (None, []) when there is no record. One record: the R36 B400 section byte for byte;
+    several windows: one block per window (infwin_records), each sourced to its own record."""
+    root = Path(root)
+    recs = infwin_records(root)
+    if not recs:
+        return None, []
+    IW = _load(root, 'harness/forensics/inflation_window_r36.py', 'infwin')
+    SN = _load(root, 'harness/soundness.py', 'soundness')
+    one = recs[0][1] if len(recs) == 1 else None
+    if one is not None and isinstance(one.get('window'), dict) and one['window'].get('from_utc') and one['window'].get('to_utc'):
+        rp, rec = recs[0][0], recs[0][1]
+        w = rec['window']
+        rel_rp = rp.relative_to(root).as_posix()
+        dig = hashlib.sha256(rp.read_bytes()).hexdigest()
+        out = '\n'.join([IW_BEGIN, '<section class="dossier" id="inflation-window">',
+                         '<div class="dhead"><span class="pill" style="background:var(--bad)">Forensics</span>'
+                         f'<h2>Inflation-window forensics: {html.escape(w["from_utc"])} to {html.escape(w["to_utc"])} (UTC)</h2></div>',
+                         '<p>Reports of DERO inflation in this window were tested against our own three nodes (read-only) with two '
+                         'independent implementations of every formula. Public values are decidable; amounts inside encrypted '
+                         'transfers are not, for any node (rft §0.8.2).</p>',
+                         IW.render(rec),
+                         f'<p class="src">Generated by harness/kit/soundpage.py from <code>{html.escape(rel_rp)}</code> (SHA-256 '
+                         f'<code>{dig[:16]}</code>), written by harness/forensics/inflation_window_r36.py; never hand-edited.</p>',
+                         '</section>', IW_END])
+        entries = []
+        for kind, u in SN.page_units(out):
+            entries.append({'id': f'{INFWIN_ID}{len(entries) + 1:02d}', 'kind': 'record', 'match': u, 'exact': True,
+                            'source': f'generated by harness/kit/soundpage.py infwin_section() from {rel_rp} (SHA-256 {dig[:16]})'})
+        return out, entries
+    blocks = [_iw_one(IW, root, *r) for r in recs]
+    out = '\n'.join([IW_BEGIN, '<section class="dossier" id="inflation-window">',
+                     '<div class="dhead"><span class="pill" style="background:var(--bad)">Forensics</span>'
+                     f'<h2>Inflation-window forensics: {_iw_count(recs)}</h2></div>',
+                     '<p>Reports of DERO inflation were tested window by window against the chain (read-only) with two '
+                     'independent implementations of every formula. Public values are decidable; amounts inside encrypted '
+                     'transfers are not, for any node (rft §0.8.2).</p>']
+                    + [b for b, _, _ in blocks]
+                    + ['<p class="src">Generated by harness/kit/soundpage.py from every <code>harness/runtime/inflation_window_*.json</code> '
+                       'record (one block per window), written by harness/forensics/inflation_window_r36.py; never hand-edited.</p>',
+                       '</section>', IW_END])
+    own = [({u for _, u in SN.page_units(b)}, rel, d) for b, rel, d in blocks]
+    every = '; '.join(f'{rel} (SHA-256 {d})' for _, rel, d in blocks)
+    entries = []
+    for kind, u in SN.page_units(out):
+        src = next((f'{rel} (SHA-256 {d})' for us, rel, d in own if u in us), every)
+        entries.append({'id': f'{INFWIN_ID}{len(entries) + 1:02d}', 'kind': 'record', 'match': u, 'exact': True,
+                        'source': f'generated by harness/kit/soundpage.py infwin_section() from {src}'})
+    return out, entries
+
+
+def splice_infwin(page, section):
+    """the page with its infwin block replaced, or inserted right after the known block (first use)"""
+    if IW_BEGIN in page and IW_END in page:
+        return page[:page.index(IW_BEGIN)] + section + page[page.index(IW_END) + len(IW_END):]
+    if KN_END not in page:
+        raise ValueError('no known block to place the inflation-window section after')
+    i = page.index(KN_END) + len(KN_END)
+    return page[:i] + '\n\n' + section + page[i:]
+
+
+def merge_infwin(reg, entries):
+    reg = dict(reg)
+    keep = [c for c in reg.get('claims', []) if not str(c.get('id', '')).startswith(INFWIN_ID)]
+    at = next((i for i, c in enumerate(keep) if str(c.get('id', '')).startswith((GEN_ID, MEASURED_ID, KNOWN_ID))), len(keep))
+    reg['claims'] = keep[:at] + entries + keep[at:]
+    return reg
+
+
+def write_infwin(root=ROOT, check=False):
+    """(changed, page rel): splice the inflation-window section and refresh the infwin-* entries; no record: unchanged"""
+    root = Path(root)
+    sec, ent = infwin_section(root)
+    if sec is None:
+        return False, rel(root)
+    pp = root / rel(root)
+    old = pp.read_text()
+    new = splice_infwin(old, sec)
+    cp = root / CLAIMS
+    reg = json.loads(cp.read_text())
+    reg2 = merge_infwin(reg, ent)
     changed = new != old or reg2 != reg
     if not check and changed:
         pp.write_text(new)
@@ -564,6 +733,8 @@ def main(argv=None):
     ap.add_argument('--retire', default='', help='comma-separated hand claim ids the blocks replace on first use')
     ap.add_argument('--open', action='store_true', help='r34 (GT-B52): create the current round page when it is missing')
     ap.add_argument('--check-open', action='store_true', help='r34 (GT-B52): exit 3 when the current round page is missing')
+    ap.add_argument('--write-infwin', action='store_true', help='R36 B400: splice the inflation-window forensics section')
+    ap.add_argument('--check-infwin', action='store_true', help='R36 B400: exit 3 when that section is stale')
     ap.add_argument('--root', default=str(ROOT))
     a = ap.parse_args(argv)
     if a.check_open:
@@ -586,6 +757,10 @@ def main(argv=None):
         ch, r = write_measured(a.root, check=a.check_measured)
         print(f'{r}: measured line {"stale" if a.check_measured and ch else "written" if ch else "current"}')
         return 3 if a.check_measured and ch else 0
+    if a.write_infwin or a.check_infwin:
+        ch, r = write_infwin(a.root, check=a.check_infwin)
+        print(f'{r}: inflation-window section {"stale" if a.check_infwin and ch else "written" if ch else "current"}')
+        return 3 if a.check_infwin and ch else 0
     if a.write_known or a.check_known:
         ch, r = write_known(a.root, check=a.check_known)
         print(f'{r}: known section {"stale" if a.check_known and ch else "written" if ch else "current"}')

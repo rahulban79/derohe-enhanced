@@ -79,12 +79,26 @@ def kill_group(pid):
         pass
 
 
+def tree_env(cwd):
+    """R36 full run 12 (B428): the environment for a command run in a scratch worktree: its own TMPDIR, the sibling
+    directory '<tree>.tmp' (created). Upstream walletapi tests write FIXED names under os.TempDir()
+    (1dero_temporary_test_wallet_src.db, ...): four worktrees run in parallel shared one TMPDIR, and Test_Payload_TX
+    went red UNMUTATED in scratch-tree-2 (control INVALID) while the other three were green. Only a scratch worktree
+    (name 'scratch-tree-*') gets one; any other cwd, or none, inherits the environment (None)."""
+    if not cwd or not Path(cwd).name.startswith('scratch-tree'):
+        return None
+    tmp = Path(cwd).parent / (Path(cwd).name + '.tmp')
+    tmp.mkdir(parents=True, exist_ok=True)
+    return dict(os.environ, TMPDIR=str(tmp), GOTMPDIR=str(tmp))
+
+
 def run_group(argv, cwd=None, timeout=None, **_):
     """r35 (B392): subprocess.run's (returncode, stdout, stderr) for one command run in its OWN process group, decoded
     with errors='replace' (GT-B119). Past `timeout` the whole group is killed and TimeoutExpired is raised:
-    subprocess.run(timeout=) kills only the direct child, so a hung test binary outlived its `go test`."""
+    subprocess.run(timeout=) kills only the direct child, so a hung test binary outlived its `go test`.
+    R36 (B428): a command with a cwd gets that tree's own TMPDIR (tree_env)."""
     p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         text=True, errors='replace', start_new_session=True)
+                         text=True, errors='replace', start_new_session=True, env=tree_env(cwd))
     try:
         out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -131,6 +145,7 @@ def drop_scratch_tree(wt, runner=subprocess.run, root=None):
     is followed by rmtree + `git worktree prune`; only residue after that is reported."""
     import shutil
     root = Path(root or ROOT)
+    shutil.rmtree(Path(wt).parent / (Path(wt).name + '.tmp'), ignore_errors=True)   # R36 B428: its own TMPDIR
     r = runner(['git', 'worktree', 'remove', '--force', str(wt)], cwd=root, capture_output=True, text=True,
                errors='replace', timeout=300)
     if r.returncode == 0:
@@ -252,6 +267,13 @@ def run_mutation(m, text, known, wt, runner=None, clock=None, control=None):
                 rr = runner(['go', 'test', m['pkg'], '-run', f"^{m['test']}$", f'-count={FLAKY_RERUNS}', '-timeout', '360s', '-json']
                             + race, cwd=str(wt), capture_output=True, text=True, errors='replace', timeout=1800)
                 result, why = flaky_target_result(rerun_counts(rr.stdout + rr.stderr)[0].get(m['test']), m['test'])
+            k = 0
+            while result == 'MISSED' and m.get('race') and k < RACE_RETRIES:     # R36 B429
+                k += 1
+                r = runner(['go', 'test', m['pkg'], '-run', f"^{m['test']}$", '-count=1', '-timeout', '120s'] + race,
+                           cwd=str(wt), capture_output=True, text=True, timeout=900, errors='replace')   # one retry
+                if mutation_result(r.returncode, r.stdout + r.stderr) == 'CAUGHT':
+                    result, why = 'CAUGHT', [f'race reported on retry {k}/{RACE_RETRIES} (the detector has no false positives)']
     except subprocess.TimeoutExpired:                 # r35 (B392): run_group has killed the whole process group
         result, why = 'CAUGHT', 'the test hung under the mutation (a hang is a failure)'
     finally:
@@ -378,6 +400,11 @@ def compare_failures(tree, base):
 KNOWN = ROOT / 'harness/loop/KNOWN_TEST_FAILURES.json'
 KNOWN_CLASSES = ('upstream-red', 'flaky')
 FLAKY_RERUNS, FLAKY_MIN_PASS = 3, 2       # r24: a listed flaky test must pass at least 2 of 3 re-runs
+# R36 B429 (full run 13): a -race mutation reads MISSED when the racing accesses happen to be ordered in that run
+# (gm-r36-b382-height-plain-store: CAUGHT in runs 9, 10, 12; MISSED in 13 under four parallel worktrees; 10/10 separate
+# processes CAUGHT in isolation). The race detector reports no false races, so a race mutation is retried up to
+# RACE_RETRIES times, each in its own process, and is CAUGHT when any retry reports it; a non-race MISSED is never retried.
+RACE_RETRIES = 3
 
 
 def load_known(path=None):

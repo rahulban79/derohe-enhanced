@@ -1132,7 +1132,7 @@ MUTATIONS = [  # (KAT, file key, old, new, what)
     ('K8', 'v4', '160 STORE("pr" + ITOA(h), 1)\n', '160 STORE("pr" + ITOA(h), 2)\n', 'a proof path changed'),
     ('K9', 'close', "    s0 = e + 6 if bh < (e + 6) * L else bh // L + 1\n", "    s0 = bh // L\n", 'v3 rollover into the current epoch (v2 rule)'),
     ('K9', 'close', "    if version(sv) >= 4:\n        return iv(sv.get('ul_' + t))\n", "", 'v4 unlock at since + lockh'),
-    ('K10', 'pa', "    return _pv4().weight(s_, S, since_, ul_, h, epochlen)\n",      # R34e: pool_audit.state_weight
+    ('K10', 'pa', "    return _pv4().weight(s_, S, since_, ul_, h, epochlen, base)\n",      # R34e: pool_audit.state_weight
      "    return 100 + (min(100 * s_ // S, 100) if s_ and since_ + epochlen <= h else 0)\n", 'v4 weighed with the v3 boost (no tierf)'),
     # R34e-A1: the sim epoch's storage is exact for every credit, so pool_audit weighs it from storage and never reaches
     # the history branch; the 'stake at block time ignored' mutant moved to test_gt_pool_r34e (PE3, an L8-ambiguous credit)

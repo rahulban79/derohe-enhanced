@@ -76,7 +76,7 @@ RULES = {
     'rejected': 'WARN: the daemon rejected a submitted miniblock',
     'miner_silent': 'ALERT: the current run\'s last log record is more than 5 min older than the capture (TOTAL hashrate is logged every 15 s) — the miner hung or exited',
     'derod_head_missing': 'WARN: the derod log chain (the live derod.log plus its lumberjack backups derod-<time>.log) begins after the run started, so the run\'s first hours have no derod-side share evidence; the drought window starts where the evidence starts (r30: never an ALERT from a log that is not there)',
-    'share_drought': 'ALERT: derod accepted none of our miniblocks for a stretch of the run in which the run\'s own rate expected >= 20 (5/(9 D) shares per hash, the miner\'s own expectedShares; D = median found difficulty); P(0) = e^-20 = 2e-9 — hashing is not reaching the chain',
+    'share_drought': 'ALERT: derod accepted none of our miniblocks for a stretch of the run in which the run\'s own rate expected >= 20 (expected_shares: 10 shares per 18 D hashes times the measured split tail, R36 B37; D = median found difficulty); P(0) = e^-20 = 2e-9 — hashing is not reaching the chain',
     'stale_build': 'WARN: the running miner\'s version differs from this tree\'s config/version.go — the installed binary was not restarted (Round 19: G17 judged a stale r18 miner)',
     'head_missing': 'WARN: the oldest miner log does not begin with a start-up line — the record of that run was truncated or rotated away, so its numbers cover only part of it',
     'split_silent': 'ALERT: the current run was started with --gpu-mode=split, is more than 3 min old and has logged no "GPU split" line (report_split logs one every 60 s) — split never came up or its reporter died, and the run mines without the GPU',
@@ -423,14 +423,31 @@ def own_times(derod_recs):
     return sorted(out)
 
 
+# R36 B37 (PAY23c-6): the expected ACCEPTED shares per network hash. Structure (cmd/dero-miner/outcome.go
+# expectedShares, ARCHITECTURE 31.2): 9 normal miniblocks at D + 1 final at 9D per block = SHARES_PER_BLOCK shares per
+# HASHES_PER_BLOCK_D x D network hashes (the bare 5/(9D) used before R36); times (1 - SPLIT_TAIL_LOSS), the measured
+# GPU-split tail after a job invalidation: 19/19 stale-flagged regular finds orphaned = 1.06 % of found shares (R23c,
+# rft B37). The R23c figure stands until the tail is re-measured on a live miner (B37 (a); the miner track is paused).
+SHARES_PER_BLOCK = 10
+HASHES_PER_BLOCK_D = 18
+SPLIT_TAIL_LOSS = 0.0106
+
+
+def expected_shares(hashes, difficulty, tail=SPLIT_TAIL_LOSS):
+    """R36 B37: accepted shares `hashes` network hashes at NORMAL difficulty `difficulty` are expected to earn. Pure."""
+    if not hashes or not difficulty:
+        return None
+    return hashes * SHARES_PER_BLOCK / (HASHES_PER_BLOCK_D * difficulty) * (1 - tail)
+
+
 def drought(times, t0, t1, mean_hs, difficulty):
     """the longest stretch of [t0, t1] with no accepted own miniblock, and how many the run's own rate expected in
-    it: gap x H/s x 5 / (9 D), the miner's own expectedShares (cmd/dero-miner/outcome.go: 10 shares per 18 D network
-    hashes). Pure: the KAT feeds it numbers."""
+    it: expected_shares(gap x H/s, D) (R36 B37: 10 shares per 18 D network hashes times the measured split tail; the
+    same constants as metrics_intel, KAT IK13). Pure: the KAT feeds it numbers."""
     inside = [t for t in times if t0 <= t <= t1]
     edges = [t0] + inside + [t1]
     gap, at = max(((b - a, a) for a, b in zip(edges, edges[1:])), default=(0.0, t0))
-    exp = round(gap * mean_hs * 5 / (9 * difficulty), 1) if mean_hs and difficulty else None
+    exp = round(expected_shares(gap * mean_hs, difficulty), 1) if mean_hs and difficulty else None
     return {'submissions': len(inside), 'longest_gap_s': round(gap, 1), 'gap_from': at, 'expected_in_gap': exp}
 
 

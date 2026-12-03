@@ -1,14 +1,11 @@
-//go:build r35race
-
-// R35 B382 (finding BC-10): a DEMONSTRATION, not a suite test. HouseKeeping writes pool.height without the pool lock
-// (mempool.go HouseKeeping: `pool.height = height`, called from the chain's cron goroutine) while sort_list reads it
-// (`if v.Height <= pool.height`), reached unlocked through Mempool_List_TX_SortedInfo from the block template.
-// Mempool_Delete_TX has its lock commented out. blockchain/mempool/ is a guarded package (harness/consensus_guard.py
-// CONSENSUS 'blockchain/'), so the fix (an atomic height, a locked Delete wrapper) is a guard proposal, not made here.
+// R35 B382 (finding BC-10): HouseKeeping wrote pool.height without the pool lock (called from the chain's cron
+// goroutine) while sort_list read it, reached unlocked through Mempool_List_TX_SortedInfo from the block template.
+// R36 B382 (guard class mempool-atomic-height, user decision D-58): the height is stored and loaded atomically. This
+// was a -tags r35race demonstration; it is a suite test now and must pass under -race:
 //
-//	go test -race -tags r35race ./blockchain/mempool/ -run TestR35HouseKeepingHeightRace -count=1
+//	go test -race ./blockchain/mempool/ -run TestR35HouseKeepingHeightRace -count=1
 //
-// fails with "race detected" today; that failure is the evidence. Without -tags r35race this file is not built.
+// (R36 B382, D-60: Mempool_Delete_TX now takes the pool lock too; see r36_delete_locked_test.go.)
 
 package mempool
 

@@ -196,7 +196,7 @@ def mv4(M):
 
 def mv5(M):
     mv = M['mv']
-    rec = {'claim_gate': {'cv': 0.085, 'omv_bound': 0.0054, 'fee_bound_max': 0.0055, 'windows': 19}}
+    rec = {'claim_gate': {'cv': 0.085, 'omv_bound': 0.0054, 'fee_bound_max': 0.0055, 'windows': 19, 'ar1': 0.0}}   # R36: + ar1
     a = mv.claim_ok('hashrate +0.4 % measured', rec)
     b = mv.claim_ok('hashrate +0.4 % measured over 3 windows', rec)
     c = mv.claim_ok('the games bound the hashrate a free-entry market would add at about 0.3-0.5 % while they run', rec)
@@ -210,7 +210,7 @@ def mv5(M):
              'hashrate rose 0.4 % (could be noise)': 'windows', 'we measured a 4 % hashrate gain': 'windows',
              'the games raise hashrate by at most 50 %': 'fee bound', 'hashrate increased 0.5 % over 1500 windows': 'only 19',
              'the games add 4 % hashrate': 'fails closed', 'hashrate +0.4 %': 'fails closed',
-             'a 4 % gain in hashrate was observed over 19 windows': 'OMV bound'}
+             'a 9 % gain in hashrate was observed over 9 windows': 'OMV bound'}   # R36 GT-B147: above the two-sample threshold
     ev = {s: mv.claim_ok(s, rec) for s in evade}
     allowed = ['the hashrate effect is bounded by measured fees (0.3–0.5 % of the block reward while games run)',
                'hashrate a free-entry market would add at about 0.3–0.5 % while the games run, and only if outside miners respond',
@@ -218,7 +218,7 @@ def mv5(M):
                'More independent miners raise the hashrate an attacker needs for a 51 % or selfish-mining attack.']
     al = [mv.claim_ok(s, rec) for s in allowed]
     nofb = mv.claim_ok('The hashrate bound is at most 0.5 %.', {'claim_gate': {'cv': 0.085, 'omv_bound': 0.0054}})
-    big_ok = mv.claim_ok({'delta': 0.004, 'measured': True, 'windows': 19}, dict(rec, claim_gate=dict(rec['claim_gate'], cv=0.001)))
+    big_ok = mv.claim_ok({'delta': 0.004, 'measured': True, 'windows': 9}, dict(rec, claim_gate=dict(rec['claim_gate'], cv=0.001)))   # R36: a baseline left
     cells = mv.scan_text('<td>hashrate</td><td>3 wallets: 0.59 %</td><p>We saw hashrate rise 4 %.</p>', rec)
     ok = (not a[0] and not b[0] and 'detection threshold' in b[1] and c[0] and not d[0] and 'fee bound' in d[1] and e[0] is False
           and 'only 19' in e[1] and not f[0] and not g[0] and [x[1] for x in sc] == [False, True]
@@ -372,6 +372,11 @@ def mv11(M):
     return ok, f(good), f(bad_text), f(bad_drill), f(bad_r8)
 
 
+# R36 B372 (katmut.by_design): the couplings of this file, measured 2026-11-28, each with why it is by design
+COUPLED_BY_DESIGN = [
+    {'kats': ['MV4', 'MV9'], 'reason': 'MV9 judges the gt_watch drill with the same GT-B60 watcher rule MV4 pins, so a watcher mutant fails the drill verdict as well'},
+    {'kats': ['MV5', 'MV11'], 'reason': 'MV11 runs the KIT gate omvgate, which embeds the claim gate MV5 pins, so a claim-gate mutant fails the KIT gate as well'},
+]
 KATS = [('MV1', mv1), ('MV2', mv2), ('MV3', mv3), ('MV4', mv4), ('MV5', mv5), ('MV6', mv6), ('MV7', mv7), ('MV8', mv8), ('MV9', mv9),
         ('MV10', mv10), ('MV11', mv11)]
 PATHS = {'mv': 'harness/gametheory/miner_value.py', 'gx': 'harness/gametheory/gt_external.py', 'sz': 'harness/gametheory/sizing.py',
@@ -388,7 +393,7 @@ MUTATIONS = [
     ('gw', "        elif height > (c['h'] or 0) + window:", "        elif height > (c['h'] or 0) + window + 1000:", 'B-miss: a challenge sent after the window'),
     ('mv', "    if min(figs) < dmin:", "    if min(figs) < dmin and False:", "B-claim: a planted 'hashrate +0.4 % measured' allowed"),
     ('mv', "        return False, ('hashrate % sentence refused:", "        return True, ('hashrate % sentence refused:", 'B-claim: the gate fails open (an unrecognised hashrate % sentence allowed)'),
-    ('mv', "    if f['windows'] > have:", "    if False:", 'B-claim: stated windows above the record windows accepted (1500 of 19)'),
+    ('mv', "    if f['windows'] >= have:", "    if False:", 'B-claim: stated windows above the record windows accepted (1500 of 19)'),
     ('mv', "        if max(figs) > fb + 1e-12:", "        if False:", "B-claim: a bound above fee_bound_max allowed ('at most 50 %')"),
     ('mv', "    if measured and gain:", "    if measured and gain and not BOUND_WORDS.search(s):", "B-claim: a hedge word cancels a measured verb ('rose 0.4 % (could be noise)')"),
     ('mv', "    figs = _figures(s)\n", "    figs = _figures(s[HASH_RX.search(s).end():])\n", "B-claim: a % before the word hashrate is not read ('a 4 % hashrate gain')"),
@@ -446,7 +451,7 @@ def main(argv):
     spec = importlib.util.spec_from_file_location('katmut_ws2', ROOT / 'harness/kit/katmut.py')
     K = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(K)
-    missed = coupled = 0
+    missed = coupled = designed = 0
     for k, find, repl, why in MUTATIONS:
         text = (ROOT / PATHS[k]).read_text(encoding='utf-8')
         if text.count(find) != 1:
@@ -470,7 +475,8 @@ def main(argv):
         print(f'  {verdict:<9} {why}' + (f'  [{",".join(failed)}]' if failed else ''))
         missed += verdict != 'proved'
         coupled += bool(cpl)
-    print('\n' + K.summary('r34 WS2 miner-value KATs', len(KATS), len(MUTATIONS), missed, coupled))
+        designed += K.by_design(cpl, COUPLED_BY_DESIGN)   # R36 B372: a named coupling
+    print('\n' + K.summary('r34 WS2 miner-value KATs', len(KATS), len(MUTATIONS), missed, coupled, designed))
     return 4 if missed else 0
 
 

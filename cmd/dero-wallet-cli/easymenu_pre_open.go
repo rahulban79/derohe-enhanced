@@ -200,7 +200,7 @@ func handle_easymenu_pre_open_command(l *readline.Instance, line string) {
 		menu_mode = false
 		logger.Info("Prompt mode enabled")
 	case "0", "bye", "exit", "quit":
-		globals.Exit_In_Progress = true
+		set_exit_in_progress()
 	default: // just loop
 
 	}

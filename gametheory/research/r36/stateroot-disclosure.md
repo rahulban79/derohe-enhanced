@@ -1,7 +1,8 @@
 # Fastsync trusts one peer's state: the state-hash check is an empty ToDo (defensive disclosure note, R36, CL-STATEROOT)
 
-Status: operator-level mitigation in this tree (a second, independently synced node compared by tree hash); derod is
-unchanged. Source: child rft GT-B131, parent rft B368 (R35). Class-only.
+Status: node-local detection in derod (R36: a K-of-N peer state-hash agreement check, observe only) and an
+operator-level check (a second, independently synced node compared by tree hash). Source: child rft GT-B131, parent
+rft B368 (R35). Class-only.
 
 ## Class
 
@@ -29,8 +30,17 @@ mainnet: our two nodes agreed (below).
   (`bootstrap_tree_agree`, `peer_overlap_zero`). Measured in R35: tree hashes agree on both nodes at 7,930,065
   (max of the two pruned floors + 8); every two-node audit round records both nodes' tree hashes (R36 gt_audit v3.5
   round 0: `chain_agree` true on 2 distinct nodes).
-- Residuals: the serving peer of each bootstrap is not recorded by derod; a pruned window is not replayed on a shadow
-  node; derod has no opt-in K-of-N peer tree-hash agreement (all three booked in GT-B131 / B368).
+- R36, in derod (`p2p/r36_state_agreement.go`): every peer already advertises the state hash at its top with its
+  topoheight. Once a minute the node compares its own state hash with every peer at exactly its own topoheight and
+  exports the counts (`p2p_state_hash_agree_peers`, `p2p_state_hash_disagree_peers`); when at least 2 peers disagree
+  and they outnumber the agreeing ones, `p2p_state_hash_minority` is 1 and a warning is logged. A node bootstrapped
+  from a dishonest snapshot differs from every honest peer at every later height, so this detects it. Observe only:
+  nothing is refused. Test: `TestR36StateAgreement` (`./p2p`), three planted mutations caught.
+- The serving peer of a bootstrap is recorded: "Bootstrap Initiated" is logged by the connection's logger, which is
+  named by the peer address.
+- Not possible node-locally: refusing a snapshot before it is accepted (peers advertise only the hash at their own top;
+  a per-topoheight request is a protocol change, a committed root is a fork), and replaying a pruned window (a pruned
+  node no longer holds those blocks).
 
 ## Upstream fix needed
 

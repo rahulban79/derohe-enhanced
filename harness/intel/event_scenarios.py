@@ -158,6 +158,14 @@ def evaluate(recs):
     return out
 
 
+def _freshness():
+    import importlib.util as _iu
+    spec = _iu.spec_from_file_location('freshness_for_event_scenarios', ROOT / 'harness/kit/freshness.py')
+    m = _iu.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--metrics', help='a saved read-only /metrics scrape of the live node')
@@ -170,7 +178,9 @@ def main():
     rec = {'tool': 'harness/intel/event_scenarios.py', 'command': ' '.join(cmd), 'go_test_exit': rc,
            'when': datetime.datetime.now().astimezone().isoformat(timespec='seconds'), 'records': recs,
            'rules': {k: [{'rule': n, 'ok': o} for n, o, _ in v] for k, v in ver.items()},
-           'items': {k: list(v) for k, v in ITEMS.items()}, 'live_series': LIVE, 'live': live, 'ok': ok}
+           'items': {k: list(v) for k, v in ITEMS.items()}, 'live_series': LIVE, 'live': live, 'ok': ok,
+           # R36 B373: the p2p sources the scenarios ran on (kit/freshness.py G40 fails a record whose stamp differs)
+           'source_sha256': _freshness().p2p_source_hash(ROOT)}
     stamp = datetime.datetime.now().strftime('%Y%m%dT%H%M%S')
     dest = ROOT / 'harness' / 'runtime' / f'event_scenarios_{stamp}.json'
     dest.write_text(json.dumps(rec, indent=1) + '\n')

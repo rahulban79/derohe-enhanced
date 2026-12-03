@@ -14,7 +14,7 @@ Now there are two checks:
                  and so does an entry without a reason or one that no longer matches a lost function (the list
                  cannot rot, as harness/intel/detector_allow.json).
 The detail also states the blockchain package's risk coverage against the R35 target (B385: >= 20 of its risk
-functions); the target is reported, not gated.
+functions); since R36 a snapshot below the target fails G16 (the rows that reach it: mine_findings RISK_PINS).
 
   covratchet.g16(snapshots, carry)  snapshots = [(name, doc)] oldest first (doc = coverage_<ts>.json), carry = the
                                     parsed carry-over file (or None) -> (ok, detail, info)
@@ -25,7 +25,7 @@ from pathlib import Path
 CARRY_FILE = 'harness/intel/coverage_carryover.json'
 COVERED = re.compile(r'coverage risk-function (\S+) covered=1$')
 EXISTS = re.compile(r'coverage risk-function (\S+) covered=\d$')
-BLOCKCHAIN_TARGET = 20          # R35 B385 target for blockchain/ risk functions covered
+BLOCKCHAIN_TARGET = 20          # R35 B385 target for blockchain/ risk functions covered; gated since R36
 
 
 def covered_set(doc):
@@ -75,8 +75,12 @@ def g16(snapshots, carry=None):
     if stale:
         problems.append(f'stale carry-over entr(y/ies) (no longer lost): {stale[:5]}')
     pk = (now.get('packages') or {}).get('blockchain') or {}
-    bc = f"blockchain risk {pk.get('risk_covered')}/{pk.get('risk')} (R35 target >= {BLOCKCHAIN_TARGET})" if pk else 'blockchain risk ?'
+    bc = f"blockchain risk {pk.get('risk_covered')}/{pk.get('risk')} (target >= {BLOCKCHAIN_TARGET}, gated)" if pk else 'blockchain risk ?'
     tot = now.get('total') or {}
+    # R36 B385: the blockchain target is GATED (it was only reported in R35): below it, G16 fails
+    below = bool(pk) and int(pk.get('risk_covered') or 0) < BLOCKCHAIN_TARGET
+    if below:
+        problems.append(f"blockchain risk coverage {pk.get('risk_covered')}/{pk.get('risk')} below the target {BLOCKCHAIN_TARGET}")
     ok = bool(now_all) and not lost_same and not unlisted and not problems
     det = (f"risk {tot.get('risk_covered')}/{tot.get('risk')}; ratchet over {len(same)} earlier snapshot(s) of method {meth}: "
            f"{len(ever_same)} function(s) ever covered, lost {lost_same[:5]}; across method changes ({len(earlier)} snapshots): "

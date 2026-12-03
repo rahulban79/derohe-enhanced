@@ -277,6 +277,11 @@ def kat_gr7(over):
     return ok, [round(g, 3) for g in gaps]
 
 
+# R36 B372 (katmut.by_design): the couplings of this file, measured 2026-11-28, each with why it is by design
+COUPLED_BY_DESIGN = [
+    {'kats': ['GR2', 'GR6'], 'reason': 'GR6 aggregates the per-epoch rewards whose formula GR2 pins, so a reward-formula mutant changes the aggregate figures as well'},
+    {'kats': ['GR3', 'GR4'], 'reason': 'GR3 drives the refusal path through the same private writer GR4 pins (assert_private / write_private), so a pseudonym mutant fails the refusal run as well'},
+]
 KATS = [('GR1', kat_gr1), ('GR2', kat_gr2), ('GR3', kat_gr3), ('GR4', kat_gr4), ('GR5', kat_gr5), ('GR6', kat_gr6),
         ('GR7', kat_gr7)]
 OWNERS = {'r32 anchors': ['GR1'], 'r32 formula': ['GR2'], 'r32 refusal': ['GR3'], 'r32 privacy': ['GR4'],
@@ -351,7 +356,7 @@ def main(argv):
         print(f'\nr32 gt-reward KATs: {sum(o for _, o, _ in res)}/{len(KATS)} ok · mutations not run (a KAT failed)')
         return 3
     K = katmut()
-    missed = coupled = 0
+    missed = coupled = designed = 0
     for key, find, repl, why in MUTATIONS:
         text = (ROOT / PATHS[key]).read_text(encoding='utf-8')
         if text.count(find) != 1:
@@ -367,7 +372,8 @@ def main(argv):
         print(f'  {verdict:<9} {why}' + (f'  [{",".join(failed)}]' if failed else ''))
         missed += verdict != 'proved'
         coupled += bool(cpl)
-    print('\n' + K.summary('r32 gt-reward KATs', len(KATS), len(MUTATIONS), missed, coupled))
+        designed += K.by_design(cpl, COUPLED_BY_DESIGN)   # R36 B372: a named coupling
+    print('\n' + K.summary('r32 gt-reward KATs', len(KATS), len(MUTATIONS), missed, coupled, designed))
     return 4 if missed else 0
 
 

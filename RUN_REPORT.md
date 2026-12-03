@@ -2086,4 +2086,51 @@ an explicit token to R36 (parent D-49: 94 rows, of which 25 REPORT-ONLY monitors
 child D-GT-89: 31 rows), and 184 parent rows that no area owned are now in an area backlog. Mainnet value-moving steps
 stay the user's (sim/testnet record and approval first).
 
-<!-- doc-current-through: r35 -->
+## Round 36 (2026-11-27 .. 2026-12-03): disclosures, node-local mitigations, a closed 126-row plan, the timeout ledger, node build +22102026.r36
+
+**Why.** R36 opened after the R35 publish (parent rft D-55) with three mainnet steps the user approved (child D-GT-90),
+the Foundation-disclosure notes and their node-local mitigations (D-56, D-57, D-59), and the user's close rule: every
+R36 row is done in R36 unless that is impossible (D-58). Mid-round the user asked for two more things: no task may end
+early without a record (D-62), and forensics of the inflation reports of 2026-11-27..30 (D-64).
+
+**Built.** Lanes L1-L8 of the close plan (`harness/runtime/r36_close_plan.json`) were merged one branch at a time.
+- **Disclosures.** Class-level notes were published in the interim public copy, gametheory/research/r36/. Each class
+  has a node-local measure:
+  - a mempool guard for SC installs whose SCID starts with 0x3a;
+  - GetGasEstimate refuses a call whose transfers reach an unregistered destination;
+  - strict hash parameters on the RPC;
+  - an opt-in K-of-N fastsync tree-hash agreement and an observe-only peer state-hash check.
+- **gt_audit v3.5** is installed on mainnet.
+- **Timeout ledger.** `harness/kit/timeoutledger.py` turns every job, stage and pipeline run into an event. A failure
+  stays open until a later run passes it or a triage closes it, and `--check` gates every regen.
+- **Inflation window.** `harness/forensics/inflation_window_r36.py` read heights 7,959,323..7,975,154 on three nodes:
+  public values PROVEN-NO-INFLATION-IN-SCOPE; hidden amounts NOT-DECIDABLE.
+- **Node build** `+22102026.r36`.
+
+**Closing pipeline.** The full runs failed on real defects, each fixed in the round before the next run:
+- run 9: four mutation rows named test prefixes that `go test -list` does not print, and one mutation left a
+  variable unused (D-63; the anchors KAT now checks the test names first);
+- run 11: a KAT rebuilt its pre-fix mutant from the post-merge HEAD;
+- run 12: parallel mutation worktrees shared one TMPDIR (B428);
+- run 13: a -race mutation was missed under load (B429: retries in its own process);
+- run 14: a copy race between in-tree planted-copy writers (B430: KAT_SERIAL).
+
+Full run 15 (`pipeline_20261202T050122`, commit 1175fdf1) passed every stage, in 16,065 s:
+- go mutations 2,144 / 2,144;
+- race, 27 packages, 0 races;
+- shadow node;
+- install.
+
+The certifying project-only run (`pipeline_20261202T132414`) passed its project stage: KAT files 362 / 362, planted
+defects 2,839 / 2,839. Its regen stopped on one held ledger false alarm; regen 43 passed after it was triaged.
+
+**Measured.** Node 1 and node 2 run `+22102026.r36` at one tip (7,987,564, same hash). The 10-minute live window
+(`harness/runtime/r36_live_window_20261203.txt`):
+- 10 / 10 synced, lag 0, 0 recovered panics;
+- emission audit OK: issued = formula, every payee explained.
+
+**Carried, by name.** The parent's B370 and B423 (D-68) and the child's GT-B109 and GT-B157 (D-GT-105) move to R37, as
+do the earlier R36 carries. Each needs a quiet host or a long read-only job, not a code change. One disclosure
+class's detail stays out of the public copy until the Foundation replies or 90 days pass.
+
+<!-- doc-current-through: r36 -->

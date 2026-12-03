@@ -98,7 +98,8 @@ def figures(root):
     rng = a.get('proven_range') or [p['start_height'], p['end_height']]
     cen = _load(root, f'{RT}/gt_pool_census_mainnet.json')
     L = int(p.get('epochlen') or 400)
-    ce = sorted(cen['epochs'])
+    cv = census_view(cen)                             # R36: the live generation may have no proven epoch yet
+    ce = cv['epochs']
     omv = _load(root, f'{RT}/gt_omv_mainnet.json')
     K1 = omv['kpis']['K1']
     ext = _load(root, f'{RT}/gt_external_mainnet.json')
@@ -132,10 +133,14 @@ def figures(root):
     F['burned'] = {'text': f'{int(a.get("burned") or 0):,} atomic burned and held by the pool contract at the end of epoch {p["epoch"]:,} '
                            '(locked forever; checkable with DERO.GetSC)', 'record': prel, 'from': int(p['start_height']), 'upto': int(p['end_height']),
                    'aggregate': True}
-    F['census'] = {'text': (f'miner concentration seen by the contract over epochs {ce[0]:,}–{ce[-1]:,}: {cen["miniblocks"]:,} verified '
-                            f'miniblocks from {cen["keyhashes"]} miner keys, the largest {100 * cen["top_share"]:.1f} % (alarm threshold '
-                            f'{100 * cen["threshold"]:.0f} %: {cen["state"]})'), 'record': f'{RT}/gt_pool_census_mainnet.json',
-                   'from': ce[0] * L, 'upto': (ce[-1] + 1) * L - 1, 'aggregate': True}
+    F['census'] = ({'text': (f'miner concentration seen by the contract over epochs {ce[0]:,}–{ce[-1]:,}{cv["label"]}: '
+                             f'{cv["miniblocks"]:,} verified miniblocks'
+                             + (f' from {cv["keyhashes"]} miner keys' if cv['keyhashes'] is not None else '')
+                             + f', the largest {100 * cv["top_share"]:.1f} % (alarm threshold {100 * cen["threshold"]:.0f} %: {cv["state"]})'),
+                    'record': f'{RT}/gt_pool_census_mainnet.json', 'from': ce[0] * L, 'upto': (ce[-1] + 1) * L - 1, 'aggregate': True}
+                   if ce else
+                   {'text': 'miner concentration: no pool generation has a proven epoch in the census yet (pending)',
+                    'record': f'{RT}/gt_pool_census_mainnet.json', 'from': 0, 'upto': 0, 'aggregate': True})
     F['k1'] = {'text': (f'fees the games paid to outside miner keys by the consensus fee split: {K1["value"]} {K1["unit"]} over '
                         f'{K1["blocks"]:,} blocks of {K1["round"]} (measured to height {omv["height"]:,}); internal prizes, bounties '
                         'and locks count 0'), 'record': f'{RT}/gt_omv_mainnet.json', **k1_span(omv, K1)}
@@ -150,6 +155,27 @@ def figures(root):
     F['audit'] = {'text': f'contract audit findings GT-A01..GT-A{tot:02d}: {fx} of {tot} fixed, each with a regression test',
                   'record': RFT, 'from': int(ext['height']), 'upto': int(ext['height']), 'aggregate': False}
     return F
+
+
+def census_view(cen):
+    """R36 (regen 23, 2026-11-30: IndexError on ce[0]): the census figures the announcement states. The record's top level
+    is the LIVE pool generation (pool_census --generations); a live generation with no proven epoch (v5 after its install:
+    every walk refused, GT-B141) has epochs []. Then the newest generation WITH epochs is stated, named as such, never a
+    zero census and never a crash; no generation with epochs -> epochs [] (the caller states 'pending'). Pure."""
+    eps = sorted(cen.get('epochs') or [])
+    def view(src, eps, label):
+        return {'epochs': eps, 'miniblocks': src.get('miniblocks', 0), 'keyhashes': src.get('keyhashes'),
+                'top_share': src.get('top_share', 0.0), 'state': src.get('state'), 'label': label,
+                'top5': src.get('top5') or [], 'threshold': src.get('threshold', cen.get('threshold')),
+                'min_sample': src.get('min_sample', cen.get('min_sample'))}
+    if eps:
+        return view(cen, eps, '')
+    live = cen.get('live_generation')
+    for g in reversed(cen.get('generations') or []):
+        if g.get('epochs'):
+            return view(g, sorted(g['epochs']),
+                        f' of the previous pool generation (v{g.get("ver")}; the live {live or "generation"} has no proven epoch yet)')
+    return dict(view(cen, [], ''), miniblocks=0, keyhashes=None, top_share=0.0, top5=[])
 
 
 BEACON_KEYS = (('ann_pool', 'pool'), ('ann_epochs', 'epochs'), ('ann_burned', 'burned'), ('ann_census', 'census'),

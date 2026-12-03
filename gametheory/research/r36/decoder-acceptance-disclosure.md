@@ -50,6 +50,13 @@ All in `glue/txcanon.Admit` / `Check` (`glue/txcanon/txcanon.go:316`), the wrapp
 - Unknown types: the RPC path reads the type from the header before `Deserialize` and refuses it
   (`glue/txprecheck/window.go:89`); p2p and RPC wrap `Deserialize` in a recover; the emission auditor's `DecodeTx`
   recovers and refuses a body that does not re-serialize to its own length.
+- Wallet side (R36, B309 / B297): the wallet decodes the transactions a daemon or a user hands it through a recover
+  (`walletapi/r36_wallet_decode.go`, `decode_tx`), so an unknown type is skipped in the history sync instead of ending
+  it, and the payment-proof check answers an error instead of panicking (`TestR36WalletDecodeUnknownType`); a
+  transfer to an address with non-canonical key bytes is refused before it is built
+  (`TestR36TransferRefusesNonCanonicalDestination`). Planted mutations caught 4/4.
+- Not possible node-locally: refusing a block that carries such a transaction (a chain split), and the transactions
+  already mined (below).
 
 All the tests named in this note pass at this commit.
 
@@ -59,7 +66,11 @@ All the tests named in this note pass at this commit.
   bytes equal the re-encoding. Scalars: < the group order. Proof and statement bodies: exactly the bytes their
   structure needs, with a short read as an error. Types: an error, never a panic.
 - Activate at a fork height, after a census of the whole mined history shows which mined transactions the rule
-  would invalidate.
+  would invalidate. That census exists for heights 0..7,876,000 (R30, rft B248; counts and a list hash only): 0
+  non-canonical points of 138,367,234 and 49 accepted transactions with a proof scalar at or above the group order
+  among 46,856,956 scalars, in 18 batches across heights 7,156,400..7,251,599, all below the HF3 window (txid list
+  sha256 prefix `ef7ec548`; the list itself is kept off-repo). The rule would invalidate those 49 unless it activates
+  above them, which any future fork height does.
 
 ## Disclosure handling
 

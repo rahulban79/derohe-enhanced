@@ -1,0 +1,12 @@
+{
+ "kind": "a2_seed_archive",
+ "class": "DERIVED by our own node's 2026-08 replay from its fastsync base at the slice's first topo; not end-state-checked until replay",
+ "archive": "archive:replaywall-20260819 (copy, APFS-cloned)",
+ "slice_first_topo": 7453290,
+ "slice_records": 14632,
+ "top_topo": 7467515,
+ "top_blid": "5460bce958ff0642dcbabbade30fee81589c69bee6d1a1e987df99768d2b2579",
+ "top_state_version": 18960,
+ "top_root": "d3345594b8bb324b60940c0bea625c57567f09ac889704dba57935de407bd324",
+ "chain_topoheight_after_open": 7467515
+}

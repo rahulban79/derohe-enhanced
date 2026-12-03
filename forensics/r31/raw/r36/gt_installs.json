@@ -1,0 +1,86 @@
+{
+ "contracts": [
+  {
+   "contract": "attest",
+   "generation": "v3 (R34)",
+   "install_height": 7926577,
+   "installed": true
+  },
+  {
+   "contract": "audit",
+   "generation": "v3 (R34)",
+   "install_height": 7926595,
+   "installed": true
+  },
+  {
+   "contract": "prize",
+   "generation": "v3 (R34)",
+   "install_height": 7926589,
+   "installed": true
+  },
+  {
+   "contract": "service",
+   "generation": "v3 (R34)",
+   "install_height": 7926583,
+   "installed": true
+  },
+  {
+   "contract": "beacon",
+   "generation": "v3 (R34)",
+   "install_height": 7927412,
+   "installed": true
+  },
+  {
+   "contract": "pool",
+   "generation": "v3 (R34)",
+   "install_height": 7927406,
+   "installed": true
+  },
+  {
+   "contract": "attest",
+   "generation": "v4 (R34e)",
+   "install_height": 7932484,
+   "installed": true
+  },
+  {
+   "contract": "audit",
+   "generation": "v4 (R34e)",
+   "install_height": 7932503,
+   "installed": true
+  },
+  {
+   "contract": "prize",
+   "generation": "v4 (R34e)",
+   "install_height": 7932497,
+   "installed": true
+  },
+  {
+   "contract": "service",
+   "generation": "v4 (R34e)",
+   "install_height": 7932490,
+   "installed": true
+  },
+  {
+   "contract": "beacon",
+   "generation": "v4 (R34e)",
+   "install_height": 7933684,
+   "installed": true
+  },
+  {
+   "contract": "pool",
+   "generation": "v4 (R34e)",
+   "install_height": 7933678,
+   "installed": true
+  },
+  {
+   "contract": "pool",
+   "generation": "v2 (R33)",
+   "install_height": 7916060,
+   "installed": true
+  }
+ ],
+ "height": 7965870,
+ "measured_at": "2026-11-28T01:44:52-0800",
+ "network": "mainnet",
+ "source": "harness/runtime/gt_contracts_mainnet.json (DERO.GetSC per SCID)"
+}

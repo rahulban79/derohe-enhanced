@@ -294,7 +294,11 @@ METRIC_NAMES = ('rpc_reorgs_observed_total', 'rpc_reorg_replaced_topoheights_tot
                 'tx_policy_pool_full_refused_total', 'dero_emission_audit_blocks_total',
                 'blockchain_block_rejected_total', 'p2p_miniblock_refused_total', 'p2p_block_offer_duplicate_total',   # r25
                 # R35 FX35-04: the emission auditor's denominators (a bare alerts_total 0 cannot tell a stuck auditor)
-                'dero_emission_audit_verified_heights', 'dero_emission_audit_errors_total', 'dero_emission_audit_alerts_total')
+                'dero_emission_audit_verified_heights', 'dero_emission_audit_errors_total', 'dero_emission_audit_alerts_total',
+                # R36 B380 (R35-B45): glue/txcanon Observe's registration classes (counted, nothing refused)
+                'block_tx_registration_noncanonical_total',
+                # R36 CL-STATEROOT: the K-of-N peer state-hash agreement (p2p/r36_state_agreement.go), kept per capture
+                'p2p_state_hash_agree_peers', 'p2p_state_hash_disagree_peers', 'p2p_state_hash_minority')
 
 
 def read_metrics(url=METRICS_URL):
@@ -884,6 +888,7 @@ def analyze(cap, R, root=ROOT):
     k['peers_below_v3'] = pi_.get('peers_below_v3', 'pending') if 'error' not in pi_ else 'pending'
     k['peer_versions'] = pi_.get('top_versions', 'pending') if 'error' not in pi_ else 'pending'
     k.update(emission_kpis(met))                                                            # R35 FX35-04 (D21)
+    k.update(registration_kpis(met))                                                        # R36 B380
     out['kpis'] = k
     # series for the page: per-100-block bins
     bins = []
@@ -1228,6 +1233,23 @@ def emission_kpis(met):
             'emission_verified_heights': one('dero_emission_audit_verified_heights'),
             'emission_alerts_total': one('dero_emission_audit_alerts_total'),
             'emission_errors_total': one('dero_emission_audit_errors_total')}
+
+
+REG_CLASSES = ('undecodable', 'identity', 'alias_flag', 's_unreduced', 'c_unreduced')    # glue/txcanon/txcanon.go:277-281
+
+
+def registration_kpis(met):
+    """R36 B380: block_tx_registration_noncanonical_total{class} (glue/txcanon Observe, R35) as KPIs: the sum over its
+    classes and the per-class counts. A node that does not export the family is 'pending', never 0. Pure."""
+    met = met if isinstance(met, dict) else {}
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)    # noqa: E731
+    by = {}
+    for kk, v in met.items():
+        m = re.match(r'^block_tx_registration_noncanonical_total\{class="(\w+)"\}$', kk)
+        if m and num(v):
+            by[m.group(1)] = int(v)
+    return {'registration_noncanonical_total': sum(by.values()) if by else 'pending',
+            'registration_noncanonical_by_class': {c: by.get(c, 'pending') for c in REG_CLASSES} if by else 'pending'}
 
 
 def auditor_advancing(cap, R, k):
@@ -1585,6 +1607,7 @@ SERIES_SCOPE = {
     # R35 FX35-04 (D21): node emission-auditor counters (derod /metrics, reset on restart); the next capture's delta reads these
     'emission_blocks_audited': 'since-start', 'emission_verified_heights': 'since-start', 'emission_alerts_total': 'since-start',
     'emission_errors_total': 'since-start',
+    'registration_noncanonical_total': 'since-start',    # R36 B380 (derod /metrics, reset on restart)
     'peers_connected': 'point', 'peers_below_v3': 'point', 'peer_versions': 'point',
     'ts': 'meta', 'captured': 'meta', 'version': 'meta', 'capture': 'meta', 'mode': 'meta', 'grades': 'window', 'detectors': 'window',
 }
@@ -1660,6 +1683,168 @@ def coverage(rows, lo=None, hi=None):
         gaps.append([cur, hi])
     span = hi - lo + 1 if hi >= lo else 0
     return {'span': [lo, hi], 'covered': cov, 'gaps': gaps, 'ratio': round(cov / span, 6) if span else 0.0}
+
+
+CADENCE_MAX_S = 12 * 3600      # R36 B342 (decision: a consensus capture at least every 12 h)
+
+
+def cadence(rows, start, now, max_gap_s=CADENCE_MAX_S):
+    """R36 B342: (ok, detail, holes) of the capture cadence since the round start: the time from the start to the first
+    capture, between successive captures and from the last capture to `now` must each be <= max_gap_s (holes: the
+    [from, to, seconds] spans over it). start / now: aware datetimes. Pure."""
+    ts = sorted(t for t in (_row_time(r) for r in rows) if t and start < t <= now)
+    pts = [start] + ts + [now]
+    holes = [[a.isoformat(timespec='seconds'), b.isoformat(timespec='seconds'), int((b - a).total_seconds())]
+             for a, b in zip(pts, pts[1:]) if (b - a).total_seconds() > max_gap_s]
+    worst = max(((b - a).total_seconds() for a, b in zip(pts, pts[1:])), default=0)
+    det_ = (f'{len(ts)} capture(s) since {start.isoformat(timespec="seconds")}; longest gap {worst / 3600:.1f} h '
+            f'(limit {max_gap_s / 3600:g} h)' + (f'; {len(holes)} hole(s) {holes[:3]}' if holes else ''))
+    return not holes, det_, holes
+
+
+BUSY_MARKS = ('harness/pipeline/fix_build_verify.py', 'harness/pipeline/regen_round.py',
+              'harness/kat/test_')       # R36 B433: a KAT run checks page currency (the R36 close run 49 SA0/SA3/SA8)
+DEFER_S, DEFER_MAX_S = 300, 8 * 3600
+RUN_TIMEOUT_S = 3 * 3600         # one capture run's hard limit (the `every` runner)
+
+
+def every_stall_s(every_h):
+    """R36 (timeout ledger 3ddd301c00): the stallwatch quiet limit of the cadence job = its longest LEGITIMATE silence
+    + 1 h: the cadence (every_h), the pipeline deferral (DEFER_MAX_S, B342) and one run (RUN_TIMEOUT_S). The old limit,
+    every_h + 1 h (7 h), relaunched a job that sat in its pipeline deferral (2026-11-30 06:28Z, pipeline run 9). Pure."""
+    return every_h * 3600 + DEFER_MAX_S + RUN_TIMEOUT_S + 3600
+
+
+def pipeline_busy(ps_lines, marks=BUSY_MARKS):
+    """R36 B342 (game-theory lesson 14 / 40, recordfence): True when a process line runs the pipeline or the regen. A
+    capture writes tracked records (consensus_intel.json, consensus_capture_*.txt, consensus_series.jsonl) that the
+    pages cite; one landing mid-run makes the src-arch page STALE (test_src_arch_page_r33 SA0/SA3/SA8, seen
+    2026-11-28). R36 B433: a KAT run is busy too (the close run 49 KATs, after the regen, saw the 06:29Z capture). Pure."""
+    return any(m in str(ln) for ln in ps_lines for m in marks)
+
+
+def ps_lines():
+    import subprocess
+    try:
+        return subprocess.run(['ps', '-axo', 'command'], capture_output=True, text=True, timeout=30).stdout.splitlines()
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+
+
+def deferred(runner, busy, now=time.time, sleep=time.sleep, step_s=DEFER_S, max_s=DEFER_MAX_S):
+    """runner() once no pipeline / regen runs, waiting step_s between looks, at most max_s; -> (rc, waited_s). After
+    max_s the capture is skipped (rc None), never forced into a running pipeline."""
+    t0 = now()
+    while busy():
+        if now() - t0 >= max_s:
+            return None, now() - t0
+        sleep(step_s)
+    return runner(), now() - t0
+
+
+def every_loop(d, every_s, end, runner, now=time.time, sleep=time.sleep):
+    """R36 B342: the detached cadence job: runner() (one consensus_intel run; returns its exit code) every every_s
+    seconds until `end` or a STOP file in d; progress.json {captures, ok, last, rc} after each run (stallwatch's
+    counter), DONE at the end. Returns the number of runs."""
+    d = Path(d)
+    d.mkdir(parents=True, exist_ok=True)
+    n = ok = 0
+    while now() < end and not (d / 'STOP').exists():
+        t = now()
+        rc = runner()
+        n += 1
+        ok += rc in (0, 5)              # 5 = a run with an OBSERVED detector: a capture all the same
+        tmp = d / 'progress.json.tmp'
+        tmp.write_text(json.dumps({'pid': os.getpid(), 'captures': n, 'ok': ok, 'rc': rc,
+                                   'last': time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(t))}) + '\n')
+        os.replace(tmp, d / 'progress.json')
+        with open(d / 'runs.log', 'a') as f:
+            f.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(t))} rc {rc}\n')
+        nxt = t + every_s
+        while now() < min(nxt, end) and not (d / 'STOP').exists():
+            sleep(min(30.0, max(0.0, nxt - now())))
+    (d / 'DONE').write_text(time.strftime('%Y-%m-%dT%H:%M:%S%z') + f' runs {n}\n')
+    return n
+
+
+def every_start(d, hours, every_h, root=ROOT, popen=None, now=time.time):
+    """R36 B342: start every_loop detached under kit/stallwatch.py (nice 15; liveness = runs.log grows or the captures
+    counter moves; stall limit every_stall_s(every_h): cadence + deferral + one run + 1 h). d must lie outside the repository. Returns 0 / 2 (refused)."""
+    import shlex
+    d = Path(d).resolve()
+    try:
+        d.relative_to(Path(root).resolve())
+        print(f'refused: {d} is inside the repository', file=sys.stderr)
+        return 2
+    except ValueError:
+        pass
+    if any(c in str(d) for c in (' ', "'", '"')):
+        print(f'refused: {d} contains a space or quote', file=sys.stderr)
+        return 2
+    d.mkdir(parents=True, exist_ok=True)
+    for x in ('STOP', 'DONE'):
+        (d / x).unlink(missing_ok=True)
+    end = now() + hours * 3600
+    me = Path(__file__).resolve()
+    cmd = (f"cd {shlex.quote(str(Path(root).resolve()))} && exec nice -n 15 {shlex.quote(sys.executable)} -I {shlex.quote(str(me))} "
+           f"every --dir {shlex.quote(str(d))} --every-h {every_h:g} --until {end:.0f}")
+    (d / 'CMD').write_text(cmd + '\n')
+    args = ['nice', '-n', '15', sys.executable, '-I', str(Path(root) / 'harness/kit/stallwatch.py'),
+            '--match', f'consensus_intel.py every --dir {d}', '--cmd-file', str(d / 'CMD'), '--progress', str(d / 'progress.json'),
+            '--counter', 'captures', '--work', str(d / 'runs.log'), '--done', str(d / 'DONE'),
+            '--stall-s', f'{every_stall_s(every_h):g}', '--log', str(d / 'stallwatch.log')]
+    if popen is None:
+        import subprocess
+        popen = lambda argv: subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL,   # noqa: E731
+                                              stdout=open(d / 'stallwatch.out', 'a'), stderr=subprocess.STDOUT)
+    pr = popen(args)
+    (d / 'stallwatch.pid').write_text(f'{pr.pid}\n')
+    print(f'consensus_intel every: stallwatch pid {pr.pid}, a capture every {every_h:g} h until '
+          f'{time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(end))}; stop: touch {d}/STOP')
+    return 0
+
+
+TREND_METRICS = ('top1_final_share', 'integrator_only_final_share', 'nakamoto_final', 'top3_final_share')
+
+
+def disjoint_windows(rows, window=3000):
+    """R36 B201: the series rows whose block windows do not overlap, chosen from the newest window down (a row is taken
+    only when its last height lies below the first height of the row taken after it), returned in height order, so the
+    newest capture is always one of them. Only rows of `window` blocks are used, so every compared value is over the
+    same number of blocks. Pure."""
+    xs = sorted(((row_interval(r), r) for r in rows if r.get('window_blocks') == window and row_interval(r)),
+                key=lambda x: (x[0][1], x[0][0]), reverse=True)
+    out, first = [], None
+    for iv, r in xs:
+        if first is not None and iv[1] >= first:
+            continue
+        out.append((iv, r))
+        first = iv[0]
+    return out[::-1]
+
+
+def trend(rows, metrics=TREND_METRICS, window=3000):
+    """R36 B201: a trend is booked only if two non-overlapping windows agree. Per metric: the reference range is
+    [min, max] over the disjoint windows before the newest two; TREND up (down) only when BOTH newest disjoint windows
+    lie above (below) that whole range, else NO-TREND; fewer than 4 disjoint windows (2 reference + 2) is NO-DATA.
+    Pure."""
+    dw = disjoint_windows(rows, window)
+    res = {'window': window, 'rows': len(rows), 'disjoint': len(dw),
+           'windows': [[iv[0], iv[1]] for iv, _ in dw], 'metrics': {}}
+    for k in metrics:
+        vals = [(iv, r.get(k)) for iv, r in dw if isinstance(r.get(k), (int, float)) and not isinstance(r.get(k), bool)]
+        if len(vals) < 4:
+            res['metrics'][k] = {'grade': 'NO-DATA', 'n': len(vals), 'why': f'{len(vals)} disjoint window(s) carry it; 4 needed'}
+            continue
+        ref, new = [v for _, v in vals[:-2]], vals[-2:]
+        lo, hi = min(ref), max(ref)
+        up = all(v > hi for _, v in new)
+        down = all(v < lo for _, v in new)
+        g = 'TREND up' if up else 'TREND down' if down else 'NO-TREND'
+        res['metrics'][k] = {'grade': g, 'n': len(vals), 'reference': [lo, hi], 'reference_n': len(ref),
+                             'newest': [[iv[0], iv[1], v] for iv, v in new]}
+    res['trend'] = sorted(k for k, v in res['metrics'].items() if v['grade'].startswith('TREND'))
+    return res
 
 
 def read_series(rt):
@@ -1950,7 +2135,7 @@ def compare_nodes(url1, url2, window=DEFAULT_WINDOW, start=None, call=None, sett
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', nargs='?', default='run', choices=('run', 'g26', 'compare', 'coverage', 'history'))
+    ap.add_argument('cmd', nargs='?', default='run', choices=('run', 'g26', 'compare', 'coverage', 'history', 'trend', 'cadence', 'every', 'every-start'))
     ap.add_argument('--rpc2', default=RPC2_URL, help='compare: the second node (default node 2)')
     ap.add_argument('--start', type=int, default=None, help='compare / run: the first topoheight (refused below the node floor(s))')
     ap.add_argument('--end', type=int, default=None, help='run: the last topoheight of a range capture (R35 B342 backfill; clamped to the tip)')
@@ -1966,6 +2151,10 @@ def main(argv=None):
     ap.add_argument('--no-series', action='store_true')
     ap.add_argument('--no-raw', action='store_true', help='do not keep the raw capture in the private dir')
     ap.add_argument('--json-only', action='store_true')
+    ap.add_argument('--dir', default=None, help='every / every-start: the job dir (outside the repository)')
+    ap.add_argument('--every-h', type=float, default=CADENCE_MAX_S / 3600 / 2, help='every: hours between captures (default 6)')
+    ap.add_argument('--hours', type=float, default=24 * 14, help='every-start: how long the job runs (default 14 days)')
+    ap.add_argument('--until', type=float, default=None, help='every: the end (epoch seconds)')
     a = ap.parse_args(argv)
     root = Path(a.root)
     if a.cmd == 'compare':                       # R34 GT-B91
@@ -2002,6 +2191,51 @@ def main(argv=None):
         ok, d = g26_coverage(root, start=st, rows=rows)
         print(('PASS' if ok else 'FAIL') + '  G26c ' + d)
         return 0 if ok else 3
+    if a.cmd == 'cadence':                       # R36 B342: a capture at least every 12 h since the round start
+        st = None
+        if a.since:
+            st = datetime.datetime.fromisoformat(a.since)
+            st = st if st.tzinfo else st.replace(tzinfo=datetime.timezone.utc)
+        else:
+            import importlib.util as iu
+            sp = iu.spec_from_file_location(f'gt_gate_cad_{id(root)}', root / 'harness/gametheory/gt_gate.py')
+            gg = iu.module_from_spec(sp)
+            sp.loader.exec_module(gg)
+            st = gg.round_start(root)
+        if st is None:
+            print('FAIL  cadence: the round start is unknown (--since ISO)')
+            return 3
+        ok, d, _ = cadence(read_series(Path(a.out_dir) if a.out_dir else root / 'harness/runtime'), st,
+                           datetime.datetime.now(datetime.timezone.utc))
+        print(('PASS' if ok else 'FAIL') + '  cadence ' + d)
+        return 0 if ok else 3
+    if a.cmd == 'every-start':                   # R36 B342: the detached <= 12 h cadence job
+        if not a.dir or a.every_h * 3600 > CADENCE_MAX_S:
+            print(f'consensus_intel every-start: --dir is required and --every-h must be <= {CADENCE_MAX_S / 3600:g}', file=sys.stderr)
+            return 2
+        return every_start(a.dir, a.hours, a.every_h, root)
+    if a.cmd == 'every':
+        if not a.dir or not a.until:
+            print('consensus_intel every: --dir and --until are required (use every-start)', file=sys.stderr)
+            return 2
+        import subprocess
+        argv1 = [sys.executable, '-I', str(Path(__file__).resolve()), 'run', '--json-only', '--root', str(root)]
+        run1 = lambda: subprocess.run(argv1, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=RUN_TIMEOUT_S).returncode
+        n = every_loop(a.dir, a.every_h * 3600, a.until,
+                       lambda: deferred(run1, lambda: pipeline_busy(ps_lines()))[0])   # R36 B342: never mid-pipeline
+        print(f'consensus_intel every: {n} run(s)')
+        return 0
+    if a.cmd == 'trend':                         # R36 B201: book a trend only if two disjoint windows agree
+        rows = read_series(Path(a.out_dir) if a.out_dir else root / 'harness/runtime')
+        res = trend(rows)
+        if a.out:
+            Path(a.out).write_text(json.dumps(res, indent=1, sort_keys=True) + '\n')
+        print(f"consensus_intel trend: {res['rows']} rows, {res['disjoint']} disjoint {res['window']}-block windows"
+              + (f" {res['windows'][0][0]}..{res['windows'][-1][1]}" if res['windows'] else ''))
+        for k, v in res['metrics'].items():
+            print(f"  {v['grade']:10s} {k}: " + (f"reference {v['reference']} over {v['reference_n']} windows, newest "
+                                                 f"{[x[2] for x in v['newest']]}" if 'reference' in v else v['why']))
+        return 0
     if a.cmd == 'history':                       # R35 B341: per-detector history re-parsed from the capture texts
         if not a.out:
             print('consensus_intel history: --out FILE is required (a scratch path)', file=sys.stderr)

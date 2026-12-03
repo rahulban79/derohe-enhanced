@@ -13,7 +13,9 @@ Per round, over its 60-block span (Post .. Settle: commitw + 2 x revealw = 20 + 
 Score: under the null of independent entry, uniform over the W-block window, a pair matches in one round with
 probability 1/W, so k matches in R shared rounds have tail p = P(Binomial(R, 1/W) >= k); the entry and reveal tails are
 combined by Fisher's method (chi-square, 4 degrees of freedom). A pair is FLAGGED when p < alpha / pairs (alpha 0.001,
-Bonferroni). Clusters are the connected components of flagged pairs. Positive control: our own auditors m2..m5 are one
+Bonferroni). Clusters are the connected components of flagged pairs. R36 GT-B147: the uniform null is the ALARM
+(`clusters`); an EMPIRICAL null from the observed timing gives the EVIDENCE (`clusters_empirical`, see score) and an
+ASAP+jitter negative control (asap_jitter_control) shows why: independent ASAP entrants trip the uniform null. Positive control: our own auditors m2..m5 are one
 operator's wallets driven by one playbook, so they MUST cluster (a detector that misses them is broken).
 
 Sources: --record (cycle records: each call's block height bh, entry, fee, wallet name; no RPC) or --chain (read-only
@@ -81,12 +83,77 @@ def salt_class(s):
     return f'{len(s)}:{a}'
 
 
+# R36 GT-B147 (R35-GT22 item 5): the null above is UNIFORM entry over the W-block window. Independent auditors do not
+# enter uniformly: a rational one enters as soon as the round opens (ASAP), with a block or two of jitter, so two honest
+# independent ASAP entrants share a block far more often than 1/W and the uniform null flags them (asap_jitter_control:
+# 4 independent signers at ASAP + 0..1 blocks over 12 rounds are all flagged). The EMPIRICAL null takes the per-round
+# coincidence probability from the observed timing itself: the probability that two distinct entries drawn from the
+# pooled offsets coincide, (sum c_o^2 - N) / (N (N - 1)) over the offset counts c_o (leave-pair-out when the other
+# signers hold >= EMP_MIN entries, else every signer), floored at 1/W; the same for the reveal delay. Under it an
+# all-ASAP population is NOT evidence of one operator (it cannot be: independents behave the same), while twins that
+# coincide at varying offsets still are. Both are reported: `clusters` stays the uniform-null ALARM (merging weights is
+# the conservative side for Sybil resistance, auditor_identity --clusters), `clusters_empirical` is the EVIDENCE: a page
+# or rft text may call a cluster 'detected' only from clusters_empirical.
+EMP_MIN = 10
+NULL_EVIDENCE = 'empirical'
+
+
+def coincidence_p(offsets, floor):
+    """the probability that two distinct draws from `offsets` (a list) coincide, floored at `floor`; None without two
+    draws. Pure."""
+    n = len(offsets)
+    if n < 2:
+        return None
+    cnt = {}
+    for o in offsets:
+        cnt[o] = cnt.get(o, 0) + 1
+    return max(floor, (sum(c * c for c in cnt.values()) - n) / (n * (n - 1)))
+
+
+def empirical_nulls(rounds, x, y):
+    """(p_entry0, p_reveal0) of the empirical null for the pair (x, y). Pure."""
+    def pooled(kind, excl):
+        out = []
+        for r in rounds:
+            for w, v in r[kind].items():
+                if w in excl:
+                    continue
+                out.append((v[0] - r['start']) if kind == 'enter' else v)
+        return out
+    W = max(1, rounds[0]['W']) if rounds else 1
+    R = max(1, rounds[0]['R']) if rounds else 1
+    res = []
+    for kind, fl in (('enter', 1.0 / W), ('reveal', 1.0 / R)):
+        others = pooled(kind, {x, y})
+        p0 = coincidence_p(others if len(others) >= EMP_MIN else pooled(kind, set()), fl)
+        res.append(fl if p0 is None else p0)
+    return tuple(res)
+
+
+def asap_jitter_control(seed=36, n=4, rounds=12, W=20, R=20, asap=6, jitter=1):
+    """the negative control: n INDEPENDENT signers, each entering at asap + U{0..jitter} blocks and revealing at 2 +
+    U{0..jitter} blocks, drawn independently per signer and round (seeded). Returns {flagged_uniform,
+    flagged_empirical, pairs}: an honest detector flags none under the evidence null. Pure (seeded)."""
+    import random
+    g = random.Random(seed)
+    rs = []
+    for i in range(rounds):
+        st = 1000 * (i + 1)
+        names = [f'i{k}' for k in range(n)]
+        rs.append({'round': i, 'start': st, 'W': W, 'R': R, 'enter': {w: (st + asap + g.randint(0, jitter), None) for w in names},
+                   'reveal': {w: 2 + g.randint(0, jitter) for w in names}, 'salt': {}})
+    d = score(rs)
+    return {'flagged_uniform': sum(1 for p in d['pairs'] if p['flagged']),
+            'flagged_empirical': sum(1 for p in d['pairs'] if p['flagged_empirical']), 'pairs': len(d['pairs']),
+            'params': {'seed': seed, 'signers': n, 'rounds': rounds, 'asap': asap, 'jitter': jitter}}
+
+
 def score(rounds, alpha=ALPHA):
-    """the pair table and clusters. Pure."""
+    """the pair table and clusters (uniform-null alarm and empirical-null evidence, R36 GT-B147). Pure."""
     who = sorted({w for r in rounds for w in r['enter']})
     pairs = list(itertools.combinations(who, 2))
     thr = alpha / max(1, len(pairs))
-    rows, flagged = [], []
+    rows, flagged, flagged_e = [], [], []
     for x, y in pairs:
         shared = [r for r in rounds if x in r['enter'] and y in r['enter']]
         both_rev = [r for r in shared if x in r['reveal'] and y in r['reveal']]
@@ -97,30 +164,43 @@ def score(rounds, alpha=ALPHA):
         p1 = binom_tail(k1, len(shared), 1.0 / max(1, shared[0]['W'])) if shared else 1.0
         p2 = binom_tail(k2, len(both_rev), 1.0 / max(1, both_rev[0]['R'])) if both_rev else 1.0
         p = fisher([p1, p2])
+        e0, r0 = empirical_nulls(rounds, x, y)
+        pe1 = binom_tail(k1, len(shared), e0) if shared else 1.0
+        pe2 = binom_tail(k2, len(both_rev), r0) if both_rev else 1.0
+        pe = fisher([pe1, pe2])
         sx = {r['round'] for r in rounds if x in r['enter']}
         sy = {r['round'] for r in rounds if y in r['enter']}
         row = {'a': x, 'b': y, 'shared_rounds': len(shared), 'same_block_entry': k1, 'same_reveal_delay': k2,
                'same_fee': kf, 'same_salt_class': ks, 'jaccard': round(len(sx & sy) / max(1, len(sx | sy)), 3),
-               'p_entry': p1, 'p_reveal': p2, 'p': p, 'flagged': p < thr}
+               'p_entry': p1, 'p_reveal': p2, 'p': p, 'flagged': p < thr,
+               'null_entry_empirical': round(e0, 5), 'null_reveal_empirical': round(r0, 5),
+               'p_entry_empirical': pe1, 'p_reveal_empirical': pe2, 'p_empirical': pe, 'flagged_empirical': pe < thr}
         rows.append(row)
         if row['flagged']:
             flagged.append((x, y))
-    parent = {w: w for w in who}
+        if row['flagged_empirical']:
+            flagged_e.append((x, y))
 
-    def find(w):
-        while parent[w] != w:
-            parent[w] = parent[parent[w]]
-            w = parent[w]
-        return w
-    for x, y in flagged:
-        parent[find(x)] = find(y)
-    groups = {}
-    for w in who:
-        groups.setdefault(find(w), []).append(w)
-    clusters = [{'members': sorted(g), 'size': len(g)} for g in groups.values() if len(g) > 1]
+    def components(edges):
+        parent = {w: w for w in who}
+
+        def find(w):
+            while parent[w] != w:
+                parent[w] = parent[parent[w]]
+                w = parent[w]
+            return w
+        for x, y in edges:
+            parent[find(x)] = find(y)
+        groups = {}
+        for w in who:
+            groups.setdefault(find(w), []).append(w)
+        return sorted(({'members': sorted(g), 'size': len(g)} for g in groups.values() if len(g) > 1), key=lambda c: c['members'])
     return {'schema': SCHEMA, 'signers': who, 'rounds': [r['round'] for r in rounds], 'pairs': rows,
-            'threshold': thr, 'alpha': alpha, 'clusters': sorted(clusters, key=lambda c: c['members']),
-            'note': 'heuristic alarm only: a cluster is timing evidence of one operator, never a proof of identity'}
+            'threshold': thr, 'alpha': alpha, 'clusters': components(flagged), 'clusters_empirical': components(flagged_e),
+            'null': {'alarm': 'uniform (1/W entry, 1/R reveal): clusters', 'evidence': f'{NULL_EVIDENCE}: clusters_empirical',
+                     'emp_min': EMP_MIN},
+            'note': 'heuristic alarm only: a cluster is timing evidence of one operator, never a proof of identity; '
+                    'only clusters_empirical (the observed-timing null) may be called detected'}
 
 
 # ───────────────────────────── chain mode ─────────────────────────────
@@ -175,6 +255,8 @@ def check(doc):
     for r in doc.get('pairs') or []:
         if r['flagged'] != (r['p'] < doc['threshold']):
             bad.append(f"pair {r['a']}-{r['b']}: flag disagrees with p")
+        if 'p_empirical' in r and r.get('flagged_empirical') != (r['p_empirical'] < doc['threshold']):
+            bad.append(f"pair {r['a']}-{r['b']}: empirical flag disagrees with p_empirical")
     if KEY66.search(json.dumps(doc)):
         bad.append('a full key or SCID is in the record')
     return bad
@@ -241,6 +323,8 @@ def main(argv=None):
     for c in doc['clusters']:
         print(f"cluster: {', '.join(c['members'])}")
     print(f"{sum(r['flagged'] for r in doc['pairs'])}/{len(doc['pairs'])} pairs flagged (threshold {doc['threshold']:.2e})")
+    print(f"evidence (empirical null, R36 GT-B147): {sum(r['flagged_empirical'] for r in doc['pairs'])}/{len(doc['pairs'])} pairs; "
+          f"clusters {[c['members'] for c in doc['clusters_empirical']] or 'none'}")
     return 0
 
 

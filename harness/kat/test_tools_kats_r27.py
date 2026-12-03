@@ -34,6 +34,7 @@ Mutation independence (harness/kit/katmut.py): each mutation's reason starts wit
 mutation is proved only when that KAT fails, and a failure of another KAT is counted as coupled (target 0).
 
   python3 -I harness/kat/test_tools_kats_r27.py
+  python3 -I harness/kat/test_tools_kats_r27.py --no-scope   # R36 GT-B110: every KAT for every mutation (as before)
 Exit 0 all ok · 3 a KAT failed · 4 a mutation was not caught by its own KAT, was INVALID, or coupled.
 """
 import ast, collections, importlib.util, json, os, shutil, signal, subprocess, sys, tempfile, time
@@ -334,18 +335,35 @@ def clone_tree(dst):
     return dst
 
 
-def run_kats(P):
+# R36 GT-B110 (INF-H9, katmut scope rule): a mutation inside top-level def F of file X re-runs only the KATs that
+# entered F in the traced pristine run (katmut.Reach over the mutated files of the pristine clone); a module-level or
+# def-header mutation, or one of a file that is not Python (areas.json), re-runs all. Reach widens the trace for what a
+# call trace cannot see: a KAT that starts a process or a thread always runs (TK1 the --help census in a sandbox with a
+# thread pool, TK6 the pidwait CLI), and a KAT that reads a file's source as data re-runs for every mutation of that file
+# (TK2 reads build() of gen_deroarch.py by ast, TK3 every KAT file). --no-scope re-runs every KAT, as before.
+def run_kats(P, only=None, trace=None):
     res = []
+    files = {rel: Path(P['root']) / rel for rel in sorted({m[0] for m in MUTATIONS})} if trace is not None else None
     for name, fn in KATS:
+        if only is not None and name not in only:
+            continue
+        t = None
+        if trace is not None:
+            t = katmut().Reach(files)
+            t.__enter__()
         try:
             o, det = fn(P)
         except Exception as e:                                    # noqa: BLE001
             o, det = False, f'{type(e).__name__}: {e}'
+        finally:
+            if t is not None:
+                t.__exit__(None, None, None)
+                trace[name] = t.deps()
         res.append((name, o, det))
     return res
 
 
-def run_on(mutation=None):
+def run_on(mutation=None, only=None, trace=None):
     with tempfile.TemporaryDirectory(prefix='tk27_') as d:
         root = clone_tree(Path(d) / 'r')
         if mutation:
@@ -354,24 +372,33 @@ def run_on(mutation=None):
             p.write_text(p.read_text(encoding='utf-8').replace(find, repl, 1), encoding='utf-8')
             if p.suffix == '.py':
                 compile(p.read_text(encoding='utf-8'), str(p), 'exec')
-        return run_kats({'root': root})
+        return run_kats({'root': root}, only=only, trace=trace)
+
+
+_KM = []
 
 
 def katmut():
-    spec = importlib.util.spec_from_file_location('katmut_r27', HARNESS / 'kit' / 'katmut.py')
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
+    if not _KM:
+        spec = importlib.util.spec_from_file_location('katmut_r27', HARNESS / 'kit' / 'katmut.py')
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        _KM.append(m)
+    return _KM[0]
 
 
-def main():
-    res = run_on()
+def main(argv=()):
+    scoped = '--no-scope' not in argv
+    trace = {} if scoped else None
+    res = run_on(trace=trace)
     for name, o, det in res:
         print(f"{'ok  ' if o else 'FAIL'} {name} {det[:500]}")
     if not all(o for _, o, _ in res):
         return 3
     K = katmut()
-    missed = coupled = 0
+    if scoped:
+        print(K.reach_report(trace))
+    missed = coupled = kat_runs = 0
     for mut in MUTATIONS:
         rel, find, repl, why = mut
         text = (ROOT / rel).read_text(encoding='utf-8')
@@ -379,21 +406,25 @@ def main():
             print(f'  ??      {why}: find text occurs {text.count(find)} times')
             missed += 1
             continue
+        only = K.scope([n for n, _ in KATS], trace, rel, K.mutation_def(text, find)) if scoped else None
         try:
-            res = run_on(mut)
+            res = run_on(mut, only=only)
         except SyntaxError as e:
             print(f'  INVALID {why}: mutant does not compile ({e.msg})')
             missed += 1
             continue
+        kat_runs += len(res)
         failed = [n for n, o, _ in res if not o]
         verdict, extra = K.classify(failed, OWNERS.get(K.defect_of(why), []))
         print(f"  {verdict:8} {why}" + (f'  [{",".join(failed)}]' if failed else '')
-              + (f'  COUPLED {extra}' if extra and verdict == 'proved' else ''))
+              + (f'  COUPLED {extra}' if extra and verdict == 'proved' else '')
+              + (f'  (scope {len(res)}/{len(KATS)})' if scoped else ''))
         missed += verdict != 'proved'
         coupled += bool(extra) and verdict == 'proved'
+    print(f"\nmutation KAT runs: {kat_runs} of {len(MUTATIONS) * len(KATS)} ({'scoped: katmut.scope' if scoped else '--no-scope'})")
     print('\n' + K.summary('r27 tools-kats KATs', len(KATS), len(MUTATIONS), missed, coupled))
     return 4 if missed or coupled else 0
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

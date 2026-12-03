@@ -269,7 +269,10 @@ def kats(root):
                'sc': {'n': 22, 'same': 22, 'diff': 0},
                'independence': {'n2_peers': 6, 'main_peers': 28, 'overlap': 0, 'n2_local_peers': 0, 'n2_bans': 4},
                'handover': {'n2_peers': 6, 'held': 6, 'min_remaining_s': 30 * 86400},
-               'fingerprints': {'main': fp1, 'n2': fp2}, 'health': dict(hl), 'health_main': dict(hl)}
+               'fingerprints': {'main': fp1, 'n2': fp2}, 'health': dict(hl), 'health_main': dict(hl),
+               # R36 B365 A9 (G39 requires it since r36)
+               'own_port': {'nodes': [{'role': r_, 'rpc_port': p_, 'answered': True, 'network_ok': True, 'endpoint': 'own'}
+                                      for r_, p_ in (('node1', 10102), ('node2', 20102))], 'distinct': True, 'ok': True}}
         rec['ok'], rec['checks'] = N2.verdict(rec, same)
         return rec
 

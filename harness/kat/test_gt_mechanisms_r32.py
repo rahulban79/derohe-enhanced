@@ -18,7 +18,7 @@
       first-cycle cost above a target raises it (x2 margin); a measured rate that earns a third target in <= 24 h adds
       juror j1, a slow measured rate does not; a log shorter than 30 min is not a measurement
   GT9 gt_gate.py g36 (the R32 success criterion): INFO with the blocker until all five cycle steps are measured WITH
-      evidence, True only then; time_to_coins.py estimate(): the fraction f = h/(H+h) and 9f miniblocks per block;
+      evidence, True only then; time_to_coins.py estimate(): the fraction f = min(1, h/H) (R36 GT-B147) and 9f miniblocks per block;
       cycle_from_earn.py summarise(): a balance that matches the chain scan within one share is 'measured', a mismatch
       is not, and no address reaches the record
   GT10 the earn-run lessons (2026-11-15): gtlib.stale_bins flags a gt-* binary that is missing, has no recorded
@@ -280,7 +280,7 @@ def kat_gt9(over):
     zero = {'from_height': None, 'opening': 0, 'received': 0, 'spent': 0}
     sf = C.summarise(rows, {'m1': zero, 'm2': zero})
     ok = (a[0] == 'INFO' and 'waiting' in a[1] and b[0] == 'INFO' and c[0] is True
-          and abs(e['fraction'] - round(5344 / (H + 5344), 5)) < 1e-9 and abs(e['miniblocks_per_block'] - 9 * e['fraction']) < 1e-3
+          and abs(e['fraction'] - round(5344 / H, 5)) < 1e-9      # R36 GT-B147: f = min(1, h / H), H already holds h and abs(e['miniblocks_per_block'] - 9 * e['fraction']) < 1e-3
           and s['registered_confirmed'] == ['m1', 'm2'] and s['balance_matches_chain'] == {'m1': None, 'm2': None}
           and sf['balance_matches_chain'] == {'m1': True, 'm2': False}
           and 'dero1' not in json.dumps(s))
@@ -843,6 +843,10 @@ def kat_gt28(over):
     return ok, a, b, c
 
 
+# R36 B372 (katmut.by_design): the couplings of this file, measured 2026-11-28, each with why it is by design
+COUPLED_BY_DESIGN = [
+    {'kats': ['GT3', 'GT4'], 'reason': 'GT3 runs every econsim check, and the stop-inflow (Ponzi) test GT4 pins is one of them, so a Ponzi-classifier mutant fails the full econsim run too'},
+]
 KATS = [('GT1', kat_gt1), ('GT2', kat_gt2), ('GT3', kat_gt3), ('GT4', kat_gt4), ('GT5', kat_gt5), ('GT6', kat_gt6),
         ('GT7', kat_gt7), ('GT8', kat_gt8), ('GT9', kat_gt9), ('GT10', kat_gt10), ('GT11', kat_gt11), ('GT12', kat_gt12),
         ('GT13', kat_gt13), ('GT14', kat_gt14), ('GT15', kat_gt15), ('GT16', kat_gt16), ('GT17', kat_gt17), ('GT18', kat_gt18), ('GT19', kat_gt19),
@@ -870,7 +874,8 @@ MUTATIONS = [
      "    cr = _cycle_audit().chain_rate([dict(r, counter=want, launch=r.get('launch') or 'old') for r in rows], counter=want)",
      'r34 CRIT-06: the old reward // 10 ticks feed the sizing rate'),
     ('size', "        'g_audit_pays': n < 2 or B // (n - 1) - er >= AUDIT_CALLS_AUDITOR * fee_call,      # v3.2: net of efee_r", "        'g_audit_pays': True,", 'r32a auditpay: an audit bounty below the auditor fees passes'),
-    ('size', '    extra = 0 if deployed else ladder_setup(fee_call, fee_install) - setup', '    extra = 0', 'r32a setup: the deploying step budgets only an amortised setup'),
+    ('size', '    extra = 0 if deployed else ladder_setup(fee_call, fee_install, finalize=not fin_on_finalizer) - setup', '    extra = 0',
+     'r32a setup: the deploying step budgets only an amortised setup'),
     ('size', "            out['needs_atomic'] = {w: int(-(-v // (1 - SAFETY))) for w, v in big['viability']['spend_atomic'].items()}", '            pass', 'r32a needs: a refused step names no balance to earn'),
     ('atask', '    lines = [f"{b[\'height\']}:{b[\'hash\']}:{b[\'topoheight\']}:{hashlib.sha256(\'|\'.join(b.get(\'miners\') or []).encode()).hexdigest()}"', '    lines = [f"{b[\'height\']}:{b[\'hash\']}:{b[\'topoheight\']}"', 'r32a digest: the header answer ignores the miner keys'),
     ('atask', "        ok = int(b['reward']) == want", '        ok = True', 'r32a emission: a wrong header reward is not flagged'),
@@ -906,7 +911,7 @@ MUTATIONS = [
     ('earn', "earn.log 2>&1 && touch earn.DONE", "earn.log 2>&1; touch earn.DONE", 'r32 earnrun: a crashed run ends the watch'),
     ('gate', "    done = [s for s in CYCLE if (steps.get(s) or {}).get('status') == 'measured' and (steps.get(s) or {}).get('evidence')]",
      "    done = [s for s in CYCLE if (steps.get(s) or {}).get('status') == 'measured']", 'r32 cycle: a step without evidence counts'),
-    ('ttc', "    f = h / (H + h)", "    f = h / H", 'r32 cycle: the miner fraction ignores its own hashrate'),
+    ('ttc', "    f = econsim.our_fraction(h, H)", "    f = h / (H + h)", 'r32 cycle: the miner fraction counts its own hashrate twice (R36 GT-B147)'),
     ('earnrec', "             delta=int(balance) - exp, ok=abs(int(balance) - exp) <= SHARE_TOL)",
      "             delta=int(balance) - exp, ok=balance is not None)", 'r32 cycle: a balance is trusted without the chain scan'),   # R35 GT-B154: the reconciliation
     ('size', "    if rate is None:\n        reasons.append('R3 no measured mainnet mining yet", "    rate = rate if rate is not None else est_rate\n    if rate is None:\n        reasons.append('R3 no measured mainnet mining yet",
@@ -959,14 +964,31 @@ def defect(why):
     return ' '.join(why.split(':')[0].split()[:2])
 
 
-def run_kats(over):
+# R36 GT-B110 (INF-H9, katmut scope rule): a mutation inside top-level def F of file X re-runs only the KATs that called
+# F in the traced pristine run (katmut.Tracer over PATHS); a module-level mutation re-runs all. The KATs that run a tool
+# as a SUBPROCESS (the tracer cannot see it: GT1 banguard CLI, GT7 the playbook, GT11 the driver) always run.
+# --no-scope re-runs every KAT for every mutation, as before.
+SUBPROCESS_KATS = ('GT1', 'GT7', 'GT11')
+
+
+def run_kats(over, only=None, trace=None):
     res = []
     for name, fn in KATS:
+        if only is not None and name not in only:
+            continue
+        t = None
+        if trace is not None:
+            t = katmut().Tracer({k: ROOT / v for k, v in PATHS.items()})
+            t.__enter__()
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 ok, *det = fn(over)
         except (Exception, SystemExit) as e:                      # noqa: BLE001 — a crash is a failure
             ok, det = False, [f'{type(e).__name__}: {e}']
+        finally:
+            if t is not None:
+                t.__exit__(None, None, None)
+                trace[name] = None if name in SUBPROCESS_KATS else t.called
         res.append((name, bool(ok), str(det)))
     return res
 
@@ -975,14 +997,17 @@ def main(argv):
     if {'-h', '--help'} & set(argv):
         print(__doc__)
         return 0
-    res = run_kats({})
+    scoped = '--no-scope' not in argv
+    trace = {} if scoped else None
+    res = run_kats({}, trace=trace)
     for name, ok, det in res:
         print(f"{'ok  ' if ok else 'FAIL'} {name} {det[:300]}")
     if not all(ok for _, ok, _ in res):
         print(f'\nr32 gt-mechanisms KATs: {sum(o for _, o, _ in res)}/{len(KATS)} ok · mutations not run (a KAT failed)')
         return 3
     K = katmut()
-    missed = coupled = 0
+    missed = coupled = designed = 0
+    kat_runs = 0
     for key, find, repl, why in MUTATIONS:
         text = (ROOT / PATHS[key]).read_text(encoding='utf-8')
         if text.count(find) != 1:
@@ -999,12 +1024,18 @@ def main(argv):
             (Path(d) / 'artifacts/src').mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / PATHS['page'], Path(d) / PATHS['page'])
             (Path(d) / PATHS[key]).write_text(text.replace(find, repl, 1), encoding='utf-8')
-            failed = [n for n, ok, _ in run_kats({'root': d}) if not ok]
+            only = K.scope([n for n, _ in KATS], trace, key, K.enclosing_def(text, find)) if scoped else None
+            got = run_kats({'root': d}, only=only)
+            kat_runs += len(got)
+            failed = [n for n, ok, _ in got if not ok]
         verdict, cpl = K.classify(failed, OWNERS.get(defect(why), []))
-        print(f'  {verdict:<9} {why}' + (f'  [{",".join(failed)}]' if failed else ''))
+        print(f'  {verdict:<9} {why}' + (f'  [{",".join(failed)}]' if failed else '')
+              + (f'  (scope {len(got)}/{len(KATS)})' if scoped else ''))
         missed += verdict != 'proved'
         coupled += bool(cpl)
-    print('\n' + K.summary('r32 gt-mechanisms KATs', len(KATS), len(MUTATIONS), missed, coupled))
+        designed += K.by_design(cpl, COUPLED_BY_DESIGN)   # R36 B372: a named coupling
+    print(f"\nmutation KAT runs: {kat_runs} of {len(MUTATIONS) * len(KATS)} ({'scoped: katmut.scope' if scoped else '--no-scope'})")
+    print('\n' + K.summary('r32 gt-mechanisms KATs', len(KATS), len(MUTATIONS), missed, coupled, designed))
     return 4 if missed else 0
 
 

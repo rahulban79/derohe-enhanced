@@ -1,0 +1,4 @@
+#!/bin/sh
+# R36 B375 (HT-12): block a commit whose staged published files carry an IP, a wallet address, a home path or a
+# private name (harness/hooks/privacy_scan.py). Installed by: python3 -I harness/hooks/privacy_scan.py install --apply
+exec python3 -I "$(git rev-parse --show-toplevel)/harness/hooks/privacy_scan.py" staged

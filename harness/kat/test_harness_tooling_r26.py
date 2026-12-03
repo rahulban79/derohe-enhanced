@@ -43,6 +43,7 @@ the defect to its KAT(s). A mutation is proved only when an owning KAT fails; a 
 coupled (target 0, exit 4).
 
   python3 -I harness/kat/test_harness_tooling_r26.py
+  python3 -I harness/kat/test_harness_tooling_r26.py --no-scope   # R36 GT-B110: every KAT for every mutation (as before)
 Exit 0 all ok · 3 a KAT failed · 4 a mutation was not caught by its own KAT, was INVALID (the mutant did not load), or
 coupled to another KAT.
 """
@@ -587,32 +588,57 @@ OWNERS = {'B98': ['HT1'], 'B101': ['HT2', 'HT3'], 'B93': ['HT4'], 'B105': ['HT5'
           'B117': ['HT8'], 'B119': ['HT9'], 'B92': ['HT10'], 'B90': ['HT11'], 'B131': ['HT12']}
 
 
+_KM = []
+
+
 def katmut():
-    spec = importlib.util.spec_from_file_location('katmut_r26', HARNESS / 'kit' / 'katmut.py')
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
+    if not _KM:
+        spec = importlib.util.spec_from_file_location('katmut_r26', HARNESS / 'kit' / 'katmut.py')
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        _KM.append(m)
+    return _KM[0]
 
 
-def run_kats(P):
+# R36 GT-B110 (INF-H9, katmut scope rule): a mutation inside top-level def F of PATHS[key] re-runs only the KATs that
+# entered F in the traced pristine run (katmut.Reach over PATHS); a module-level or def-header mutation re-runs all.
+# Reach widens the trace for what a call trace cannot see: a KAT that starts a process or a thread always runs (measured
+# R36: HT1, HT4, HT7, HT8, HT12), and a KAT that reads a file's source as data (ast: extract / fn_node; measured: HT2,
+# HT6, HT11, ...) re-runs for every mutation of that file ('scope reach: ...' prints it). --no-scope re-runs every KAT,
+# as before.
+def run_kats(P, only=None, trace=None):
     res = []
     for name, fn in KATS:
+        if only is not None and name not in only:
+            continue
+        t = None
+        if trace is not None:
+            t = katmut().Reach({k: v for k, v in PATHS.items() if v is not None})
+            t.__enter__()
         try:
             o, det = fn(P)
         except Exception as e:                                    # noqa: BLE001
             o, det = False, f'{type(e).__name__}: {e}'
+        finally:
+            if t is not None:
+                t.__exit__(None, None, None)
+                trace[name] = t.deps()
         res.append((name, o, det))
     return res
 
 
-def main():
-    res = run_kats(PATHS)
+def main(argv=()):
+    scoped = '--no-scope' not in argv
+    trace = {} if scoped else None
+    res = run_kats(PATHS, trace=trace)
     for name, o, det in res:
         print(f"{'ok  ' if o else 'FAIL'} {name} {det[:400]}")
     if not all(o for _, o, _ in res):
         return 3
     K = katmut()
-    missed = coupled = 0
+    if scoped:
+        print(K.reach_report(trace))
+    missed = coupled = kat_runs = 0
     for key, find, repl, why in MUTATIONS:
         path = PATHS[key]
         text = path.read_text(encoding='utf-8')
@@ -635,16 +661,20 @@ def main():
                 missed += 1
                 continue
             P = {**PATHS, key: mut}
-            res = run_kats(P)
+            only = K.scope([n for n, _ in KATS], trace, key, K.mutation_def(text, find)) if scoped else None
+            res = run_kats(P, only=only)
+            kat_runs += len(res)
             failed = [n for n, o, _ in res if not o]
         verdict, extra = K.classify(failed, OWNERS.get(K.defect_of(why), []))
         print(f"  {verdict:8} {why}" + (f'  [{",".join(failed)}]' if failed else '')
-              + (f'  COUPLED {extra}' if extra and verdict == 'proved' else ''))
+              + (f'  COUPLED {extra}' if extra and verdict == 'proved' else '')
+              + (f'  (scope {len(res)}/{len(KATS)})' if scoped else ''))
         missed += verdict != 'proved'
         coupled += bool(extra) and verdict == 'proved'
+    print(f"\nmutation KAT runs: {kat_runs} of {len(MUTATIONS) * len(KATS)} ({'scoped: katmut.scope' if scoped else '--no-scope'})")
     print('\n' + K.summary('r26 harness-tooling KATs', len(KATS), len(MUTATIONS), missed, coupled))
     return 4 if missed or coupled else 0
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

@@ -20,10 +20,12 @@ are fakes; the supply formula is the tree's own (supply_formula re-reads config/
       blocks_total{verdict} and keeps an absent family absent
   K9  run_live with fakes: the record carries verified_heights, unverified_heights, verdicts, the independent formula and
       the metrics families; an absent field is written 'absent', never 0; an unreadable /metrics FAILS S6
-  K10 L9 classes: the committed track books the required classes (9 since r36) with due states and passes; a dropped
+  K10 L9 classes: the committed track books the required classes (9 since r36, 10 with CL-PARITY-BIND since R36 2026-11-30) with due states and passes; a dropped
       class, a bad due_state, a due-user-send without notify 'push' or due_by, a class with no resolving anchor, a
       consensus-false class without a scope or with an unknown one, and a published note with no anchor of its class
-      each FAIL (r36 B398)
+      each FAIL (r36 B398); r36 L7: a class without its mitigations list, a mitigation with an unknown status, an
+      implemented one whose implemented_in is not in the tree, with no test or with no resolving anchor, and a
+      not-possible one without its reason each FAIL with its own message; every required class books mitigations
 Planted defects: one per condition above (each anchor occurs exactly once in the module).
   python3 -I harness/kat/test_disclosure_live_r35a.py      exit 0 all pass and all caught · 1 otherwise
 """
@@ -174,6 +176,36 @@ def kats(m):
     k10['bad_scope'] = [w for w in forged(lambda t: t['classes'][wi].__setitem__('scope', 'anything')) if 'names its scope' in w]
     k10['published_unanchored'] = [w for w in forged(lambda t: t['classes'][wi].__setitem__('published', 'gametheory/research/r36/none.md'))
                                    if 'has no resolving anchor of this class' in w]
+    # r36 (D-57, B399): the send lifecycle; each forged case must raise its own message
+    def setc(**kv):
+        return lambda t: t['classes'][wi].update(kv)
+    k10['sent_no_date'] = [w for w in forged(setc(due_state='sent')) if 'without sent_at' in w]
+    k10['ack_no_reply'] = [w for w in forged(setc(due_state='acknowledged', sent_at='2026-11-28')) if 'without responses' in w]
+    k10['bad_reply'] = [w for w in forged(setc(due_state='acknowledged', sent_at='2026-11-28',
+                                                responses=[{'at': '2026-12-01', 'by': 'me', 'summary': 'the Foundation confirmed receipt'}])) if 'a response needs' in w]   # one defect only: the source
+    k10['closed_no_why'] = [w for w in forged(setc(due_state='closed', sent_at='2026-11-28', responses=[
+        {'at': '2026-12-01', 'by': 'user-report', 'summary': 'the Foundation confirmed receipt and a timeline'}])) if 'without closed_why' in w]
+    good = copy.deepcopy(track)
+    setc(due_state='acknowledged', sent_at='2026-11-28', responses=[
+        {'at': '2026-12-01', 'by': 'user-report', 'summary': 'the Foundation confirmed receipt and a timeline'}])(good)
+    setc_s = copy.deepcopy(track); setc(due_state='sent', sent_at='2026-11-28')(setc_s)
+    rs_s = m.evaluate(setc_s, root=ROOT, legacy=legacy)
+    k10['lifecycle_clean'] = ([1] if not [w for w in m.evaluate(good, root=ROOT, legacy=legacy)['why'] if 'class' in w]
+                              and rs_s.get('awaiting_reply') == ['CL-WALLET-PROOF'] and 'CL-WALLET-PROOF' not in rs_s.get('awaiting_send') else [])
+    # r36 (L7): every class carries its node-local mitigations; each forged entry must raise its own message
+    si = next(i for i, c in enumerate(track['classes']) if c['id'] == 'CL-SC-STATE')
+    ii = next(i for i, m in enumerate(track['classes'][si]['mitigations']) if m['status'] == 'implemented')
+    ni = next(i for i, m in enumerate(track['classes'][si]['mitigations']) if m['status'] == 'not-possible')
+
+    def setm(idx, **kv):
+        return lambda t: t['classes'][si]['mitigations'][idx].update(kv)
+    k10['mit_missing'] = [w for w in forged(lambda t: t['classes'][si].pop('mitigations')) if 'no mitigations list' in w]
+    k10['mit_bad_status'] = [w for w in forged(setm(ii, status='maybe')) if "status 'maybe' not in" in w]
+    k10['mit_no_file'] = [w for w in forged(setm(ii, implemented_in='glue/none/none.go')) if 'implemented without implemented_in' in w]
+    k10['mit_no_test'] = [w for w in forged(setm(ii, test='')) if 'implemented without its test' in w]
+    k10['mit_no_anchor'] = [w for w in forged(setm(ii, anchors=[])) if 'implemented without a resolving non-EXT anchor' in w]
+    k10['mit_np_no_why'] = [w for w in forged(setm(ni, why='none')) if 'not-possible without why' in w]
+    k10['mit_all_classes'] = [1] if all(c.get('mitigations') for c in track['classes']) and len(track['classes']) == len(m.REQUIRED_CLASSES) else []
     out.append(('K10', base_ok and all(k10.values()), {'classes': cls, **{k: len(v) for k, v in k10.items()},
                                                         'committed_why': [w for w in rep['why'] if 'class' in w][:2]}))
     return out
@@ -211,6 +243,23 @@ MUTANTS = [
      "        if x.get('consensus') is not True and not (x.get('consensus') is False):\n", 'L9 r36: any scope accepted'),
     ("            why.append(f'{tag}: published note {x[\"published\"]} has no resolving anchor of this class')\n", "            pass\n",
      'L9 r36: an unanchored published note passes'),
+    ("        if x.get('due_state') in ('sent', 'acknowledged', 'closed'):\n", "        if False:\n", 'L9 r36: a send without its date passes'),
+    ("            if not rsp:\n", "            if False:\n", 'L9 r36: an acknowledged class without the reply passes'),
+    ("                        or len(norm(r.get('summary'))) < 20):\n", "                        and len(norm(r.get('summary'))) < 20):\n",
+     'L9 r36: a reply missing its date or source passes'),
+    ("        if x.get('due_state') == 'closed' and len(norm(x.get('closed_why'))) < 20:\n", "        if False:\n", 'L9 r36: closed without why passes'),
+    ("            'awaiting_reply': [x.get('id') for x in track.get('classes') or [] if isinstance(x, dict) and x.get('due_state') == 'sent'],\n",
+     "            'awaiting_reply': [],\n", 'L9 r36: the awaiting-reply list is empty'),
+    # r36 (L7): the node-local mitigations of every class
+    ("        if not isinstance(mits, list) or not mits:\n", "        if False:\n", 'L9 r36 L7: a class without mitigations passes'),
+    ("            if m.get('status') not in MITIGATION_STATUS:\n", "            if False:\n", 'L9 r36 L7: any mitigation status accepted'),
+    ("                if not m.get('implemented_in') or file_lines(str(m['implemented_in']), root, rev) is None:\n",
+     "                if not m.get('implemented_in'):\n", 'L9 r36 L7: implemented_in need not exist in the tree'),
+    ("                if len(norm(m.get('test'))) < 10:\n", "                if False:\n", 'L9 r36 L7: an implemented mitigation without a test passes'),
+    ("                if not [r for r in mrs if r['status'] in ANCHOR_OK and not is_external(r)]:\n", "                if False:\n",
+     'L9 r36 L7: an implemented mitigation without a resolving anchor passes'),
+    ("            elif m.get('status') == 'not-possible' and len(norm(m.get('why'))) < 40:\n", "            elif False:\n",
+     'L9 r36 L7: not-possible without why passes'),
 ]
 
 

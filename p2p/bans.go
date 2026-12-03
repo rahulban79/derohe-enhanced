@@ -537,16 +537,29 @@ func UnBan_Address_Key(address string) (removed string, still_covered []string, 
 	return
 }
 
-// ban_covering_keys_locked lists the subnet keys of ban_map that contain address (sorted).
+// ban_covering_keys_locked lists the subnet keys of ban_map that contain address (sorted). R36 GT-B155: address may be
+// a subnet too; a key covers it when the key's network contains the subnet's base address and its prefix is no longer
+// (so unbanning 203.0.113.0/26 under a banned 203.0.113.0/24 names the /24 instead of reporting "not found" or success).
 func ban_covering_keys_locked(address string) (keys []string) {
 	ip := net.ParseIP(address)
+	ones, self := -1, ""
 	if ip == nil {
-		return nil
+		_, sub, err := net.ParseCIDR(address)
+		if err != nil {
+			return nil
+		}
+		ip, self = sub.IP, sub.String()
+		ones, _ = sub.Mask.Size()
 	}
 	for k := range ban_map {
-		if _, n, err := net.ParseCIDR(k); err == nil && n.Contains(ip) {
-			keys = append(keys, k)
+		_, n, err := net.ParseCIDR(k)
+		if err != nil || !n.Contains(ip) {
+			continue
 		}
+		if kb, _ := n.Mask.Size(); ones >= 0 && (kb > ones || n.String() == self) {
+			continue // a narrower subnet (or the subnet itself) does not cover it
+		}
+		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	return

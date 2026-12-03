@@ -115,6 +115,7 @@ func TestGreyTableCaps(t *testing.T) {
 	for _, v := range peer_map {
 		v.Whitelist = true
 	}
+	grey_invalidate_locked() // r36 B351: an in-place flip that bypasses peer_set_white_locked (production uses it)
 	peer_mutex.Unlock()
 	if !peer_add_gossip("192.0.2.77:11011", from) {
 		t.Fatalf("grey cap counted whitelisted peers")

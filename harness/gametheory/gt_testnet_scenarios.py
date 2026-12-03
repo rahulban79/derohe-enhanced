@@ -16,8 +16,19 @@ producers, through the gt-testnet binary (node-stop / node-start / produce), nev
             and each tx's state on every node: landed / tx_lost (mined only on the dropped side and in no pool) /
             tx_landed_late (dropped with its side, then mined again within --follow seconds of the heal) / pending; the
             light wallet's balance before the send and after the follow window.
+  reveal_reorg --dir D ... --tx-wallet host:port [--deadline-margin K]                          (R36 GT-B139)
+            the partition, with the light side's tx as a 'reveal' whose deadline is K blocks past the light tip it was
+            sent at: the record's 'reveal' says where it landed (reveal_class) and whether the measured reorg depth
+            predicts that (reveal_expected: in time only with a margin > reorg depth + 1)
+  evict_mine_other --dir D ... --tx-wallet host:port                                           (R36 GT-B139)
+            the B12 shape: a tx sent through the light leaf reaches the hub's pool, the leaf restarts (its in-memory
+            mempool is gone), the hub mines it, the leaf sees it in the main chain (evict_class; landed_rule = what
+            gt_cycle.Cycle.landed reads on the leaf, so the playbook does not resend)
+  readmit_reorg --dir D ... --tx-wallet host:port --blocks 2                                  (R36 M3 GT-B139)
+            the partition; after the heal the light leaf is restarted and the light tx resent to it; the record's
+            'readmit' says whether the leaf re-admitted it (readmit_class) and whether it then landed
 Records (record outbox, gtlib.write_record): harness/runtime/gt_peer_overlap_testnet_<ts>.json,
-harness/runtime/gt_partition_testnet_<ts>.json. Exit 0 the scenario ran and its record was written (healed or not:
+harness/runtime/gt_partition_testnet_<ts>.json, gt_reveal_reorg_testnet_<ts>.json, gt_evict_testnet_<ts>.json. Exit 0 the scenario ran and its record was written (healed or not:
 the record says); 2 refused before any action; 3 the scenario could not run to its end (the record says where).
 """
 import argparse, datetime, json, subprocess, sys, time
@@ -197,7 +208,7 @@ def cmd_overlap(a):
     return 0
 
 
-def cmd_partition(a):
+def cmd_partition(a, kind='gt_partition', post_hook=None, heal_hook=None):
     recs = load_nodes(a.dir)
     by = {r['name']: r for r in recs}
     if not recs[0].get('peers') or len(recs) != 3:
@@ -208,7 +219,7 @@ def cmd_partition(a):
         gtlib.require_network(r['rpc'], 'testnet')
     genesis = gtlib.testnet_genesis_address(hub['rpc'])        # the producers mine the genesis-registered key
     G = [a.gt_testnet]
-    rec = {'kind': 'gt_partition', 'network': 'testnet', 'measured_at': gtlib.now(), 'blocks': a.blocks,
+    rec = {'kind': kind, 'network': 'testnet', 'measured_at': gtlib.now(), 'blocks': a.blocks,
            'topology': 'star', 'hub': 'node0', 'heavy': 'node1', 'light': 'node2 (stock upstream)' if light.get('stock') else 'node2',
            'cpu': {'heavy': a.cpu_heavy, 'light': a.cpu_light}, 'steps': [], 'txs': []}
 
@@ -218,7 +229,9 @@ def cmd_partition(a):
 
     def finish(code):
         rec['wall_s'] = round(time.time() - t0, 1)
-        out = gtlib.write_record(f'harness/runtime/gt_partition_testnet_{ts()}.json', json.dumps(rec, indent=1, sort_keys=True) + '\n')
+        if post_hook is not None:              # R36 GT-B139: a scenario built on the partition adds its own verdict
+            post_hook(rec)
+        out = gtlib.write_record(f'harness/runtime/{kind}_testnet_{ts()}.json', json.dumps(rec, indent=1, sort_keys=True) + '\n')
         print(json.dumps({'file': str(out.name), 'healed': rec.get('healed'), 'reorg_depth': rec.get('reorg_depth'),
                           'tx_lost': rec.get('tx_lost'), 'tx_landed_late': rec.get('tx_landed_late')}, indent=1))
         return code
@@ -265,7 +278,8 @@ def cmd_partition(a):
             txid = gtlib.rpc_call(a.tx_wallet, 'transfer', {'transfers': [{'destination': tx_to, 'amount': 1}], 'ringsize': 2},
                                   timeout=180, retries=1)['txid']
             txids.append(txid)
-            step('tx_sent_light', txid=txid[:16])
+            rec['tx_sent_h'] = view(light['rpc']).get('height')      # R36 GT-B139: the light tip the tx was sent at
+            step('tx_sent_light', txid=txid[:16], sent_h=rec['tx_sent_h'])
         except (RuntimeError, OSError, KeyError) as e:
             step('tx_send_failed', error=str(e)[:200])
     # 3 both sides grow past the partition point
@@ -319,6 +333,8 @@ def cmd_partition(a):
                deeper_than_confirm=bool(loser and rec['side_blocks'][loser] - kept[loser] > CONFIRM_DEPTH),
                alt_blocks={n: post[n].get('alt_blocks') for n in post})
     light_dropped = loser == 'node2'
+    if heal_hook is not None:                  # R36 M3 GT-B139: readmit_reorg restarts the light leaf and resends here
+        heal_hook(rec, txids, by, step)
     lost, late = [], []
 
     def states(txid):
@@ -337,7 +353,14 @@ def cmd_partition(a):
             time.sleep(20)
             after, polls = states(txid), polls + 1
             c = tx_class(light_mined.get(txid, False), light_dropped, after)
+        landed_h = None
+        if after.get('node0', {}).get('in_main') and after['node0'].get('block_height'):
+            try:                               # R36 GT-B139: the HEIGHT of the main-chain block that holds it
+                landed_h = int(rpc(hub['rpc'], 'DERO.GetBlockHeaderByTopoHeight', {'topoheight': after['node0']['block_height']})['block_header']['height'])
+            except (RuntimeError, OSError, KeyError, TypeError, ValueError):
+                landed_h = None
         rec['txs'].append({'txid': txid[:16], 'mined_on_light_before_heal': light_mined.get(txid), 'class': c, 'after': after,
+                           'landed_h': landed_h,
                            'followed_s': round(time.time() - t_heal, 1), 'follow_polls': polls})
         (lost if c == 'tx_lost' else late if c == 'tx_landed_late' else []).append(txid[:16])
     if a.tx_wallet:
@@ -351,9 +374,238 @@ def cmd_partition(a):
     return finish(0 if rec['healed'] else 3)
 
 
+# ---------------------------------------------------------------- R36 GT-B139: eviction-and-mine, reveal straddling a reorg
+def evict_class(pooled_before, after_restart, final):
+    """the R36 GT-B139 'evict_mine_other' class from facts (the B12 shape: our node lost the tx, another node mined it).
+    pooled_before: the evicting node held the tx in its pool before its restart; after_restart: that node's tx_state
+    right after the restart; final: {node: tx_state + in_main} after the hub mined. Pure.
+      evicted_mined_other  held, gone from the restarted node (no pool copy, no block), then in the main chain everywhere
+      not_evicted          the restarted node still (or again) pooled it or had it mined before the read
+      lost                 never mined in the main chain
+      partial              mined in the main chain on some nodes only (a node had not synced)"""
+    mined = [bool(st.get('in_main')) for st in final.values()]
+    if not any(mined):
+        return 'lost'
+    if not all(mined):
+        return 'partial'
+    gone = not after_restart.get('in_pool') and not int(after_restart.get('block_height') or 0)
+    return 'evicted_mined_other' if pooled_before and gone else 'not_evicted'
+
+
+def reveal_expected(sent_h, deadline, reorg_depth):
+    """what a reveal sent at tip sent_h with deadline `deadline` (the contract refuses BLOCK_HEIGHT >= deadline) must
+    do when the side it was sent on is dropped by a reorg of reorg_depth blocks: 'in_time' only when the margin
+    deadline - sent_h exceeds the reorg depth + 1 (the dropped copy is mined again after the heal, at the earliest one
+    block past the kept side's tip), else 'missed'. The rule a playbook follows (gt_pool_cycle.before_deadline,
+    gt_cycle.reveal_after) keeps that margin; the scenario measures a send inside it. Pure."""
+    if sent_h is None or reorg_depth is None:
+        return None
+    return 'in_time' if int(deadline) - int(sent_h) > int(reorg_depth) + 1 else 'missed'
+
+
+def reveal_class(landed_h, deadline):
+    """the measured outcome: 'in_time' when the tx landed in the main chain below the deadline, 'missed' when it landed
+    at or past it or never landed. Pure."""
+    return 'in_time' if landed_h is not None and int(landed_h) < int(deadline) else 'missed'
+
+
+def reveal_post(margin):
+    """the post hook of reveal_reorg: deadline = the light tip at the send + margin; the measured class of the light
+    tx, the expectation from the measured reorg depth, and whether they agree"""
+    def post(rec):
+        sh = rec.get('tx_sent_h')
+        txs = rec.get('txs') or []
+        dl = int(sh) + int(margin) if sh is not None else None
+        got = reveal_class(txs[0].get('landed_h'), dl) if txs and dl is not None else None
+        exp = reveal_expected(sh, dl, rec.get('reorg_depth')) if dl is not None else None
+        rec['reveal'] = {'sent_h': sh, 'margin': int(margin), 'deadline': dl, 'landed_h': txs[0].get('landed_h') if txs else None,
+                         'class': got, 'expected': exp, 'light_dropped': rec.get('loser') == 'node2',
+                         'matches': got is not None and got == exp}
+    return post
+
+
+def cmd_reveal_reorg(a):
+    """R36 GT-B139: the partition with a 'reveal' (the light side's tx) whose deadline is --deadline-margin blocks past
+    the light tip it was sent at; the record says whether it landed before the deadline and whether that is what the
+    measured reorg depth predicts (reveal_expected)."""
+    if not a.tx_wallet:
+        print('reveal_reorg needs --tx-wallet (a wallet served on the light leaf); nothing done')
+        return 2
+    return cmd_partition(a, kind='gt_reveal_reorg', post_hook=reveal_post(a.deadline_margin))
+
+
+def readmit_class(resend, tx_cls):
+    """R36 M3 GT-B139: what the light leaf did with a resent tx that only its dropped side had mined. resend: the
+    hook's entry ({'stored', 'pool_after_restart', 'accepted', 'answer', ...}); tx_cls: the tx's tx_class after the
+    follow window. Pure.
+      readmitted_landed    accepted (the side-block re-admission) and mined again in the main chain (tx_landed_late)
+      readmitted_pending   accepted but not mined within the follow window
+      refused_mined        refused with Add_TX_To_Pool's 'Already mined' (the node without a Readmitter)
+      refused_other        refused for another reason (the answer says which)
+      not_applicable       the node did not hold the tx in its store, or still pooled it after the restart (no refusal
+                           path to exercise)"""
+    if not resend or not resend.get('stored') or resend.get('pool_after_restart'):
+        return 'not_applicable'
+    if resend.get('accepted'):
+        return 'readmitted_landed' if tx_cls == 'tx_landed_late' else 'readmitted_pending'
+    return 'refused_mined' if 'Already mined' in str(resend.get('answer') or '') else 'refused_other'
+
+
+def readmit_heal(a):
+    """the heal hook of readmit_reorg: read each tx's bytes from the light leaf's store, restart the light leaf (its
+    in-memory mempool is gone, the dropped block's copy stays in its store), wait until it has the hub's height, then
+    resend the bytes to it (DERO.SendRawTransaction) and record its answer"""
+    G = [a.gt_testnet]
+
+    def hook(rec, txids, by, step):
+        light, hub = by['node2'], by['node0']
+        raw = {}
+        for txid in txids:
+            try:
+                raw[txid] = (rpc(light['rpc'], 'DERO.GetTransaction', {'txs_hashes': [txid]}).get('txs_as_hex') or [None])[0]
+            except (RuntimeError, OSError):
+                raw[txid] = None
+        # the hub's producer pauses while the leaf restarts: a re-admission is only possible while the stable height is
+        # below the tx's reference height (Readmit's rule, the mempool purge's), a few blocks after a shallow reorg
+        step('producers_pause', rc=tb(G + ['produce', '--dir', a.dir, '--stop', '--wait', '60'])[0])
+        rc, _ = tb(G + ['node-stop', '--dir', a.dir, '--name', 'node2', '--wait', '90'], timeout=200)
+        step('light_restart_stop', rc=rc)
+        rc, _ = tb(G + ['node-start', '--dir', a.dir, '--name', 'node2'])
+        step('light_restart_start', rc=rc)
+        wait_until(lambda: view(light['rpc']).get('ok'), 120, 2)
+        wait_until(lambda: view(light['rpc']).get('height', 0) >= view(hub['rpc']).get('height', 1 << 62), 180, 3)
+        # a resend before the restarted leaf has a peer is admitted but never relayed (measured R36 M3 run 2: re-admitted,
+        # then purged from the leaf's pool unmined): wait for a connection first (the producers are paused meanwhile)
+        peered = wait_until(lambda: (lambda v: v.get('in', 0) + v.get('out', 0) >= 1)(view(light['rpc'])), 180, 3)
+        step('light_peered', ok=bool(peered), view=view(light['rpc']))
+        out = []
+        for txid in txids:
+            st, v = tx_state(light['rpc'], txid), view(light['rpc'])
+            ok, ans = False, None
+            if raw[txid]:
+                try:
+                    r = rpc(light['rpc'], 'DERO.SendRawTransaction', {'tx_as_hex': raw[txid]})
+                    ans = (r or {}).get('status')
+                    ok = ans == 'OK'
+                except (RuntimeError, OSError) as e:
+                    ans = str(e)[:500]
+            out.append({'txid': txid[:16], 'stored': bool(raw[txid]), 'pool_after_restart': bool(st.get('in_pool')),
+                        'accepted': ok, 'answer': ans, 'height': v.get('height'), 'stableheight': v.get('stableheight'),
+                        'light_version': v.get('version')})
+            step('resend_light', **out[-1])
+        rec['resend'] = out
+        rc, _ = tb(G + ['produce', '--dir', a.dir, '--miner', a.miner, '--wallet', gtlib.testnet_genesis_address(hub['rpc']),
+                        '--node', '0', '--cpu-max', str(a.cpu_heavy)])
+        step('hub_produce_resume', rc=rc)
+    return hook
+
+
+def readmit_post(rec):
+    """the post hook of readmit_reorg: each resent tx's readmit_class from its resend entry and its final class"""
+    cls = {t.get('txid'): t.get('class') for t in rec.get('txs') or []}
+    rec['readmit'] = [dict(txid=r.get('txid'), cls=readmit_class(r, cls.get(r.get('txid')))) for r in rec.get('resend') or []]
+
+
+def cmd_readmit_reorg(a):
+    """R36 M3 GT-B139: the partition with the light side's tx, then (after the heal) the light leaf restarted and the tx
+    resent to it: a light leaf with the side-block Readmitter (cmd/derod/readmit_r36.go) takes it again
+    (readmitted_landed once the hub mines it); one without refuses it 'Already mined' (refused_mined). Needs a shallow
+    reorg (--blocks 2): a tx older than the stable height is past re-admission and soon past TX_VALIDITY_HEIGHT."""
+    if not a.tx_wallet:
+        print('readmit_reorg needs --tx-wallet (a wallet served on the light leaf); nothing done')
+        return 2
+    return cmd_partition(a, kind='gt_readmit_reorg', post_hook=readmit_post, heal_hook=readmit_heal(a))
+
+
+def cmd_evict(a):
+    """R36 GT-B139 'evict_mine_other' (the B12 shape, mainnet epoch 19,844): a tx sent through the light leaf reaches
+    the hub's pool, the leaf restarts (its in-memory mempool is gone: the tx is 'lost' from its view), the hub mines it,
+    and the leaf then sees it in the main chain. Recorded: each step's tx state per node, the class (evict_class) and
+    whether gt_cycle.landed's rule (a tx in a valid block at height > 0) finds it on the leaf, i.e. no resend."""
+    recs = load_nodes(a.dir)
+    by = {r['name']: r for r in recs}
+    if not recs[0].get('peers') or len(recs) != 3:
+        print('evict_mine_other needs the 3-node star; nothing done')
+        return 2
+    if not a.tx_wallet:
+        print('evict_mine_other needs --tx-wallet (a wallet served on the light leaf); nothing done')
+        return 2
+    for r in recs:
+        gtlib.require_network(r['rpc'], 'testnet')
+    hub, leaf = by['node0'], by['node2']
+    G = [a.gt_testnet]
+    rec = {'kind': 'gt_evict', 'network': 'testnet', 'measured_at': gtlib.now(), 'evict_node': 'node2', 'steps': []}
+    t0 = time.time()
+
+    def step(name, **kw):
+        rec['steps'].append(dict(step=name, at=gtlib.now(), **kw))
+        print(f'[{gtlib.now()}] {name} {json.dumps(kw)[:300]}', flush=True)
+
+    def finish(code):
+        rec['wall_s'] = round(time.time() - t0, 1)
+        out = gtlib.write_record(f'harness/runtime/gt_evict_testnet_{ts()}.json', json.dumps(rec, indent=1, sort_keys=True) + '\n')
+        print(json.dumps({'file': str(out.name), 'class': rec.get('class'), 'landed_rule': rec.get('landed_rule')}, indent=1))
+        return code
+    try:
+        src = gtlib.rpc_call(a.tx_wallet, 'GetAddress', None, timeout=30, retries=2)['address']
+    except (RuntimeError, OSError, KeyError) as e:
+        step('refused', why=f'--tx-wallet GetAddress failed: {str(e)[:120]}')
+        return finish(2)
+    bad = tx_wallet_refusal(src, a.tx_to or src)
+    if bad:
+        step('refused', why=bad)
+        return finish(2)
+    step('producers_stop', rc=tb(G + ['produce', '--dir', a.dir, '--stop', '--wait', '60'])[0])
+    h0 = view(hub['rpc']).get('height', 0)
+    time.sleep(a.quiet_s)
+    if view(hub['rpc']).get('height', 0) != h0:
+        step('refused', why=f'the chain still grows with every gt-testnet producer stopped (another miner): {h0} -> '
+                            f"{view(hub['rpc']).get('height')}")
+        return finish(2)
+    try:
+        txid = gtlib.rpc_call(a.tx_wallet, 'transfer', {'transfers': [{'destination': a.tx_to or src, 'amount': 1}], 'ringsize': 2},
+                              timeout=180, retries=1)['txid']
+    except (RuntimeError, OSError, KeyError) as e:
+        step('tx_send_failed', error=str(e)[:200])
+        return finish(3)
+    step('tx_sent', txid=txid[:16])
+    seen = wait_until(lambda: tx_state(hub['rpc'], txid).get('in_pool') and tx_state(leaf['rpc'], txid).get('in_pool'), 120, 2)
+    rec['pooled_before'] = bool(seen)
+    step('pooled', hub=tx_state(hub['rpc'], txid), leaf=tx_state(leaf['rpc'], txid))
+    rc, _ = tb(G + ['node-stop', '--dir', a.dir, '--name', 'node2', '--wait', '90'], timeout=200)
+    step('leaf_stop', rc=rc)
+    rc, _ = tb(G + ['node-start', '--dir', a.dir, '--name', 'node2'])
+    step('leaf_start', rc=rc)
+    if rc != 0 or not wait_until(lambda: view(leaf['rpc']).get('ok'), 120, 2):
+        step('leaf_no_rpc')
+        return finish(3)
+    rec['after_restart'] = tx_state(leaf['rpc'], txid)
+    step('after_restart', leaf=rec['after_restart'])
+    rc, _ = tb(G + ['produce', '--dir', a.dir, '--miner', a.miner, '--wallet', gtlib.testnet_genesis_address(hub['rpc']),
+                    '--node', '0', '--cpu-max', str(a.cpu_heavy)])
+    step('hub_produce', rc=rc)
+
+    def mined_everywhere():
+        out = {}
+        for n, r in by.items():
+            st = tx_state(r['rpc'], txid)
+            st['in_main'] = in_main(r['rpc'], st)
+            out[n] = st
+        return out if all(x['in_main'] for x in out.values()) and \
+            all(view(r['rpc']).get('topoheight', 0) - x['block_height'] >= CONFIRM_DEPTH for (n, x), r in zip(out.items(), by.values())) else None
+    fin = wait_until(mined_everywhere, a.timeout, 5)
+    final = fin or {n: dict(tx_state(r['rpc'], txid), in_main=in_main(r['rpc'], tx_state(r['rpc'], txid))) for n, r in by.items()}
+    rec['final'] = final
+    rec['class'] = evict_class(rec['pooled_before'], rec['after_restart'], final)
+    lf = final.get('node2') or {}
+    rec['landed_rule'] = bool(lf.get('valid_block')) and int(lf.get('block_height') or 0) > 0     # gt_cycle.Cycle.landed
+    step('final', cls=rec['class'], landed_rule=rec['landed_rule'])
+    return finish(0 if rec['class'] in ('evicted_mined_other', 'not_evicted') else 3)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('cmd', choices=['overlap', 'partition'])
+    ap.add_argument('cmd', choices=['overlap', 'partition', 'reveal_reorg', 'evict_mine_other', 'readmit_reorg'])
     ap.add_argument('--dir', required=True, help='the gt-testnet directory (nodes.json)')
     _bin = gtlib.BIN if gtlib is not None else Path('<GT_HOME>') / 'bin'   # R35 TK1: --help without playbooks/ (main then exits 2)
     ap.add_argument('--gt-testnet', default=str(_bin / 'gt-testnet'))
@@ -365,6 +617,8 @@ def main(argv=None):
     ap.add_argument('--heal-timeout', type=int, default=900)
     ap.add_argument('--tx-wallet', default=None, help='host:port of a wallet RPC served on the LIGHT leaf daemon (optional)')
     ap.add_argument('--follow', type=int, default=300, help='seconds a dropped tx is watched after the heal (tx_landed_late)')
+    ap.add_argument('--deadline-margin', type=int, default=3, help='reveal_reorg: the deadline, blocks past the light tip at the send')
+    ap.add_argument('--quiet-s', type=int, default=60, help='evict_mine_other: seconds the chain must not grow with the producers stopped')
     ap.add_argument('--tx-to', default=None, help='the registered testnet address the tx pays 1 atomic to (default the wallet itself)')
     a = ap.parse_args(argv)
     if gtlib is None:
@@ -374,7 +628,8 @@ def main(argv=None):
     if 'dero-data' in d.parts or '.dero' in d.parts or (d.parent.name == 'node2' and d.name == 'data'):
         print(f'{a.dir}: a mainnet or node-2 data directory, not a gt-testnet directory; nothing done')
         return 2
-    return cmd_overlap(a) if a.cmd == 'overlap' else cmd_partition(a)
+    return {'overlap': cmd_overlap, 'partition': cmd_partition, 'reveal_reorg': cmd_reveal_reorg,
+            'evict_mine_other': cmd_evict, 'readmit_reorg': cmd_readmit_reorg}[a.cmd](a)
 
 
 if __name__ == '__main__':

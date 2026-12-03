@@ -390,7 +390,6 @@
    "help_source": "hand",
    "in_scrape": false,
    "name": "block_tx_registration_noncanonical_total",
-   "not_read": "test-pinned: r35 B380 observe-only class counters, pinned by TestR35ObserveRegistrationClasses (glue/txcanon/r35_observe_registration_test.go); read once a derod built from r35 is installed",
    "source": "glue/txcanon/txcanon.go",
    "type": "counter",
    "unit": "1"
@@ -1750,6 +1749,16 @@
   },
   {
    "area": "syncp2p",
+   "help": "count of p2p fastsync agreement (derived from the name)",
+   "help_source": "name",
+   "in_scrape": false,
+   "name": "p2p_fastsync_agreement_total",
+   "source": "p2p/chain_bootstrap.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
    "help": "distribution of p2p first relay delay seconds (derived from the name)",
    "help_source": "name",
    "in_scrape": true,
@@ -1851,6 +1860,17 @@
    "source": "p2p/grey_quarantine.go",
    "type": "counter",
    "unit": "1"
+  },
+  {
+   "area": "syncp2p",
+   "help": "full grey-table recounts of the running grey counter (only after a write that bypassed its helpers, e.g. the peers.json load; r36 B351)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "p2p_grey_recounts_total",
+   "source": "p2p/r36_grey_counter.go",
+   "type": "counter",
+   "unit": "1",
+   "not_read": "test-pinned: r36 B351 an internal repair counter of the running grey count (a full recount after a write that bypassed its helpers), pinned by TestR36GreyCounterRunning (p2p/r36_inv_budget_test.go)"
   },
   {
    "area": "security",
@@ -1961,6 +1981,16 @@
    "name": "p2p_inbound_refused_at_add_total",
    "not_read": "diagnostic: r35 B350 operator counter for inbound connections refused at pool insert; no intel tool grades it yet",
    "source": "p2p/peer_identity_r35.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
+   "help": "announced INV chunk IDs ignored by the per-connection chunk-ID budget (32/s, burst 1024); must stay 0 on honest traffic (r36 B351)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "p2p_inv_chunk_throttled_total",
+   "source": "p2p/r36_inv_chunk_budget.go",
    "type": "counter",
    "unit": "1"
   },
@@ -2149,6 +2179,56 @@
    "name": "p2p_penalty_evictions_total",
    "source": "p2p/penalty.go",
    "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
+   "help": "invalid-PoW refusals of a peer's block or miniblock that coincided with a local AstroBWTv3 recovered panic and were verified once more (r36 B363)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "p2p_pow_local_recovery_total",
+   "source": "p2p/r36_pow_local_recovery.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
+   "help": "invalid-PoW refusals that stood under a local AstroBWTv3 recovered panic in both verdicts: the object refused, the peer not penalised (r36 B363)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "p2p_pow_local_recovery_unpenalised_total",
+   "source": "p2p/r36_pow_local_recovery.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
+   "help": "current p2p state hash agree peers (derived from the name)",
+   "help_source": "name",
+   "in_scrape": false,
+   "name": "p2p_state_hash_agree_peers",
+   "source": "p2p/r36_state_agreement.go",
+   "type": "gauge",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
+   "help": "current p2p state hash disagree peers (derived from the name)",
+   "help_source": "name",
+   "in_scrape": false,
+   "name": "p2p_state_hash_disagree_peers",
+   "source": "p2p/r36_state_agreement.go",
+   "type": "gauge",
+   "unit": "1"
+  },
+  {
+   "area": "syncp2p",
+   "help": "current p2p state hash minority (derived from the name)",
+   "help_source": "name",
+   "in_scrape": false,
+   "name": "p2p_state_hash_minority",
+   "source": "p2p/r36_state_agreement.go",
+   "type": "gauge",
    "unit": "1"
   },
   {
@@ -2816,12 +2896,32 @@
   },
   {
    "area": "rpcws",
+   "help": "the estimate refuses the two r36 dvmscreen classes as it refuses DVM-S1 and the HEX chain: hashwork (a flat-gas linear builtin on a String the contract grows, on a repeated line) and minmaxarg (MIN / ...",
+   "help_source": "comment",
+   "in_scrape": false,
+   "name": "rpc_estimate_gas_class_refused_total",
+   "source": "cmd/derod/rpc/r36_estimate_unregistered.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
    "help": "r35 (B346): GetGasEstimate refusals of a contract holding a HEX chain (HEX of a HEX-derived value, the DVM resource-bound class)",
    "help_source": "hand",
    "in_scrape": false,
    "name": "rpc_estimate_hexchain_refused_total",
    "not_read": "test-pinned: r35 DVM resource-bound class, pinned by TestR35EstimateHexChainRefused (cmd/derod/rpc/r35_estimate_bounds_test.go); read once a derod built from r35 is installed",
    "source": "cmd/derod/rpc/r34_estimate_guard.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "count of rpc estimate own asset overflow (derived from the name)",
+   "help_source": "name",
+   "in_scrape": false,
+   "name": "rpc_estimate_own_asset_overflow_total",
+   "source": "cmd/derod/rpc/r36_estimate_unregistered.go",
    "type": "counter",
    "unit": "1"
   },
@@ -2856,6 +2956,16 @@
    "not_read": "test-pinned: r34c GT-B46/GT-B55 estimate bounds, pinned by TestR34EstimateBoundedRunner (cmd/derod/rpc/r34_estimate_guard_test.go); read once a derod built from r34c is installed",
    "help_source": "hand",
    "in_scrape": false,
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "count of rpc estimate unregistered dest (derived from the name)",
+   "help_source": "name",
+   "in_scrape": false,
+   "name": "rpc_estimate_unregistered_dest_total",
+   "source": "cmd/derod/rpc/r36_estimate_unregistered.go",
+   "type": "counter",
    "unit": "1"
   },
   {
@@ -3149,6 +3259,16 @@
    "name": "rpc_state_unavailable_total",
    "not_read": "superseded: rpc_error_responses_total{code=\"-32031\"} (live_window B85) counts the same typed answers; this splits them by method",
    "source": "cmd/derod/rpc/r25_rpcrobust.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "rpcws",
+   "help": "RPC calls refused -32602 by the strict param check: a crypto.Hash or hash-string param that is not exactly 64 hex digits, or an unknown sc_rpc datatype (r36 B298/B154)",
+   "help_source": "hand",
+   "in_scrape": false,
+   "name": "rpc_strict_param_refused_total",
+   "source": "cmd/derod/rpc/strict_hash_r36.go",
    "type": "counter",
    "unit": "1"
   },
@@ -3567,6 +3687,48 @@
    "source": "glue/txpolicy/txpolicy.go",
    "type": "counter",
    "unit": "1"
+  },
+  {
+   "area": "mempool",
+   "help": "count of tx policy side readmit limited (derived from the name)",
+   "help_source": "name",
+   "in_scrape": false,
+   "name": "tx_policy_side_readmit_limited_total",
+   "source": "glue/txpolicy/readmit_r36.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "mempool",
+   "help": "count of tx policy side readmit main chain (derived from the name)",
+   "help_source": "name",
+   "in_scrape": false,
+   "name": "tx_policy_side_readmit_main_chain_total",
+   "source": "glue/txpolicy/readmit_r36.go",
+   "type": "counter",
+   "unit": "1",
+   "not_read": "test-pinned: r36 readmission declined because the tx is mined on the main chain (the refusal kept), pinned by TestR36ReadmitMainChainKeepsRefusal (glue/txpolicy/r36_readmit_test.go)"
+  },
+  {
+   "area": "mempool",
+   "help": "count of tx policy side readmit refused (derived from the name)",
+   "help_source": "name",
+   "in_scrape": false,
+   "name": "tx_policy_side_readmit_refused_total",
+   "source": "glue/txpolicy/readmit_r36.go",
+   "type": "counter",
+   "unit": "1"
+  },
+  {
+   "area": "mempool",
+   "help": "count of tx policy side readmitted (derived from the name)",
+   "help_source": "name",
+   "in_scrape": false,
+   "name": "tx_policy_side_readmitted_total",
+   "source": "glue/txpolicy/readmit_r36.go",
+   "type": "counter",
+   "unit": "1",
+   "not_read": "test-pinned: r36 side-block readmission success count (a tx of a side block put back in the pool), pinned by TestR36ReadmitSideBlockOnly (glue/txpolicy/r36_readmit_test.go); its refusals are read in live_window B285-pool"
   },
   {
    "area": "mempool",

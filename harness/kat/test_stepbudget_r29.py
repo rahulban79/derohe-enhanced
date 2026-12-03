@@ -173,7 +173,8 @@ def kat_sb8(over):
 
 
 KATS = [('SB1', kat_sb1), ('SB2', kat_sb2), ('SB3', kat_sb3), ('SB4', kat_sb4), ('SB5', kat_sb5), ('SB6', kat_sb6), ('SB7', kat_sb7), ('SB8', kat_sb8)]
-OWNERS = {'B192': ['SB1', 'SB2', 'SB3', 'SB4', 'SB5'], 'B262': ['SB4', 'SB6'], 'r34 GT-B57': ['SB3', 'SB7'], 'r34 GT-B122': ['SB8']}
+OWNERS = {'B192': ['SB1', 'SB2', 'SB3', 'SB4', 'SB5'], 'B262': ['SB4', 'SB6'], 'r34 GT-B57': ['SB3', 'SB7'], 'r34 GT-B122': ['SB8'],
+          'B252d': ['SB3'], 'r36 GT-B124': ['SB3']}
 # r29 merge: the hand-edit mutation reads the file's current wall (it pinned 2990 and went stale when the merge re-derived)
 _WALL = json.loads((ROOT / 'harness/loop/STEP_BUDGETS.json').read_text())['project_wall_s']
 MUTATIONS = [
@@ -204,6 +205,13 @@ MUTATIONS = [
      "            return max(1.0, float(o['contention_factor']))", 'r34 GT-B122: the factor is not capped'),
     ('sb', "            'over_raw': [f'{k} {n:g}s > {b:g}s' for k, n, b in over(st, doc)]}",
      "            'over_raw': []}", 'r34 GT-B122: the unstretched overruns are hidden'),
+    # R36 B252d / GT-B124: the two rows re-derived over the three project-only PASS records 20261123T194337,
+    # 20261123T222248, 20261127T015925 (round_pause 21.8 s max -> 40; gt_pipeline 103.1 s max -> 160); a stale row
+    # (the 481 s-era 730, the 2026-11-19 60) no longer equals its rule and SB3 refuses it
+    ('budgets', '"harness/kat/test_round_pause_r30.py": 40,', '"harness/kat/test_round_pause_r30.py": 730,',
+     'B252d: the round_pause row keeps the stale 730 s'),
+    ('budgets', '"harness/gametheory/gt_pipeline.py": 160,', '"harness/gametheory/gt_pipeline.py": 60,',
+     'r36 GT-B124: the gt_pipeline row keeps the stale 60 s'),
 ]
 
 

@@ -62,7 +62,8 @@ func (c *Connection) NotifyINV(request ObjectList, response *Dummy) (err error) 
 	}
 
 	// cchunk list ids are 65 bytes long
-	if len(request.Chunk_list) >= 1 { // handle incoming chunks list and see whether we have the chunks
+	request.Chunk_list = c.clip_inv_chunks(request.Chunk_list, time.Now()) // r36 B351 (r36_inv_chunk_budget.go)
+	if len(request.Chunk_list) >= 1 {                                      // handle incoming chunks list and see whether we have the chunks
 		for i := range request.Chunk_list { //
 			var blid, hhash [32]byte
 			copy(blid[:], request.Chunk_list[i][:])
@@ -210,7 +211,7 @@ func (c *Connection) NotifyMiniBlock(request Objects, response *Dummy) (err erro
 
 		var miner_hash crypto.Hash
 		copy(miner_hash[:], mbl.KeyHash[:])
-		if !chain.IsAddressHashValid(false, miner_hash) { // this will use cache
+		if !chain.IsAddressHashValid(false, miner_hash) { // skip_cache=false: reads the balance tree at top-25 (the name is inverted: true is the one that uses the LRU; r36 GT-B160, blockchain/miner_block.go:616-633)
 			return c.refuse_miniblock(MBL_REFUSED_UNREGISTERED, mbl.Height, fmt.Errorf("unregistered miner")) // r25 (CO24-C1)
 		}
 
@@ -237,8 +238,12 @@ func (c *Connection) NotifyMiniBlock(request Objects, response *Dummy) (err erro
 		bl.MiniBlocks = append(bl.MiniBlocks, mbl)
 
 		// lets get the difficulty at tips
-		if !chain.VerifyMiniblockPoW(&bl, mbl) {
-			c.penalize("invalid_pow_miniblock")
+		pow_ok := false // r36 B363: a refusal under a local AstroBWTv3 recovery is re-verified once (r36_pow_local_recovery.go)
+		local := pow_guarded(func() bool { pow_ok = verify_miniblock_pow(&bl, mbl); return !pow_ok })
+		if !pow_ok {
+			if !local { // r36 B363: the peer is not scored for our own hasher's recovered panic
+				c.penalize("invalid_pow_miniblock")
+			}
 			return c.refuse_miniblock(MBL_REFUSED_POW, mbl.Height, errormsg.ErrInvalidPoW) // r25 (CO24-C1)
 		}
 
@@ -314,8 +319,14 @@ func (c *Connection) processChunkedBlock(request Objects, data_shard_count, pari
 	// make sure connection does not timeout and be killed while processing huge blocks
 	c.LastObjectRequestTime.Store(time.Now().Unix())
 	// check if we can add ourselves to chain
-	note_block_seen(c, blid, int64(bl.Height))              // r25 (CO24-C5): a complete block offered by this peer
-	if err, ok := Add_Complete_Block_HF3(chain, &cbl); ok { // if block addition was successfil (HF3 table: hf3_parity.go)
+	note_block_seen(c, blid, int64(bl.Height)) // r25 (CO24-C5): a complete block offered by this peer
+	var add_err error
+	var add_ok bool // r36 B363: a refusal under a local AstroBWTv3 recovery is re-verified once (r36_pow_local_recovery.go)
+	local_pow := pow_guarded(func() bool {
+		add_err, add_ok = block_add_hf3(chain, &cbl) // Add_Complete_Block_HF3 (HF3 table: hf3_parity.go)
+		return !add_ok && add_err == errormsg.ErrInvalidPoW
+	})
+	if err, ok := add_err, add_ok; ok { // if block addition was successfil
 		note_block_result(c, &cbl, err, ok) // r25 (CO24-C3/C4): attributed verdict (consensus_obs_r25.go)
 		// notify all peers
 		Broadcast_Block(&cbl, c.Peer_ID) // do not send back to the original peer
@@ -323,7 +334,11 @@ func (c *Connection) processChunkedBlock(request Objects, data_shard_count, pari
 			observe_block_txs(request.CBlocks[0].Txs, cbl.Txs) // r23: only txs of an accepted block are observed
 		}
 	} else { // ban the peer for sometime
-		note_block_result(c, &cbl, err, ok) // r25 (CO24-C3): counted by reason, the sender named by its peer_id
+		note_block_result(c, &cbl, err, ok)             // r25 (CO24-C3): counted by reason, the sender named by its peer_id
+		if err == errormsg.ErrInvalidPoW && local_pow { // r36 B363: our hasher recovered a panic in both verdicts
+			c.logger.V(1).Info("PoW refusal under a local AstroBWTv3 panic recovery; peer not penalised", "blid", blid)
+			return err
+		}
 		if err == errormsg.ErrInvalidPoW {
 			c.logger.Error(err, "This peer should be banned and terminated")
 			c.penalize("invalid_pow")

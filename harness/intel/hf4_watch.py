@@ -137,6 +137,60 @@ def newest_baseline(root=ROOT):
     return c[-1] if c else None
 
 
+# ---- r36 B336: the round record gate (G41 in run_gates.py). Read-only, no network: it judges the records on disk.
+VERDICTS = ('UNCHANGED', 'CHECK', 'ESCALATE')
+
+
+def _when(rec):
+    try:
+        return datetime.datetime.strptime(str(rec.get('when')), '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
+
+
+def round_records(root, cur):
+    """[(name, doc)] of harness/runtime/<cur>_b184_watch_*.json, unreadable files as (name, None)."""
+    out = []
+    for p in sorted(Path(root).glob(f'harness/runtime/{cur}_b184_watch_*.json')):
+        try:
+            out.append((p.name, json.loads(p.read_text())))
+        except (OSError, ValueError):
+            out.append((p.name, None))
+    return out
+
+
+def gate(cur, start, records):
+    """(ok, detail) of G41 'HF4 watch current this round'. cur: the round id ('r36'); start: the round start (aware
+    datetime); records: [(file name, doc)] (round_records). FAIL: no record of this round, none newer than the round
+    start, a replay (source 'file'), no verdict, or a verdict that contradicts its own estimate (blocks_left below
+    ESCALATE_BLOCKS but not ESCALATE). PASS otherwise; CHECK / ESCALATE pass with 'REPORT TO THE USER' (exit 5 of the
+    tool = a report, not a blocker). Pure."""
+    if start is None:
+        return False, f'{cur}: the round start is unknown'
+    mine = [(n, d) for n, d in records if n.startswith(f'{cur}_b184_watch_') and isinstance(d, dict)]
+    if not mine:
+        return False, f'no harness/runtime/{cur}_b184_watch_*.json: run hf4_watch.py --out harness/runtime/{cur}_b184_watch_<date>.json'
+    fresh = [(n, d) for n, d in mine if _when(d) and _when(d) > start]
+    if not fresh:
+        return False, f'{len(mine)} {cur} record(s), none newer than the round start {start.isoformat()}'
+    n, d = max(fresh, key=lambda x: _when(x[1]))
+    if d.get('source', 'network') != 'network':
+        return False, f'{n}: a replay of a saved ls-remote file (source {d.get("source")}), not a watch'
+    v = d.get('result')
+    if v not in VERDICTS:
+        return False, f'{n}: no verdict (result {v!r})'
+    est = d.get('estimate') or {}
+    left = est.get('blocks_left')
+    if not isinstance(left, int):
+        return False, f'{n}: no estimate.blocks_left'
+    if left < ESCALATE_BLOCKS and v != 'ESCALATE':
+        return False, f'{n}: {left:,} blocks left (< {ESCALATE_BLOCKS:,}) but the verdict is {v}'
+    det = f"{n}: {v}; {left:,} blocks to {est.get('hf4_height', HF4_HEIGHT):,} (ESTIMATE {est.get('eta_utc')})"
+    if v != 'UNCHANGED':
+        det += ' · REPORT TO THE USER: ' + '; '.join(d.get('reasons') or [])
+    return True, det
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0], formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument('--baseline')
@@ -163,7 +217,9 @@ def main(argv=None):
     verdict, reasons = judge(heads, tags, bh, bn, bt, est, a.carriers)
     rec = {'row': 'B184 (rft §7), standing HF4 fork watch', 'tool': 'harness/intel/hf4_watch.py',
            'when': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-           'method': f'git ls-remote --heads --tags {REPO} (read-only; no fetch, no clone write); tip from DERO.GetInfo (read-only)',
+           'method': (f'replayed from a saved ls-remote file {Path(a.ls_remote_file).name} (NOT a watch)' if a.ls_remote_file else
+                      f'git ls-remote --heads --tags {REPO} (read-only; no fetch, no clone write); tip from DERO.GetInfo (read-only)'),
+           'source': 'file' if a.ls_remote_file else 'network',   # r36 B336: a replay never satisfies the round gate
            'baseline': str(bp.relative_to(ROOT)) if bp and bp.is_absolute() and ROOT in bp.parents else (str(bp) if bp else None),
            'heads': {h: heads[h] for h in sorted(heads)}, 'tags': len(tags), 'newest_tags': newest_releases(tags),
            'tags_all': {t: tags[t][:8] for t in sorted(tags)}, 'estimate': est,

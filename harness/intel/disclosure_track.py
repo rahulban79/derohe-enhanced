@@ -36,6 +36,10 @@ plus the round's new facts and the potential fixes (FORK-REQUIRED designs vs NOD
                   owner, a guard text, its finding ids and a resolving non-EXT anchor; a due-user-send class names
                   due_by and notify 'push'. A missing class FAILS. r36 (B398): nine required classes; a wallet or
                   sync class books consensus false with its scope (CLASS_SCOPES); `published` names the public note.
+                  r36 (L7, node-local mitigations): every class carries a `mitigations` list (one entry per sub-fact:
+                  fact, measure, status implemented | not-possible); an implemented entry names implemented_in (a file
+                  of the tree), its test and at least one resolving non-EXT anchor; a not-possible entry says why
+                  (>= 40 chars). A class without the list, or an entry short of these, FAILS.
                L8 r30 (B228, FX<->BD): a NODE-LOCAL fix that an rft §7 BD row restates ('FX-N4: …' is BD5) agrees with
                   that row's lead class: a BD lead IMPLEMENTED or closed with the fix not implemented FAILS (FX-N4 read
                   feasible-not-implemented while BD5 said IMPLEMENTED since R25), and so does an implemented fix whose
@@ -88,10 +92,12 @@ ANCHOR_OK = ('OK', 'DRIFT', 'OK-AT-HEAD', 'OK-AT-SEED')
 CLASS_DUE = ('due-user-send', 'sent', 'acknowledged', 'disclosed-upstream', 'closed')
 # r36 (D-56, B398): plus the five classes the R36 disclosure sweep booked from the rfts' disclosure lists
 REQUIRED_CLASSES = ('CL-RANGEPROOF', 'CL-DVM-S1', 'CL-DVM-HEX', 'CL-REG-IDENTITY', 'CL-DECODE-CANON', 'CL-DVM-GAS',
-                    'CL-SC-STATE', 'CL-WALLET-PROOF', 'CL-STATEROOT')
+                    'CL-SC-STATE', 'CL-WALLET-PROOF', 'CL-STATEROOT', 'CL-PARITY-BIND')
 # r36 (D-56, B398): the non-consensus scopes a disclosure class may name (consensus false): an upstream wallet / proof
 # format, or node sync. `published` (optional) names the class's public note, which must exist in the tree.
 CLASS_SCOPES = ('wallet', 'sync')
+# r36 (L7): the status of one node-local mitigation entry of a class
+MITIGATION_STATUS = ('implemented', 'not-possible')
 REGISTRY = HARNESS / 'round.json'
 
 
@@ -449,6 +455,43 @@ def evaluate(track, root=ROOT, rev=None, legacy=None, pages=None, registry=None,
         # r36 (B398): `published` names the class's public note; one of the class's own anchors must resolve in it
         if x.get('published') and not [r for r in rs if r['status'] in ANCHOR_OK and str(r.get('file')) == str(x['published'])]:
             why.append(f'{tag}: published note {x["published"]} has no resolving anchor of this class')
+        # r36 (D-57, B399): the send lifecycle. 'sent' is set only on the user's report and names its date; a class the
+        # Foundation answered ('acknowledged', 'closed') carries the reply as the user reported it; 'closed' says why
+        if x.get('due_state') in ('sent', 'acknowledged', 'closed'):
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(x.get('sent_at') or '')):
+                why.append(f'{tag}: {x["due_state"]} without sent_at (the date the user reported the send, YYYY-MM-DD)')
+        if x.get('due_state') in ('acknowledged', 'closed'):
+            rsp = [r for r in x.get('responses') or [] if isinstance(r, dict)]
+            if not rsp:
+                why.append(f'{tag}: {x["due_state"]} without responses (the Foundation reply as the user reported it)')
+            for r in rsp:
+                if (not re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(r.get('at') or '')) or r.get('by') != 'user-report'
+                        or len(norm(r.get('summary'))) < 20):
+                    why.append(f'{tag}: a response needs at (YYYY-MM-DD), by "user-report" and a summary (>= 20 chars)')
+        if x.get('due_state') == 'closed' and len(norm(x.get('closed_why'))) < 20:
+            why.append(f'{tag}: closed without closed_why')
+        # r36 (L7): the node-local mitigations of the class, one entry per sub-fact
+        mits = x.get('mitigations')
+        if not isinstance(mits, list) or not mits:
+            why.append(f'{tag}: no mitigations list (each sub-fact: the node-local measure, or why none is possible)')
+            mits = []
+        for k, m in enumerate(mits):
+            mt = f'{tag}: mitigation {k}'
+            if not isinstance(m, dict) or len(norm(m.get('fact'))) < 10 or not norm(m.get('measure')):
+                why.append(f'{mt}: needs fact and measure')
+                continue
+            if m.get('status') not in MITIGATION_STATUS:
+                why.append(f'{mt}: status {m.get("status")!r} not in {MITIGATION_STATUS}')
+            mrs = anchors_of(mt, m.get('anchors'))
+            if m.get('status') == 'implemented':
+                if not m.get('implemented_in') or file_lines(str(m['implemented_in']), root, rev) is None:
+                    why.append(f'{mt}: implemented without implemented_in (a file of the tree)')
+                if len(norm(m.get('test'))) < 10:
+                    why.append(f'{mt}: implemented without its test')
+                if not [r for r in mrs if r['status'] in ANCHOR_OK and not is_external(r)]:
+                    why.append(f'{mt}: implemented without a resolving non-EXT anchor')
+            elif m.get('status') == 'not-possible' and len(norm(m.get('why'))) < 40:
+                why.append(f'{mt}: not-possible without why (>= 40 chars: the exact reason no node-local measure covers it)')
         for cl in x.get('claims') or []:
             if cl not in seen:
                 why.append(f'{tag}: names unknown claim {cl}')
@@ -483,6 +526,8 @@ def evaluate(track, root=ROOT, rev=None, legacy=None, pages=None, registry=None,
         st[r['status']] = st.get(r['status'], 0) + 1
     return {'ok': not why, 'why': why, 'rev': rev or 'worktree', 'current_round': cur, 'claims': len(claims),
             'classes': {x.get('id'): x.get('due_state') for x in track.get('classes') or [] if isinstance(x, dict)},
+            'awaiting_send': [x.get('id') for x in track.get('classes') or [] if isinstance(x, dict) and x.get('due_state') == 'due-user-send'],
+            'awaiting_reply': [x.get('id') for x in track.get('classes') or [] if isinstance(x, dict) and x.get('due_state') == 'sent'],
             'facts': len(track.get('facts') or []), 'fixes': len(track.get('fixes') or []),
             'anchors': len(resolved), 'anchor_status': st,
             'drift': [{k: r[k] for k in ('where', 'file', 'line', 'now')} for r in drift],
@@ -499,6 +544,10 @@ def rebase_lines(track, rep_drift):
     groups = [h.get('anchors') or [] for c in track.get('claims') or [] for h in c.get('history') or [] if h.get('round') == cur]
     groups += [f.get('anchors') or [] for f in track.get('facts') or [] if f.get('round') == cur]
     groups += [x.get('anchors') or [] for x in track.get('fixes') or []]
+    # r36 (L7): the disclosure classes and their mitigations describe the tree as it is now, like the fixes
+    groups += [x.get('anchors') or [] for x in track.get('classes') or [] if isinstance(x, dict)]
+    groups += [m.get('anchors') or [] for x in track.get('classes') or [] if isinstance(x, dict)
+               for m in x.get('mitigations') or [] if isinstance(m, dict)]
     for anchors in groups:
         for a in anchors:
             r = resolve(a)

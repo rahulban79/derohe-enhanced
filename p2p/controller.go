@@ -189,6 +189,7 @@ func P2P_Init(params map[string]interface{}) error {
 	globals.Cron.AddFunc("@every 30s", stuck_peer_sweep)          // evict outgoing peers frozen far below us (stuck_peer.go)
 	globals.Cron.AddFunc("@every 10s", chunks_clean_up)           // clean chunks
 	globals.Cron.AddFunc("@every 12s", rebroadcast_announced_txs) // re-announce unmined txs, local or relayed alike (tx_flow.go)
+	globals.Cron.AddFunc("@every 60s", state_agreement_check)     // r36 CL-STATEROOT: K-of-N peer state-hash agreement (observe only)
 
 	go time_check_routine() // check whether server time is in sync using ntp
 
@@ -651,7 +652,7 @@ func P2P_Server_v2() {
 		connection := &Connection{Client: c, Conn: conn, ConnTls: tlsconn, Addr: remote_addr, Incoming: true} // State starts at its zero value, HANDSHAKE_PENDING
 		// serve_inbound's codec counters (traffic.go)
 		connection.traffic = traffic_of(c.State)
-		connection.logger = logger.WithName("incoming").WithName(remote_addr.String())
+		connection.logger = conn_logger(logger, "incoming", remote_addr) // r36 B303: pseudonym, address at V(3) (r36_logger_pseudonym.go)
 
 		in, out := Peer_Direction_Count()
 
@@ -989,7 +990,7 @@ func process_outgoing_connection(conn net.Conn, tlsconn net.Conn, remote_addr ne
 
 	c := &Connection{Client: client, Conn: conn, ConnTls: tlsconn, Addr: remote_addr, Incoming: incoming, SyncNode: sync_node, traffic: traffic} // State starts at HANDSHAKE_PENDING (zero)
 	defer c.exit()
-	c.logger = logger.WithName("outgoing").WithName(remote_addr.String())
+	c.logger = conn_logger(logger, "outgoing", remote_addr) // r36 B303: pseudonym, address at V(3) (r36_logger_pseudonym.go)
 	set_handlers(client)
 
 	client.State = rpc2.NewState()

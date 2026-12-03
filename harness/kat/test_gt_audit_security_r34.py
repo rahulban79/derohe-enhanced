@@ -781,6 +781,11 @@ def kat_as13(over):
     return ok, res
 
 
+# R36 B372 (katmut.by_design): the couplings of this file, measured 2026-11-28, each with why it is by design
+COUPLED_BY_DESIGN = [
+    {'kats': ['AS1', 'AS8', 'AS13'], 'reason': 'AS8 (the sim drills) and AS13 (the drill controls) classify their rounds with the same c1verdict function AS1 pins, so a c1verdict mutant changes every drill verdict as well (a shared classifier, not a weak owner)'},
+    {'kats': ['AS5', 'AS9'], 'reason': 'AS9 runs the task-4 rounds on two nodes through the same difficulty recomputation AS5 pins, so a mutated difficulty constant moves both digests by construction'},
+]
 KATS = [('AS1', kat_as1), ('AS2', kat_as2), ('AS3', kat_as3), ('AS4', kat_as4), ('AS5', kat_as5), ('AS6', kat_as6),
         ('AS7', kat_as7), ('AS8', kat_as8), ('AS9', kat_as9), ('AS10', kat_as10), ('AS11', kat_as11), ('AS12', kat_as12),
         ('AS13', kat_as13)]
@@ -901,7 +906,7 @@ def main(argv):
         print(f'\nr34 gt-audit-security KATs: {sum(o for _, o, _, _ in res)}/{len(KATS)} ok · mutations not run (a KAT failed)')
         return 3
     K = katmut()
-    missed = coupled = 0
+    missed = coupled = designed = 0
     for key, find, repl, why in MUTATIONS:
         text = (ROOT / PATHS[key]).read_text(encoding='utf-8')
         if text.count(find) != 1:
@@ -928,7 +933,8 @@ def main(argv):
         print(f'  {verdict:<9} {why}' + (f'  [{",".join(failed)}]' if failed else '') + (f'  crashed [{",".join(crashed)}]' if crashed else ''))
         missed += verdict != 'proved'
         coupled += bool(cpl)
-    print('\n' + K.summary('r34 gt-audit-security KATs', len(KATS), len(MUTATIONS), missed, coupled))
+        designed += K.by_design(cpl, COUPLED_BY_DESIGN)   # R36 B372: a named coupling
+    print('\n' + K.summary('r34 gt-audit-security KATs', len(KATS), len(MUTATIONS), missed, coupled, designed))
     return 4 if missed else 0
 
 

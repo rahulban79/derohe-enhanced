@@ -37,6 +37,7 @@ memory or temp dirs; the committed checks read this tree's records and the close
              the newest DEROFDN watch record is UNCHANGED; the soundness page's generated blocks are current.
 
   python3 -I harness/kat/test_ledger_pages_r30.py   # exit 0 ok · 3 a KAT failed · 4 a mutation not caught / INVALID
+  python3 -I harness/kat/test_ledger_pages_r30.py --no-scope   # R36 GT-B110: every KAT for every mutation (as before)
 """
 import datetime, importlib.util, json, re, shutil, sys, tempfile
 from pathlib import Path
@@ -326,7 +327,8 @@ def lp8(base):
     S = load(base, 'harness/soundness.py', 'snd')
     g = json.loads((ROOT / 'harness/loop/CONSENSUS_GUARD.json').read_text())
     gc = SP.guard_classes(g)
-    if gc != {'logging-only': 1, 'build-metadata': 1, 'constructs': 11, 'helper': 2}:   # r32a D-41: + the two DVM print constructs; r34 (child D-GT-36): + the DVM perf constructs and the r34_perf.go helper
+    # R36 (lanes L3 beee8012 / M1 0b851d3b, guarded: startup-rewind-bound, mempool-delete-locked, ...): constructs 11 -> 15
+    if gc != {'logging-only': 1, 'build-metadata': 1, 'constructs': 15, 'helper': 2}:   # r32a D-41: + the two DVM print constructs; r34 (child D-GT-36): + the DVM perf constructs and the r34_perf.go helper
         f.append(f'LP8 guard_classes {gc}')
     blocks = SP.gen_blocks(ROOT)
     names = [b[0] for b in blocks]
@@ -637,13 +639,46 @@ def committed():
     return f
 
 
-def kats(base):
+LPS = (lp1, lp2, lp3, lp4, lp5, lp6, lp7, lp8, lp9, lp10, lp11, lp12, lp13, lp14, lp15, lp16)
+_KM = []
+
+
+def katmut():
+    if not _KM:
+        spec = importlib.util.spec_from_file_location('katmut_lp30', HARNESS / 'kit' / 'katmut.py')
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        _KM.append(m)
+    return _KM[0]
+
+
+# R36 GT-B110 (INF-H9, katmut scope rule): a mutation inside top-level def F of file X re-runs only the LP KATs that
+# entered F in the traced pristine run (katmut.Reach over the mutated files of the pristine base); a module-level or
+# def-header mutation, or one of a file that is not Python (ledger_item_map.json), re-runs all. Reach widens the trace
+# for what a call trace cannot see: a KAT that starts a process or a thread always runs, and a KAT that reads a file's
+# source as data re-runs for every mutation of that file ('scope reach: ...' prints what this file measured).
+# --no-scope re-runs every KAT, as before. `failed` collects the names of the KATs that failed (not by a crash).
+def kats(base, only=None, trace=None, failed=None):
     f = []
-    for fn in (lp1, lp2, lp3, lp4, lp5, lp6, lp7, lp8, lp9, lp10, lp11, lp12, lp13, lp14, lp15, lp16):
+    files = {rel: base / rel for rel in sorted({m[0] for m in MUTATIONS})} if trace is not None else None
+    for fn in LPS:
+        if only is not None and fn.__name__ not in only:
+            continue
+        t = None
+        if trace is not None:
+            t = katmut().Reach(files)
+            t.__enter__()
+        n0 = len(f)
         try:
             f += fn(base)
         except Exception as e:                                       # noqa: BLE001
             f.append(f'{fn.__name__} crashed: {type(e).__name__}: {e}')
+        finally:
+            if t is not None:
+                t.__exit__(None, None, None)
+                trace[fn.__name__] = t.deps()
+        if failed is not None and any('crashed' not in x for x in f[n0:]):
+            failed.append(fn.__name__)
     return f
 
 
@@ -732,10 +767,12 @@ def make_base():
     return b
 
 
-def main():
+def main(argv=()):
+    scoped = '--no-scope' not in argv
+    trace = {} if scoped else None
     base = make_base()
     try:
-        f = kats(base)
+        f = kats(base, trace=trace)
         try:
             f += committed()
         except Exception as e:                                       # noqa: BLE001
@@ -745,7 +782,11 @@ def main():
     print('LP1-LP16 + committed:', 'PASS' if not f else 'FAIL\n  ' + '\n  '.join(f))
     if f:
         return 3
-    rc, caught, n = 0, 0, 0
+    K = katmut()
+    if scoped:
+        print(K.reach_report(trace))
+    names = [x.__name__ for x in LPS]
+    rc, caught, n, kat_runs = 0, 0, 0, 0
     for i, (fn, old, new) in enumerate(MUTATIONS, 1):
         n += 1
         tmp = make_base()
@@ -754,17 +795,22 @@ def main():
             if src.count(old) != 1:
                 print(f'mutation {i} INVALID: text found {src.count(old)} times in {fn}'); rc = 4; continue
             (tmp / fn).write_text(src.replace(old, new, 1))
-            mf = kats(tmp)
+            only = K.scope(names, trace, fn, K.mutation_def(src, old)) if scoped else None
+            kat_runs += len(names if only is None else only)
+            fl = []
+            mf = kats(tmp, only=only, failed=fl)
+            sc = f' (scope {len(names if only is None else only)}/{len(names)})' if scoped else ''
             if mf and not all('crashed' in x for x in mf):
                 caught += 1
-                print(f'mutation {i} CAUGHT ({fn}): {mf[0][:110]}')
+                print(f'mutation {i} CAUGHT ({fn}) [{",".join(fl)}]{sc}: {mf[0][:110]}')
             else:
-                print(f'mutation {i} NOT CAUGHT ({fn}): {old.strip()[:80]}' + (f' [only crashes: {mf[0][:80]}]' if mf else '')); rc = 4
+                print(f'mutation {i} NOT CAUGHT ({fn}){sc}: {old.strip()[:80]}' + (f' [only crashes: {mf[0][:80]}]' if mf else '')); rc = 4
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+    print(f"mutation KAT runs: {kat_runs} of {n * len(names)} ({'scoped: katmut.scope' if scoped else '--no-scope'})")
     print(f'r30 ledger-pages KATs: 16/16 ok · mutations caught {caught}/{n}')
     return rc
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

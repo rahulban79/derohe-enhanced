@@ -70,14 +70,37 @@ def fee_call(rec):
     return sum(fs) / len(fs) if fs else None
 
 
-def audit_of(runtime, name):
+def audit_of(runtime, name, network='mainnet'):
     """the cycle_audit record of a cycle record (same timestamp, its `record` naming it), or None."""
-    f = Path(runtime) / name.replace('gt_cycle_mainnet_', 'gt_cycle_audit_mainnet_')
+    f = Path(runtime) / name.replace(f'gt_cycle_{network}_', f'gt_cycle_audit_{network}_')
     try:
         a = json.loads(f.read_text())
     except (OSError, ValueError):
         return None
     return a if Path(str(a.get('record', ''))).name == name else None
+
+
+def other_games(rec):
+    """R36 GT-B113: the plan keys of the service and attest games a cycle record played, from its own calls and params
+    (sizing.game_terms): service {fee, rho, commits per wallet, sponsored}; attest {finalizes per wallet}. {} when the
+    record played neither. Pure."""
+    calls = [c for c in rec.get('calls') or [] if isinstance(c, dict)]
+    out = {}
+    com = {}
+    for c in calls:
+        if c.get('sc') == 'service' and c.get('entry') == 'Commit':
+            com[c['who']] = com.get(c['who'], 0) + 1
+    sp = (rec.get('params') or {}).get('service') or {}
+    if com and sp.get('fee') is not None and sp.get('rho') is not None:
+        out['service'] = {'fee': int(sp['fee']), 'rho': int(sp['rho']), 'commits': com,
+                          'sponsored': any(c.get('sc') == 'service' and c.get('entry') == 'Sponsor' for c in calls)}
+    fin = {}
+    for c in calls:
+        if c.get('sc') == 'attest' and c.get('entry') == 'Finalize':
+            fin[c['who']] = fin.get(c['who'], 0) + 1
+    if fin:
+        out['attest'] = {'finalizes': fin}
+    return out
 
 
 def sponsor_side(rec, fc, plan, n, names, exp_amortised, audit):
@@ -88,7 +111,7 @@ def sponsor_side(rec, fc, plan, n, names, exp_amortised, audit):
     if inst:
         fi = sum(inst) / len(inst)
         v = sizing.viability_n(plan, n, fc, fi, {w: 10 ** 12 for w in names}, deployed=True)
-        full = sizing.ladder_setup(fc, fi)
+        full = sizing.ladder_setup(fc, fi, finalize=not plan.get('attest'))
         exp = v['net_atomic'][names[0]] - (full - full / 3)          # viability_n's EV amortises setup over 3 steps
     real = int(audit['net_game_payoff_atomic'][names[0]])
     ext = int((audit.get('sum_check') or {}).get('sc_kept_external') or 0)
@@ -108,11 +131,14 @@ def cycle(name, rec, audit):
     rec = dict(rec, plan=dict(rec['plan'], **{k: 0 for k in defaults}))
     pay = {w: int(v) for w, v in audit['net_game_payoff_atomic'].items()}
     mined = audit.get('mined_in_window_atomic') or {}
-    names = sorted(pay, key=lambda w: int(w[1:]) if w[1:].isdigit() else w)
+    ws = rec.get('wallets') if isinstance(rec.get('wallets'), list) else []
+    # R36 GT-B112: the cycle's own wallet order (names[0] = the sponsor); the old m<i> sort raised on other names
+    names = [w for w in ws if w in pay] + sorted((w for w in pay if w not in ws), key=lambda w: (0, int(w[1:]), '') if w[1:].isdigit() else (1, 0, w))
     n = len(names)
     zp = (rec.get('params') or {}).get('prize') or {}       # the record's own gt_prize fee / maxn (SetFees / SetParams)
     plan = dict(rec['plan'], aver=MODEL_RUNS[rec.get('run')], pver=PRIZE_RUNS[rec.get('run')],
                 pfee=int(zp.get('fee', sizing.PRIZE_FEE)), pmaxn=int(zp.get('maxn', sizing.PRIZE_MAXN)))
+    plan.update(other_games(rec))                           # R36 GT-B113: the service / attest games the cycle played
     v = sizing.viability_n(plan, n, fc, fc, {w: 10 ** 12 for w in names}, deployed=True)
     exp = v['net_atomic']
     rows = [{'wallet': w, 'expected': exp[w], 'realized': int(pay[w]), 'diff': round(int(pay[w]) - exp[w], 1),
@@ -122,23 +148,124 @@ def cycle(name, rec, audit):
             'sponsor': sponsor_side(rec, fc, plan, n, names, exp[names[0]], audit), 'rows': rows}
 
 
+def _betainc(a, b, x):
+    """the regularized incomplete beta I_x(a, b) (continued fraction, Numerical Recipes betacf). Pure."""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    lbt = math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1.0 - x)
+    if x > (a + 1.0) / (a + b + 2.0):
+        return 1.0 - _betainc(b, a, 1.0 - x)
+    tiny, c, d = 1e-300, 1.0, 1.0 - (a + b) * x / (a + 1.0)
+    d = 1.0 / (d if abs(d) > tiny else tiny)
+    h = d
+    for m in range(1, 400):
+        for aa in (m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m)), -(a + m) * (a + b + m) * x / ((a + 2 * m) * (a + 2 * m + 1))):
+            d = 1.0 + aa * d
+            d = 1.0 / (d if abs(d) > tiny else tiny)
+            c = 1.0 + aa / c
+            c = c if abs(c) > tiny else tiny
+            h *= d * c
+        if abs(d * c - 1.0) < 3e-16:
+            break
+    return math.exp(lbt) * h / a
+
+
+def t_two_sided(t, df):
+    """the two-sided p of Student's t with df degrees of freedom: I_{df / (df + t^2)}(df / 2, 1 / 2). Pure."""
+    if df <= 0:
+        return 1.0
+    return min(1.0, _betainc(df / 2.0, 0.5, df / (df + t * t)))
+
+
+# R36 GT-B147 (R35-GT22 item 4): the old headline, 'realized < 0 while expected >= 0', is 0 by construction whenever no
+# participant was expected >= 0 (both mainnet cycles: viable false, every participant expected < 0), so it could never
+# say anything. The headline is now a per-cycle BIAS test of the model: in each cycle the one-sample t test of the
+# participants' realized - expected (H0: mean 0, df = participants - 1), Holm-corrected over the cycles. The prize
+# lottery moves money between the participants of one cycle, so the per-cycle mean is the model's bias plus a small
+# remainder; the old count is kept, with its share None (not 0) when no participant was expected >= 0.
+def bias_test(cycles, alpha=0.05):
+    """{'per_cycle': [{record, n, mean_diff, se, t, p, p_holm}], 'verdict', 'alpha'}. Pure."""
+    rows = []
+    for c in cycles:
+        d = [float(r['diff']) for r in c['rows']]
+        n = len(d)
+        if n < 2:
+            rows.append({'record': c['record'], 'n': n, 'mean_diff': round(d[0], 1) if d else None, 'p': None})
+            continue
+        m = sum(d) / n
+        sd = math.sqrt(sum((x - m) ** 2 for x in d) / (n - 1))
+        se = sd / math.sqrt(n)
+        t = (m / se) if se > 0 else (0.0 if m == 0 else math.copysign(float('inf'), m))
+        p = 0.0 if math.isinf(t) else t_two_sided(t, n - 1)
+        rows.append({'record': c['record'], 'n': n, 'mean_diff': round(m, 1), 'se': round(se, 1),
+                     't': None if math.isinf(t) else round(t, 3), 'p': p})
+    tested = [r for r in rows if r.get('p') is not None]
+    order = sorted(range(len(tested)), key=lambda i: tested[i]['p'])
+    run = 0.0
+    for rank, i in enumerate(order):
+        run = max(run, min(1.0, (len(tested) - rank) * tested[i]['p']))
+        tested[i]['p_holm'] = run
+    biased = [r for r in tested if r['p_holm'] < alpha]
+    if not tested:
+        verdict = 'not decidable: no cycle with >= 2 participants'
+    elif biased:
+        verdict = ('model biased: realized - expected differs from 0 in ' + ', '.join(f"{r['record']} (mean {r['mean_diff']}, "
+                   f"Holm p {r['p_holm']:.3g})" for r in biased))
+    else:
+        verdict = f'no model bias detected in {len(tested)} cycle(s) (every Holm-corrected per-cycle t p >= {alpha})'
+    return {'test': 'per-cycle one-sample t of realized - expected (participants), Holm over cycles', 'alpha': alpha,
+            'per_cycle': rows, 'verdict': verdict}
+
+
 def summary(cycles):
-    """the spread over every participant-cycle. Pure."""
+    """the spread over every participant-cycle, and the per-cycle bias test as the headline (R36 GT-B147). Pure."""
     d = [r['diff'] for c in cycles for r in c['rows']]
     if not d:
         return {'participant_cycles': 0}
     mean = sum(d) / len(d)
     sd = math.sqrt(sum((x - mean) ** 2 for x in d) / (len(d) - 1)) if len(d) > 1 else 0.0
     neg = [r for c in cycles for r in c['rows'] if r['realized'] < 0 <= r['expected']]
+    eligible_ge0 = sum(1 for c in cycles for r in c['rows'] if r['expected'] >= 0)
+    bt = bias_test(cycles)
     return {'participant_cycles': len(d), 'mean_diff': round(mean, 1), 'sd_diff': round(sd, 1), 'min_diff': min(d),
             'max_diff': max(d), 'realized_below_0_while_expected_ge_0': len(neg),
-            'share_below_0_while_expected_ge_0': round(len(neg) / len(d), 4),
-            'cycles_with_such_a_participant': sum(1 for c in cycles if any(r['realized'] < 0 <= r['expected'] for r in c['rows']))}
+            'expected_ge_0_rows': eligible_ge0,
+            'share_below_0_while_expected_ge_0': round(len(neg) / len(d), 4) if eligible_ge0 else None,
+            'cycles_with_such_a_participant': sum(1 for c in cycles if any(r['realized'] < 0 <= r['expected'] for r in c['rows'])),
+            'bias': bt, 'headline': bt['verdict']}
 
 
-def measure(runtime):
+def verdict(summ, cycles, required=4, sigma=2.0):
+    """R36 GT-B112: can the corrected expectation be told from the realized game payoffs at `sigma`? The test is on the
+    mean participant diff (realized - expected) over n participant-cycles: |mean| > sigma sd / sqrt(n) says the model
+    is off (DIFFERENT), else CONSISTENT; with fewer than `required` full cycles it is NOT-DECIDABLE (the plan's power
+    bound, GT-B112: >= 4). n_needed = the participant-cycles at which the measured sd would resolve the measured mean,
+    ceil((sigma sd / |mean|)^2), and cycles_needed its cycles at the measured participants per cycle. Pure."""
+    n = int(summ.get('participant_cycles') or 0)
+    out = {'sigma': sigma, 'cycles': int(cycles), 'cycles_required': int(required), 'participant_cycles': n}
+    if n < 2:
+        return dict(out, verdict='NOT-DECIDABLE', why='fewer than 2 participant-cycles')
+    mean, sd = float(summ['mean_diff']), float(summ['sd_diff'])
+    se = sd / math.sqrt(n)
+    out.update({'mean_diff': mean, 'sd_diff': sd, 'se_mean': round(se, 1), 'z': round(mean / se, 3) if se else None,
+                'band': [round(mean - sigma * se, 1), round(mean + sigma * se, 1)]})
+    per = n / max(1, int(cycles))
+    out['n_needed'] = math.ceil((sigma * sd / abs(mean)) ** 2) if mean else None
+    out['cycles_needed'] = math.ceil(out['n_needed'] / per) if out['n_needed'] else None
+    if int(cycles) < int(required):
+        return dict(out, verdict='NOT-DECIDABLE', why=f'{cycles} full cycles < the {required} required (GT-B112)')
+    if se == 0:
+        return dict(out, verdict='DIFFERENT' if mean else 'CONSISTENT', why='sd 0')
+    if abs(mean) > sigma * se:
+        return dict(out, verdict='DIFFERENT', why=f'|mean| {abs(mean):.1f} > {sigma} x se {se:.1f}: the model is off at {sigma} sigma')
+    return dict(out, verdict='CONSISTENT', why=f'|mean| {abs(mean):.1f} <= {sigma} x se {se:.1f}: 0 inside the {sigma}-sigma band')
+
+
+def measure(runtime, network='mainnet', required=4):
     cyc, skipped = [], []
-    for f in sorted(glob.glob(str(Path(runtime) / 'gt_cycle_mainnet_*.json'))):
+    for f in sorted(glob.glob(str(Path(runtime) / f'gt_cycle_{network}_*.json'))):
         try:
             rec = json.loads(Path(f).read_text())
         except (OSError, ValueError):
@@ -150,7 +277,7 @@ def measure(runtime):
         if rec.get('run') not in MODEL_RUNS:
             skipped.append((Path(f).name, f"run {rec.get('run')}: a contract generation viability_n does not model (pre-v3 audit)"))
             continue
-        au = audit_of(runtime, Path(f).name)
+        au = audit_of(runtime, Path(f).name, network)
         if au is None or au.get('net_game_payoff_atomic') is None:
             skipped.append((Path(f).name, 'no cycle_audit record: the mining in its window is not separable from the payoff'))
             continue
@@ -163,20 +290,35 @@ def measure(runtime):
             skipped.append((Path(f).name, f'model error {type(ex).__name__}: {ex}'[:160]))
             continue
         (cyc.append(c) if c else skipped.append((Path(f).name, 'no measured fee')))
-    return {'network': 'mainnet', 'cycles': cyc, 'skipped': [{'record': a, 'why': b} for a, b in skipped], 'summary': summary(cyc)}
+    sm = summary(cyc)
+    return {'network': network, 'cycles': cyc, 'skipped': [{'record': a, 'why': b} for a, b in skipped], 'summary': sm,
+            'verdict': verdict(sm, len(cyc), required)}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--runtime', default=str(ROOT / 'harness/runtime'))
     ap.add_argument('--out', default=None)
+    ap.add_argument('--network', choices=['sim', 'testnet', 'mainnet'], default='mainnet', help='R36 GT-B112: the records '
+                    'gt_cycle_<network>_*.json and their gt_cycle_audit_<network>_*.json')
+    ap.add_argument('--model-run', action='append', default=[], help='R36 GT-B112: RUN=AVER:PVER, a run viability_n models '
+                    '(e.g. a sim pre-flight run on the v3.4 audit / v3.2 prize: RUN=34:32)')
+    ap.add_argument('--cycles-required', type=int, default=4, help='R36 GT-B112: full cycles before a 2-sigma verdict (default 4)')
     a = ap.parse_args(argv)
-    res = measure(a.runtime)
+    for x in a.model_run:
+        try:
+            run, vv = x.split('=', 1)
+            av, pv = (int(y) for y in vv.split(':'))
+        except ValueError:
+            print(f'--model-run {x!r}: want RUN=AVER:PVER'); return 2
+        MODEL_RUNS[run], PRIZE_RUNS[run] = av, pv
+    res = measure(a.runtime, a.network, a.cycles_required)
     text = json.dumps(res, indent=1, sort_keys=True)
     if ADDR_RX.search(text):
         print('payoff_spread: refused: an address would be printed')
         return 6
     print(json.dumps(res['summary'], sort_keys=True))
+    print(json.dumps(res['verdict'], sort_keys=True))
     if a.out:
         Path(a.out).write_text(text + '\n')
     return 0 if res['cycles'] else 2

@@ -427,7 +427,7 @@ func TestBootstrapCallSitesCheckSections(t *testing.T) {
 	for _, site := range []string{
 		"if err := apply_section(section_path(i), uint64(path_length), ts_response, func(k, v []byte) { balance_tree.Put(k, v) }); err != nil {\n\t\t\t\t\treturn err",
 		"if err = section_check(section, uint64(path_length), &ts_response); err != nil {\n\t\t\t\tbootstrap_failed()\n\t\t\t\treturn err",
-		"if err := apply_section(section, 0, sc_response, func(k, v []byte) { sc_data_tree.Put(k, v) }); err != nil {\n\t\t\t\t\t\treturn err",
+		"if err = apply_section(section, 0, sc_response, func(k, v []byte) { sc_data_tree.Put(k, v) }); err != nil {\n\t\t\t\t\t\treturn err", // R36: = (the closure's own err; go vet shadow, B354)
 		"return apply_section(section_path(int64(k)), uint64(sc_path_length), sc_ts_response, func(k, v []byte) { sc_data_tree.Put(k, v) })",
 	} {
 		if strings.Count(s, site) != 1 {

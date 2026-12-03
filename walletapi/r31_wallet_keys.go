@@ -33,7 +33,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/deroproject/derohe/cryptography/bn256"
 	"github.com/deroproject/derohe/cryptography/crypto"
 	"github.com/deroproject/derohe/rpc"
 )
@@ -55,7 +54,7 @@ func check_account_keys(k _Keys) error {
 	if err := check_seed_scalar(k.Secret.BigInt()); err != nil {
 		return fmt.Errorf("wallet keys: %v", err)
 	}
-	want := new(bn256.G1).ScalarMult(crypto.G, k.Secret.BigInt()).EncodeCompressed()
+	want := ct_scalar_mult(crypto.G, k.Secret.BigInt()).EncodeCompressed() // r36 B299 (ct_scalarmult_r36.go)
 	if !bytes.Equal(want, k.Public.EncodeCompressed()) {
 		return ErrWalletKeysMismatch
 	}

@@ -84,7 +84,7 @@ RULES = {
     'short_answer': ('p2p/sync_pipeline.go', 'return fetched, short_answer_error{got: len(r.resp.CBlocks), want: len(p.ids)} // r25: typed (peer_observe.go), same text'),
     'remote_unserved': ('p2p/object_errors.go', 'logger.V(1).Info(msg+": peer could not serve the object", append([]interface{}{"peer_error", err.Error()}, keysAndValues...)...)'),
     'clock_future': ('blockchain/blockchain.go', 'if bl.Timestamp > (uint64(globals.Time().UTC().UnixMilli() + 50)) { // give 50 millisec passing'),
-    'penalty_ban': ('p2p/penalty.go', 'c.logger.Info("peer banned for misbehaviour", "ip", ip, "last_reason", reason, "seconds", secs)'),
+    'penalty_ban': ('p2p/penalty.go', 'c.logger.Info("peer banned for misbehaviour", "last_reason", reason, "seconds", secs)'),   # R36: the ip only at V(3)
     'netgroup_cap': ('p2p/diversity.go', 'const MAX_OUTBOUND_PER_NETGROUP = 2 // outgoing connections per IPv4 /16 or IPv6 /32'),
     'inv_budget': ('p2p/inv_budget.go', 'var inv_txids_over_budget = metrics.Set.NewCounter("p2p_inv_txids_over_budget_total")'),
     'first_relay': ('p2p/first_relay.go', 's.Builders[hex.EncodeToString(integrator[:8])]++'),

@@ -217,9 +217,12 @@ func run(args []string, out, errw io.Writer) int {
 	extra := fs.String("flags", strings.Join(c.Extra, " "), "further derod flags, space separated")
 	strict := fs.Bool("check", true, "refuse a placeholder or unusable configuration")
 	pre := fs.Bool("preflight", false, "r25: dry run: check binary, store, log dir, running derod, ports, plutil; print findings, no plist")
-	installed := fs.String("installed", default_installed(LABEL), "r25: where the plist will be installed (compared by -preflight)")
+	installed := fs.String("installed", "", "r25: where the plist will be installed (compared by -preflight; default ~/Library/LaunchAgents/<label>.plist)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *installed == "" { // R36 GT-B155: resolved after Parse, so -label names the compared file (it was always io.dero.derod's)
+		*installed = default_installed(c.Label)
 	}
 	c.Extra = strings.Fields(*extra)
 	if *pre { // r25 perfops (B35): the dry run never prints a plist, so it cannot be redirected into LaunchAgents by mistake

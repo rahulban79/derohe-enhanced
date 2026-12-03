@@ -335,24 +335,33 @@
   },
   {
    "id": "r36",
-   "status": "in-progress",
-   "version_suffix": "pending",
+   "status": "measured",
+   "version_suffix": "22102026.r36",
    "new_tests_base": "eb8757ba",
-   "merge_commit": "pending",
-   "head_after": "pending",
-   "pipeline_full": "pending",
-   "go_mutations": "pending",
+   "merge_commit": "1175fdf1",
+   "head_after": "0149c2f5",
+   "pipeline_full": "pipeline_20261202T050122",
+   "go_mutations": "2144/2144",
    "new_rpc_methods": {},
    "github_sync": {
     "base": "pending",
-    "target": "pending"
+    "target": "pending",
+    "interim": [
+     {
+      "base": "eb8757ba",
+      "target": "9e6ab592",
+      "public_commit": "b51356a",
+      "at": "2026-11-27T23:17-08:00",
+      "what": "R36 disclosures, 0x3a guard, gt_audit v3.5"
+     }
+    ]
    },
    "tracks": {
     "miner": "paused",
     "node": "active"
    },
-   "evidence": "Opened 2026-11-27 after the R35 publish (public f351bd8, pushed by the user 11:04 from private eb8757ba). The user's decisions 2026-11-27 (D-55, child D-GT-90): R36 budget 2.5 DERO (250,000 atomic, gt_round_budget_r36.json); mainnet steps approved, each only after its sim/testnet record passes: O9 lock-up (GT-B146), O6 stake, gt_audit v3.5 install; disclosure notes drafted for the user's send; node-1 handover bans renewed by the user. Carried rows: D-49 (parent), D-GT-89 (child). Node build unchanged (+22102026.r35); miner track PAUSED.",
-   "pipeline_project": "pending"
+   "evidence": "Opened 2026-11-27 after the R35 publish (public f351bd8, pushed by the user 11:04 from private eb8757ba). The user's decisions 2026-11-27 (D-55, child D-GT-90): R36 budget 2.5 DERO (250,000 atomic, gt_round_budget_r36.json); mainnet steps approved, each only after its sim/testnet record passes: O9 lock-up (GT-B146), O6 stake, gt_audit v3.5 install; disclosure notes drafted for the user's send; node-1 handover bans renewed by the user. Carried rows: D-49 (parent), D-GT-89 (child). Node build at open +22102026.r35 (both nodes on +22102026.r36 at the close read); miner track PAUSED. Measured 2026-12-03 (D-68, child D-GT-105): full pipeline_20261202T050122 every stage PASS at 1175fdf1 (go mutations 2144/2144); certifying project-only pipeline_20261202T132414 at 0149c2f5 stage project PASS (kat_files 362/362, kat_mutations 2839/2839) + regen 43 PASS; both nodes on +22102026.r36 at one tip 7,987,564; live window harness/runtime/r36_live_window_20261203.txt; carries D-68 / D-GT-105.",
+   "pipeline_project": "pipeline_20261202T132414"
   },
   {
    "id": "r37",

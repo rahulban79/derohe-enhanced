@@ -6,7 +6,8 @@ earn the DERO the mainnet game needs, from the LIVE network difficulty and our h
 Model (reward_analysis.md §3; reward_anchors RW14/RW17/RW19/RW28): a block has 9 normal miniblocks at difficulty D and
 one final at 9D; a normal miniblock pays share = CalcBlockReward(h)/10 to its key. During the normal phase (T_normal
 seconds per block) the network's normal-phase hashrate is H = 9 D / T_normal, so a miner hashing h gets a fraction
-f = h / (H + h) of the normal slots: 9 f miniblocks per block, Poisson. T_normal and the block time come from the live
+f = min(1, h / H) of the normal slots (R36 GT-B147: H is read from the difficulty, which our own hashrate already
+sets, so h / (H + h) counted it twice): 9 f miniblocks per block, Poisson. T_normal and the block time come from the live
 reward_intel record (final_phase_ms_mean, block_interval_ms.mean). Our hashrate: h = H_PER_CPU_S x threads x cpu_max/100,
 H_PER_CPU_S = 5,344 H per cpu-second, the measured live R30 baseline (94,623.4 H/s at 17.71 cores; dero-rft §0.12 D-22).
 r33 GT-B11: that is the QUIET-box rate; the pipeline miner measured 22.4 kH/s on 6.46 cores while the R32 pipelines ran
@@ -15,7 +16,7 @@ r33 GT-B11: that is the QUIET-box rate; the pipeline miner measured 22.4 kH/s on
   --from-earn-log FILE   the pipeline miner's ACTUAL earning rate: the earn log's chain-credited counter (earn_tick rows,
                          of the fee-inclusive counter only, summed per launch — sizing.measured_rate, r34 CRIT-06),
                          >= 30 min of ticks; it is turned into the effective H/s that earns it at this difficulty
-                         (miniblocks/day / blocks/day = 9 f, h = f H / (1 - f)) and that h drives the estimate
+                         (miniblocks/day / blocks/day = 9 f, h = f H) and that h drives the estimate
 
 r34 GT-B11: the RECORD (--write, harness/runtime/gt_time_to_coins.json) is written only from a measured basis: the earn
 log (gt_pipeline runs --from-earn-log on the live earn events) or --hs. The R30 quiet-box rate stays a printed estimate
@@ -46,16 +47,16 @@ def live_info():
 
 def hs_from_rate(dero_day, D, height, block_ms, final_ms):
     """the effective H/s that earns `dero_day` DERO/day at difficulty D (the inverse of estimate()): miniblocks/day =
-    dero_day / share, 9 f = miniblocks per block, h = f H / (1 - f). None when the rate is not below the whole normal
-    phase (f >= 1). Pure."""
+    dero_day / share, 9 f = miniblocks per block, h = f H (R36 GT-B147: f = h / H, H the difficulty-derived whole-network
+    rate). None when the rate is not inside (0, every normal slot] (f > 1). Pure."""
     share = (123000 >> ((height + 7000000) // 7000000)) // 10
     t_normal = max((block_ms - final_ms) / 1000.0, 1.0)
     H = 9 * D / t_normal
     blocks_day = 86400.0 / (block_ms / 1000.0)
     f = dero_day * 100000.0 / share / blocks_day / 9
-    if not 0 < f < 1:
+    if not 0 < f <= 1:
         return None
-    return f * H / (1 - f)
+    return f * H
 
 
 def earn_log_rate(path):
@@ -77,7 +78,7 @@ def estimate(D, height, threads, cpu_max, target_dero, block_ms, final_ms, hs=No
     t_normal = max((block_ms - final_ms) / 1000.0, 1.0)
     H = 9 * D / t_normal
     h = float(hs) if hs is not None else H_PER_CPU_S * threads * cpu_max / 100.0
-    f = h / (H + h)
+    f = econsim.our_fraction(h, H)           # R36 GT-B147: min(1, h / H), never h / (H + h)
     per_block = 9 * f
     blocks_day = 86400.0 / (block_ms / 1000.0)
     mb_day = per_block * blocks_day

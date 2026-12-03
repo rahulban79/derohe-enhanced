@@ -66,7 +66,7 @@ Usage:
   --wallet-file=<file>  Use this file to restore or create new wallet
   --password=<password>  Use this password to unlock the wallet
   --offline     Run the wallet in completely offline mode 
-  --offline_datafile=<file>  Use the data in offline mode default ("getoutputs.bin") in current dir
+  --offline_datafile=<file>  Accepted and ignored: offline mode reads no data file (kept so old command lines still parse)
   --prompt      Disable menu and display prompt
   --testnet  	Run in testnet mode.
   --debug       Debug mode enabled, print log messages
@@ -109,6 +109,16 @@ var color_extra_white = "\033[1m"
 var color_normal = "\033[0m"
 
 var prompt_mutex sync.Mutex // prompt lock
+
+// r36 B382 (a): every write of globals.Exit_In_Progress happens under prompt_mutex, the lock its readers (the main
+// loop and the update_prompt goroutine) take; three writes (Ctrl-C here, "exit" in the pre-open menu and in prompt
+// mode) were unlocked: a data race under -race
+func set_exit_in_progress() {
+	prompt_mutex.Lock()
+	globals.Exit_In_Progress = true
+	prompt_mutex.Unlock()
+}
+
 var prompt string = "\033[92mDERO Wallet:\033[32m>>>\033[0m "
 
 var tablock uint32
@@ -334,7 +344,7 @@ func main() {
 		if err == readline.ErrInterrupt {
 			if len(line) == 0 {
 				logger.Info("Ctrl-C received, Exit in progress")
-				globals.Exit_In_Progress = true
+				set_exit_in_progress()
 				break
 			} else {
 				continue

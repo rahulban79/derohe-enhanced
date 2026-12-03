@@ -96,7 +96,7 @@ def ik11(base, tmp):
     al = {a['rule'] for a in good['alerts']}
     ok_good = (m['hashrate_sampled'] == 70000.0 and m['split_share'] == round(3_400_000 / 5_200_000, 4)
                and m['split_drop_fraction'] == round(34_343 / (34_343 + 3_400_000), 4)
-               and m['expected_shares_per_h'] == round(70000 * 3600 * 5 / (9 * 3_000_000), 1) and d['paid_fraction'] == 0.9 and d['ours_orphaned'] == 5
+               and m['expected_shares_per_h'] == round(70000 * 3600 * 10 / (18 * 3_000_000) * (1 - 0.0106), 1) and d['paid_fraction'] == 0.9 and d['ours_orphaned'] == 5
                and d['heights_per_min'] == 3.0 and d['sync_status'] == 'synced' and not al
                and any(f.startswith('live miner version=v-r19 ') for f in good['facts']))
     # bad: the miner is 5 blocks behind, its counter froze, derod stalled with a recovered panic
@@ -162,7 +162,8 @@ def ik12(base, tmp):
 # ───────────────────────────── IK13 ─────────────────────────────
 def ik13(base, tmp):
     MI = load(base, 'miner_intel')
-    # run 0..10000 s at 30,000 H/s, D = 3,000,000: 5/(9 D) per hash = one share per 180 s; shares at 100, 200, 9000
+    # run 0..10000 s at 30,000 H/s, D = 3,000,000: 5/(9 D) per hash = one share per 180 s before the R36 B37 split
+    # tail (x (1 - 0.0106)); shares at 100, 200, 9000
     d = MI.drought([50.0, 100.0, 200.0, 9000.0, 20000.0], 0.0, 10000.0, 30000.0, 3_000_000)
     calm = MI.drought([float(t) for t in range(0, 10001, 100)], 0.0, 10000.0, 30000.0, 3_000_000)
     rules = {k for k, _, _ in MI.rules({'split': {}, 'reward': {}, 'hashrate': {}, 'shares': {**d, 'gap_from': 'x'}})}
@@ -170,8 +171,9 @@ def ik13(base, tmp):
     # derod-side gaps over [0, 40000]: own shares at 1000 and 30000; a miner log covers [1000, 5000]
     g = MI.unexplained_gaps([1000.0, 30000.0], [(1000.0, 5000.0)], 0.0, 40000.0, min_gap=7200)
     g_full = MI.unexplained_gaps([1000.0, 30000.0], [(1000.0, 30000.0)], 0.0, 40000.0, min_gap=7200)
-    ok = (d['submissions'] == 4 and d['longest_gap_s'] == 8800.0 and d['expected_in_gap'] == round(8800 / 180, 1)
-          and 'share_drought' in rules and calm['expected_in_gap'] == round(100 / 180, 1) and 'share_drought' not in calm_rules
+    ok = (d['submissions'] == 4 and d['longest_gap_s'] == 8800.0 and d['expected_in_gap'] == round(8800 / 180 * (1 - 0.0106), 1)
+          and 'share_drought' in rules and calm['expected_in_gap'] == round(100 / 180 * (1 - 0.0106), 1) and 'share_drought' not in calm_rules
+          and (MI.SHARES_PER_BLOCK, MI.HASHES_PER_BLOCK_D, MI.SPLIT_TAIL_LOSS) == (10, 18, 0.0106)
           and [(x['from'], x['to'], x['uncovered_h']) for x in g] == [(1000.0, 30000.0, round(25000 / 3600, 2)),
                                                                       (30000.0, 40000.0, round(10000 / 3600, 2))]
           and [x['from'] for x in g_full] == [30000.0])
@@ -333,7 +335,7 @@ MUTATIONS = [
      'the split drop fraction loses the dropped nonces from its denominator'),
     ('IK11', 'metrics_intel', "D, H = out['miner']['network_hashrate'],", "D, H = out['miner']['difficulty'],",
      'expected shares use the raw job difficulty (10 x on a final job)'),
-    ('IK11', 'metrics_intel', "round(H * 3600 * 5 / (9 * D), 1)", "round(H * 3600 / D, 1)",
+    ('IK11', 'metrics_intel', "round(expected_shares(H * 3600, D), 1)", "round(H * 3600 / D, 1)",
      'expected shares ignore the 5/(9 D) share value (1.8x too many)'),
     ('IK11', 'metrics_intel', "d['height'] - m['height'] > HEIGHT_SLACK", "d['height'] - m['height'] > 10",
      'a miner hashing 5 blocks behind passes'),
@@ -347,8 +349,14 @@ MUTATIONS = [
     ('IK12', 'miner_intel', "if current and tree_ver and p.get('version') and p['version'] != tree_ver:", "if False:",
      'a stale running build is not reported'),
     ('IK12', 'miner_intel', "cur = i == len(runs) - 1 and", "cur = True or", 'every old run is judged as if it were running now'),
-    ('IK13', 'miner_intel', "exp = round(gap * mean_hs * 5 / (9 * difficulty), 1)", "exp = round(gap * mean_hs / difficulty, 1)",
+    ('IK13', 'miner_intel', "exp = round(expected_shares(gap * mean_hs, difficulty), 1)", "exp = round(gap * mean_hs / difficulty, 1)",
      'the drought expectation drops the 5/(9 D) share value (overstates by 1.8x)'),
+    # R36 B37: the measured split tail dropped (the bare 5/(9 D) restored), in each module
+    ('IK11', 'metrics_intel', "    return hashes * SHARES_PER_BLOCK / (HASHES_PER_BLOCK_D * difficulty) * (1 - tail)\n",
+     "    return hashes * 5 / (9 * difficulty)\n", 'metrics_intel back on the bare 5/(9 D) (the split tail dropped)'),
+    ('IK13', 'miner_intel', "    return hashes * SHARES_PER_BLOCK / (HASHES_PER_BLOCK_D * difficulty) * (1 - tail)\n",
+     "    return hashes * 5 / (9 * difficulty)\n", 'miner_intel back on the bare 5/(9 D) (the split tail dropped)'),
+    ('IK13', 'miner_intel', "SPLIT_TAIL_LOSS = 0.0106\n", "SPLIT_TAIL_LOSS = 0.0\n", 'miner_intel tail constant zeroed'),
     ('IK13', 'miner_intel', "if (b - a) - seen >= min_gap:", "if b - a >= min_gap and not seen:",
      'any overlap with a miner log explains a whole gap again'),
     ('IK13', 'miner_intel', "sh['expected_in_gap'] >= DROUGHT_EXPECTED", "sh['expected_in_gap'] >= 1e9",

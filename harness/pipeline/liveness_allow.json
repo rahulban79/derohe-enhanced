@@ -104,6 +104,18 @@
    "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
   },
   {
+   "path": "harness/forensics/v6.py",
+   "func": "cmd_manifest",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/forensics/v6.py",
+   "func": "content_pins",
+   "rule": "L3",
+   "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
    "path": "harness/forensics/verify_acquire.py",
    "func": "decode",
    "rule": "L3",
@@ -120,6 +132,12 @@
    "func": "main",
    "rule": "L3",
    "reason": "a content-pinned forensics replay tool: its SHA-256 is in forensics/<dataset>/manifest.json content_pins (gate G28), so an edit breaks every published replay; the replay runs bounded at run time (pipeline step under kit/hangkit.run_bounded, hand runs under stallwatch); R35 B371 keeps the source and bounds the caller"
+  },
+  {
+   "path": "harness/gametheory/b112_campaign.py",
+   "func": "main",
+   "rule": "L3",
+   "reason": "R36 GT-B112: b112_campaign main drives MAINNET gt_cycle runs (hours, waits on blocks, sends wallet transfers) and each cycle's cycle_audit --write; a timeout would kill a cycle mid-transfer or an audit mid-write; liveness is the cycle's stallwatch and its progress file (as gt_ladder / gt_trigger main)"
   },
   {
    "path": "harness/intel/gpu_watch.py",
@@ -174,6 +192,12 @@
    "func": "main",
    "rule": "L3",
    "reason": "gt_ladder main drives a MAINNET gt_cycle run (hours, waits on blocks, sends wallet transfers) and its cycle_audit; a timeout would kill a cycle mid-transfer; liveness is the cycle's stallwatch and its progress file"
+  },
+  {
+   "path": "playbooks/gt_r36_steps.py",
+   "func": "main",
+   "rule": "L3",
+   "reason": "R36 L8: gt_r36_steps main strings together the approved MAINNET step playbooks (gt_cycle, gt_pool_cycle, gt_pool_close, follower watch, b112_campaign: hours, wallet transfers, contract installs); a timeout would kill a step mid-transfer; each playbook keeps its own gates and its stallwatch is the liveness guard (as gt_ladder / gt_trigger main)"
   },
   {
    "path": "playbooks/gt_trigger.py",

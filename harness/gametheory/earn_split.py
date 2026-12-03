@@ -116,25 +116,40 @@ def unit_at(height, unit=None):
     return RI.calc_block_reward(int(height), c) // c['MINIBLOCKS_PER_BLOCK']
 
 
+def tick_windows(rows, iv=None, unknown=None):
+    """R36 GT-B147 (R35-GT22 item 6): the ONE earn-log window iterator (earn_split.measure and w13_earn.windows both walk
+    it, so the two cannot drift apart). Yields (p, q, t0, t1, why, secs) for every pair of consecutive earn_tick rows:
+    why None (accepted), 'relaunch', 'unknown' or 'concurrent'; secs {wallet: mining seconds} (accepted windows only,
+    else None). The GT-B56 timestamp guard is here: a tick whose ts is missing or malformed is dropped (it never raises,
+    and is never placed by guess); intervals() turns a bad-ts miner proc event into an unknown span. Pure."""
+    if iv is None or unknown is None:
+        iv, unknown, _ = intervals(rows)
+    ticks = sorted((r for r in rows if r.get('kind') == 'earn_tick' and isinstance(r.get('chain_credited'), dict)
+                    and _tok(r.get('ts')) is not None), key=lambda r: _t(r['ts']))   # r34 GT-B56: a bad-ts tick is dropped
+    for p, q in zip(ticks, ticks[1:]):
+        t0, t1 = _t(p['ts']), _t(q['ts'])
+        if launch_reset(p, q):
+            yield p, q, t0, t1, 'relaunch', None
+            continue
+        if any(_overlap(t0, t1, a, b) > 0 for a, b in unknown):
+            yield p, q, t0, t1, 'unknown', None
+            continue
+        secs = {w: sum(_overlap(t0, t1, a, b) for a, b in spans) for w, spans in iv.items()}
+        if sum(secs.values()) > (t1 - t0) + 1e-6:          # two miners overlapped inside this window
+            yield p, q, t0, t1, 'concurrent', None
+            continue
+        yield p, q, t0, t1, None, secs
+
+
 def measure(rows, unit=None):
     """{'wallets': {w: {seconds, miniblocks, atomic}}, 'windows': accepted, 'rejected': {...}, 'unmatched'}. Pure apart
     from unit_at (reward_intel constants) when unit is None."""
     iv, unknown, unmatched = intervals(rows)
-    ticks = sorted((r for r in rows if r.get('kind') == 'earn_tick' and isinstance(r.get('chain_credited'), dict)
-                    and _tok(r.get('ts')) is not None), key=lambda r: _t(r['ts']))   # r34 GT-B56: a bad-ts tick is dropped
     malformed = sum(1 for r in rows if _tok(r.get('ts')) is None)
     out, acc, rej = {}, 0, {'relaunch': 0, 'concurrent': 0, 'unknown': 0}
-    for p, q in zip(ticks, ticks[1:]):
-        t0, t1 = _t(p['ts']), _t(q['ts'])
-        if launch_reset(p, q):
-            rej['relaunch'] += 1
-            continue
-        if any(_overlap(t0, t1, a, b) > 0 for a, b in unknown):
-            rej['unknown'] += 1
-            continue
-        secs = {w: sum(_overlap(t0, t1, a, b) for a, b in spans) for w, spans in iv.items()}
-        if sum(secs.values()) > (t1 - t0) + 1e-6:          # two miners overlapped inside this window
-            rej['concurrent'] += 1
+    for p, q, t0, t1, why, secs in tick_windows(rows, iv, unknown):
+        if why:
+            rej[why] += 1
             continue
         acc += 1
         u = unit_at(q.get('height') or 0, unit)
@@ -157,8 +172,32 @@ def holm(ps):
     return adj
 
 
+# R36 GT-B147 (R35-GT22 item 3): 'split-neutral' came from a NON-REJECTION (chi-square and Holm p >= 0.05), which a
+# small sample always gives. Neutrality is now an equivalence claim: two one-sided tests (TOST) at alpha per wallet,
+# i.e. every wallet's exact 1 - 2 alpha (90 %) interval of credit share / time share inside the pre-registered band
+# [1 / (1 + TOST_MARGIN), 1 + TOST_MARGIN]. The margin is fixed BEFORE the data: a wallet credited 20 % below its time
+# share still reaches a funding target sized with sizing.MARGIN 2.0 (sizing.decide R2), so an effect inside the band
+# cannot flip a funding decision. No rejection without equivalence is 'not decidable', never 'neutral'.
+TOST_MARGIN = 0.20
+
+
+def tost_band(margin=TOST_MARGIN):
+    """the equivalence band of the credit / time ratio: [1 / (1 + m), 1 + m]. Pure."""
+    return (1.0 / (1.0 + margin), 1.0 + margin)
+
+
+def tost(k, K, s, alpha=0.05, margin=TOST_MARGIN):
+    """(equivalent, [lo, hi]) for one wallet: the exact 1 - 2 alpha interval of k / K divided by its time share s, and
+    whether it lies inside tost_band(margin) (both one-sided tests reject at alpha). Pure."""
+    lo, hi = w13.clopper_pearson(k, K, 2 * alpha)
+    blo, bhi = tost_band(margin)
+    r = (lo / s, hi / s)
+    return (blo <= r[0] and r[1] <= bhi), [round(r[0], 4), round(r[1], 4)]
+
+
 def tests(m, alpha=0.05):
-    """the chi-square and the per-wallet exact tests over measure()'s wallets with mining time > 0. Pure."""
+    """the chi-square and the per-wallet exact tests over measure()'s wallets with mining time > 0, and the TOST
+    equivalence test that alone may call the split neutral (R36 GT-B147). Pure."""
     ws = sorted(w for w, o in m['wallets'].items() if o['seconds'] > 0)
     T = sum(m['wallets'][w]['seconds'] for w in ws)
     K = sum(m['wallets'][w]['miniblocks'] for w in ws)
@@ -178,14 +217,26 @@ def tests(m, alpha=0.05):
         per[w] = {'time_share': round(s, 5), 'miniblocks': k, 'expected': round(e, 2), 'credit_share': round(k / K, 5),
                   'ratio': round((k / K) / s, 4), 'ratio_ci95': [round(lo / s, 4), round(hi / s, 4)], 'p_binom': p,
                   'mb_per_mining_hour': round(k / (m['wallets'][w]['seconds'] / 3600), 3)}
+        eq, band90 = tost(k, K, s, alpha)
+        per[w].update(ratio_ci90=band90, tost_equivalent=eq)
     for w, pa in zip(ws, holm(raw)):
         per[w]['p_holm'] = pa
     df = len(ws) - 1
     pchi = w13.chi2_sf(chi, df) if df > 0 else 1.0
-    res.update(chi2=round(chi, 4), df=df, p_chi2=pchi, per_wallet=per,
-               verdict=('split-neutral: credits follow mining time (chi-square and every Holm-corrected binomial p >= 0.05)'
-                        if pchi >= alpha and min(per[w]['p_holm'] for w in ws) >= alpha
-                        else 'NOT neutral at 5 %: credits deviate from mining time'))
+    rejected = not (pchi >= alpha and min(per[w]['p_holm'] for w in ws) >= alpha)
+    equivalent = all(per[w]['tost_equivalent'] for w in ws)
+    blo, bhi = tost_band()
+    band = f'[{blo:.3f}, {bhi:.3f}]'
+    if rejected:
+        verdict = 'NOT neutral at 5 %: credits deviate from mining time'
+    elif equivalent:
+        verdict = (f'split-neutral: equivalent within +/-{TOST_MARGIN:.0%} (TOST: every wallet\'s 90 % credit/time ratio '
+                   f'interval inside {band}; chi-square and every Holm-corrected binomial p >= 0.05)')
+    else:
+        verdict = (f'not decidable: no deviation detected (chi-square and Holm p >= 0.05), but equivalence within '
+                   f'+/-{TOST_MARGIN:.0%} is not shown (TOST: a 90 % ratio interval leaves {band})')
+    res.update(chi2=round(chi, 4), df=df, p_chi2=pchi, per_wallet=per, tost={'margin': TOST_MARGIN, 'band': [round(blo, 4), round(bhi, 4)],
+               'alpha': alpha, 'equivalent': equivalent}, verdict=verdict)
     return res
 
 

@@ -118,7 +118,7 @@ def uncredited(v, epochlen, e):
     return out
 
 
-def boost_transfer(credits, weights, TW, P0, cap, claims):
+def boost_transfer(credits, weights, TW, P0, cap, claims, base=100):
     """r34 WS4 (GT-B77): the epoch's realized boost transfer against the unboosted counterfactual. credits / weights
     {tag: w / W}, claims {tag: atomic}. Exact (Fractions); the claim figures carry the contract's integer floors. Pure."""
     from fractions import Fraction
@@ -134,7 +134,7 @@ def boost_transfer(credits, weights, TW, P0, cap, claims):
         return out
     st = sum((max(Fraction(0), Fraction(weights.get(t, 0), TW) - Fraction(w, sw)) for t, w in credits.items()), Fraction(0))
     out['share_transfer'] = float(st)
-    out['max_weight_over_credits'] = max((weights.get(t, 0) / (100 * w) for t, w in credits.items() if w), default=None)
+    out['max_weight_over_credits'] = max((weights.get(t, 0) / (base * w) for t, w in credits.items() if w), default=None)
     gains = {}
     for t, c in claims.items():
         cf = min(P0 * credits.get(t, 0) // sw, P0 * cap // 100)
@@ -419,21 +419,22 @@ def storage_ambiguous(v, t, h):
     return g(f'since_{t}') >= h and g(f'psince_{t}') >= h
 
 
-def state_weight(st, h, S, epochlen):
-    """the weight of one credited miniblock of block h for the member state st = (s, since, ul) (lines 70-110). Pure."""
+def state_weight(st, h, S, epochlen, base=100):
+    """the weight of one credited miniblock of block h for the member state st = (s, since, ul) (lines 70-110); base
+    10,000 on v5 (R36 GT-B141). Pure."""
     s_, since_, ul_ = st
-    return _pv4().weight(s_, S, since_, ul_, h, epochlen)
+    return _pv4().weight(s_, S, since_, ul_, h, epochlen, base)
 
 
-def credit_weight(v, t, h, S, epochlen):
+def credit_weight(v, t, h, S, epochlen, base=100):
     """the weight credit() adds for one miniblock of tag t in block h when it reads the variables v (lines 52-110). Pure."""
-    return state_weight(stored_state(v, t, h), h, S, epochlen)
+    return state_weight(stored_state(v, t, h), h, S, epochlen, base)
 
 
 AT_PROOF_KEYS = ('s_', 'since_', 'ul_', 'ps_', 'pul_', 'psince_')
 
 
-def at_proof_weights(rec, t, h, S, epochlen):
+def at_proof_weights(rec, t, h, S, epochlen, base=100):
     """R34e R3-P1: the candidate weights of one credit of tag t in block h from the state at its proof. rec = {'H': the
     proof tx's block height, 'before': the tag's variables after block H - 1, 'after': after block H}. A Lock/Unlock of
     t in block H itself sets since_ = H; the proof may have run before it (it read 'before') or after it (it read the
@@ -444,10 +445,10 @@ def at_proof_weights(rec, t, h, S, epochlen):
     b, a = rec.get('before') or {}, rec.get('after') or {}
     if t not in (rec.get('tags') or {}) and not any(f'{k}{t}' in b or f'{k}{t}' in a for k in AT_PROOF_KEYS):
         return None
-    wb = credit_weight(b, t, h, S, epochlen)
+    wb = credit_weight(b, t, h, S, epochlen, base)
     if int(a.get(f'since_{t}', 0) or 0) == int(b.get(f'since_{t}', 0) or 0):
         return {wb}
-    return {wb, credit_weight(a, t, h, S, epochlen)}
+    return {wb, credit_weight(a, t, h, S, epochlen, base)}
 
 
 def achievable(fixed, pairs, want):
@@ -608,6 +609,10 @@ def audit_state(v, bal, e, tags, get_block, history=None, unlocks=(), at_proof=N
     g = _g()
     epochlen, m, cap, S = int(v.get('epochlen', 400)), int(v.get('mcount', 10)), int(v.get('cap', 30)), int(v.get('S', 100000))
     ver = int(v.get('ver', 2))
+    wb = 100                                             # R36 GT-B141: v5 weighs on a 10,000 base (pool_v4 only from v5:
+    if ver >= 5:                                         # a v3 audit never loads pool_v4)
+        wb = _pv4().weight_base(ver)
+        cap = _pv4().claim_cap(v, e)                     # v5 Claim: max(cap, 100 // nc<e>)
     # R34e-A2: TW is the contract's sum over EVERY credited tag, so the weighing always covers every registered tag;
     # tags only narrows the per-tag w / W / claim checks (checked) to the ones named
     tagset = {k[4:] for k in v if k.startswith('tag_')} | set(tags or ())
@@ -670,12 +675,12 @@ def audit_state(v, bal, e, tags, get_block, history=None, unlocks=(), at_proof=N
                     continue
                 w[fl] = w.get(fl, 0) + 1
                 Hx = exec_h.get(h)          # the proof height the history names (None: it does not)
-                rcand = at_proof_weights(apd[h], fl, h, S, epochlen) if h in apd else None   # R34e-A3: None = not held
+                rcand = at_proof_weights(apd[h], fl, h, S, epochlen, wb) if h in apd else None   # R34e-A3: None = not held
                 cand, how = None, 'at_proof'
                 if not storage_ambiguous(v, fl, h):     # storage is exact here (R34d AUD-P2 snapshot rule)
                     # R34f R3-F4: storage-exact credits are always weighed from storage (gt_pool.md L8); a state-file
                     # record that disagrees is stale or mis-keyed: it is reported (at_proof_ignored), never used
-                    cand, how = {credit_weight(v, fl, h, S, epochlen)}, 'storage'
+                    cand, how = {credit_weight(v, fl, h, S, epochlen, wb)}, 'storage'
                     if rcand and not cand <= rcand and f'{h}/{fl[:8]}' not in apig:
                         apig.append(f'{h}/{fl[:8]}')
                 elif rcand:                 # R34e R3-P1: the state at the proof (a state file that holds this tag)
@@ -689,11 +694,11 @@ def audit_state(v, bal, e, tags, get_block, history=None, unlocks=(), at_proof=N
                     sq = [(x[0], x[1], x[2], x[3]) for x in states.get(fl, [])]
                     cand = set()
                     for H in (Hx - 1, Hx):
-                        cand.add(state_weight(PV.snap_state(sq, h, H), h, S, epochlen))
+                        cand.add(state_weight(PV.snap_state(sq, h, H), h, S, epochlen, wb))
                     how = 'history'
                 elif apf is not None:       # R34e R3-P1: read the chain at the proof
                     try:
-                        cand, how = at_proof_weights(apf(h, [fl]), fl, h, S, epochlen), 'at_proof'
+                        cand, how = at_proof_weights(apf(h, [fl]), fl, h, S, epochlen, wb), 'at_proof'
                     except Exception as ex:  # noqa: BLE001 — a failed read is unverified, never a guessed weight
                         cand, how = None, f'at_proof read failed: {str(ex)[:80]}'
                 else:
@@ -769,11 +774,11 @@ def audit_state(v, bal, e, tags, get_block, history=None, unlocks=(), at_proof=N
     prov = None
     if ver >= 3:
         iv = lambda k: int(v.get(k, 0))
-        if iv('inF') + iv('inS') != iv('burned') + pots + iv('outP') + iv('outC'):
-            bad.append(f"provenance: inF {iv('inF')} + inS {iv('inS')} != burned + pots {pots} + outP {iv('outP')} + outC {iv('outC')}")
+        if iv('inF') + iv('inS') != iv('burned') + pots + iv('outP') + iv('outC') + iv('outZ'):     # v5: + outZ (Sunset)
+            bad.append(f"provenance: inF {iv('inF')} + inS {iv('inS')} != burned + pots {pots} + outP {iv('outP')} + outC {iv('outC')} + outZ {iv('outZ')}")
         claims = sum(int(x) for k, x in v.items() if re.fullmatch(rf'c{e}_[0-9a-f]{{16}}', k))
-        prov = {k: iv(f'{k}{e}') for k in ('Ff', 'Fs', 'Fr', 'Fp', 'Fo')}
-        if prov['Ff'] + prov['Fs'] + prov['Fr'] - prov['Fp'] - claims - prov['Fo'] != iv(f'P{e}'):
+        prov = {k: iv(f'{k}{e}') for k in ('Ff', 'Fs', 'Fr', 'Fp', 'Fo', 'Fz')}
+        if prov['Ff'] + prov['Fs'] + prov['Fr'] - prov['Fp'] - claims - prov['Fo'] - prov['Fz'] != iv(f'P{e}'):
             bad.append(f'epoch provenance: {prov} claims {claims} vs P{e} {iv(f"P{e}")}')
         prov['claims'] = claims
         inflow = prov['Ff'] + prov['Fs'] + prov['Fr']
@@ -781,7 +786,7 @@ def audit_state(v, bal, e, tags, get_block, history=None, unlocks=(), at_proof=N
     bad += early_unlocks(unlocks)
     claims_e = {t: int(v[f'c{e}_{t}']) for t in tagset if f'c{e}_{t}' in v}
     Wbt = dict(W, **{t: int(v.get(f'W{e}_{t}', 0)) for t in utags})
-    bt = boost_transfer({t: c for t, c in w.items() if c}, Wbt, TW, P0, cap, claims_e)
+    bt = boost_transfer({t: c for t, c in w.items() if c}, Wbt, TW, P0, cap, claims_e, wb)
     bad += [f'boost transfer: {x}' for x in bt['problems']]
     verdict = 'FAIL' if bad else ('UNVERIFIED' if unver else 'PASS')
     return {'boost_transfer': bt, 'v4': v4, 'escrow': esc, 'ok': not bad and not unver, 'verdict': verdict, 'problems': bad,

@@ -51,7 +51,9 @@ PATHS = {'gen': GEN, 'chart': 'harness/kit/chartkit.py'}
 SECTIONS = ['overview', 'glance', 'pool', 'mainnet', 'status', 'external', 'live', 'network', 'contracts', 'build', 'security', 'objectives', 'reward', 'pipeline',
             'mechanisms', 'econ', 'playbooks', 'runbook', 'nogo', 'decisions', 'sources']
 COPY_DIRS = ['harness/kit', 'harness/gametheory', 'gametheory', 'artifacts/src']
-COPY_GLOBS = ['harness/runtime/gt_*.json', 'dvm/r33_*_test.go']
+# R36 GT-B157: + playbooks/*.py: since R34 the generator's NEW_GEN check reads playbooks/gt_cycle.py and gt_pool_cycle.py;
+# without them it exits 4 and writes no page, so EVERY mutant failed every page KAT (20/20 'coupled', all vacuous)
+COPY_GLOBS = ['harness/runtime/gt_*.json', 'dvm/r33_*_test.go', 'playbooks/*.py']
 COPY_FILES = [RFT, 'harness/round.json', 'blockchain/transaction_execute.go', 'playbooks/gt_playbook.py']
 
 
@@ -78,6 +80,15 @@ def table(h, tid):
 
 def num(s):
     return float(str(s).replace(',', '').split()[0])
+
+
+def census_view(root):
+    """R36 (regen 25 GP2/GP9): the census figures as the page states them: gt_announce.census_view over the record (the
+    live pool generation, or the newest generation with proven epochs when the live one has none), loaded from `root`."""
+    spec = importlib.util.spec_from_file_location('gt_announce_kat33', Path(root) / 'harness/gametheory/gt_announce.py')
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m.census_view(js(root, 'harness/runtime/gt_pool_census_mainnet.json'))
 
 
 def js(root, rel):
@@ -140,7 +151,7 @@ def gp2(over):
     burned = E[-1][1]['burned']
     if not re.search(r'<b>' + re.escape(f'{burned:,}') + r'</b><span>atomic DERO burned', h):
         bad.append(f'burn KPI is not {burned:,}')
-    cv = js(root, 'harness/runtime/gt_pool_census_mainnet.json')
+    cv = census_view(root)      # R36: the page states the census view (the live generation, or the newest with epochs)
     v = chart_vals(h, 'ch-census')
     if v is None or [x[0] for x in v] != [round(100 * c / cv['miniblocks'], 1) for c in cv['top5']]:
         bad.append(f'census {v}')
@@ -289,7 +300,7 @@ def gp9(over):
     v = chart_vals(h, 'ch-feeshare')
     b13 = re.search(r'gave members \d+ / \d+ = ([\d.]+) %.*?= ([\d.]+) %; z', t)
     s = chart_vals(h, 'ch-share')
-    cv = js(root, 'harness/runtime/gt_pool_census_mainnet.json')
+    cv = census_view(root)      # R36: the same view as the page (gt_announce.census_view)
     burned = epochs(root)[-1][1]['burned']
     d = re.search(r'<desc id="nw-d">([^<]*)</desc>', h)
     dd = html.unescape(d.group(1)) if d else ''
@@ -438,8 +449,10 @@ MUTATIONS = [
      'r33 GP2: the invariant KPI counts the suite before the fixes'),
     ('gen', [("    pp = privacy_problems(out)\n", "    pp = []\n"), ("cites['H'] = ''", "cites['H'] = str(Path.home())")],
      'r33 GP3: the home directory reaches the citation registry (guard off)'),
-    ('gen', [("    pp = privacy_problems(out)\n", "    pp = []\n"), ("lambda m: tags.get(m.group(0), 'an outside tag')", "lambda m: m.group(0)")],
-     'r33 GP3: a member tag reaches the page (guard off)'),
+    # R36 GT-B157: 'r33 GP3: a member tag reaches the page (guard off)' (the run_problems tag scrub off) is REMOVED: it is
+    # an equivalent mutant on every record. The scrub matches 16-hex tags, every gt_pool record's tags and credit keys are
+    # 8 hex (b8deacdd), so the mutant renders the same page byte for byte; it 'proved' only while the mutation workspace
+    # could not render at all (gen exit 4, no page). Measured 2026-11-28 with the CONTROL run below.
     ('chart', [('<desc id="{cid}-d">{E(_desc(desc, cats, vals, unit, fmt))}</desc>', '<desc id="{cid}-d"></desc>')],
      'r33 GP4: a bar chart loses its <desc>'),
     ('chart', [("        if str(rows) != a.get('data-n'):", "        if False:")],
@@ -515,6 +528,21 @@ def main(argv):
         return 3
     K = katmut()
     missed = coupled = 0
+    # R36 GT-B157: the CONTROL — the unmutated workspace must render and pass every KAT, else each mutant is 'proved' by
+    # a workspace that cannot render at all (R35: 20/20 proved, 20 coupled, all vacuous: gen exit 4, no page)
+    with tempfile.TemporaryDirectory(prefix='gp33-ctl-') as d:
+        workspace(d)
+        g = subprocess.run([sys.executable, '-I', str(Path(d) / GEN)], capture_output=True, text=True, timeout=600)
+        p = subprocess.run([sys.executable, '-I', __file__, '--kats-json', d, str(g.returncode)], capture_output=True, text=True, timeout=600)
+        try:
+            ctl = json.loads(p.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            ctl = ['unreadable']
+    if g.returncode != 0 or ctl:
+        print(f'  CONTROL FAILED: the unmutated workspace (gen exit {g.returncode}) fails {ctl}: '
+              f'{(g.stdout + g.stderr).strip()[-200:]}')
+        print(f'\nr33 gt-page KATs: {len(KATS)}/{len(KATS)} ok · mutations not run (control failed)')
+        return 4
     for key, edits, why in MUTATIONS:
         text = (ROOT / PATHS[key]).read_text(encoding='utf-8')
         bad = [f for f, _ in edits if text.count(f) != 1]

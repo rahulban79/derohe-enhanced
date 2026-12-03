@@ -316,6 +316,37 @@ def drill_failed(kind, verdict, facts, cycle_ok=None):
     return None
 
 
+def pick_list(want, scids=None, scid_lists=None):
+    """R36 GT-B144: the task-3 SCID list for a round whose published list sha256 is `want`: the given list when it
+    matches (or when nothing was published), else the content-addressed list with that hash (scid_lists: {sha256:
+    ids}), else None (UNVERIFIABLE, 'differs from the published one'). Pure."""
+    cand = dict(scid_lists or {})
+    if scids:
+        cand.setdefault(AT.scid_list_hash(scids), scids)
+    if want is None:
+        return scids or None
+    return cand.get(want)
+
+
+def content_lists(path):
+    """R36 GT-B144: {sha256: ids} of the content-addressed siblings of an exported list (<stem>_<12 hex><suffix>,
+    gt_cycle.content_path), each accepted only when its own hash starts with the 12 hex of its name. Pure apart from
+    the reads."""
+    p, out = Path(path), {}
+    for f in sorted(p.parent.glob(f'{p.stem}_*{p.suffix}')):
+        tag = f.stem[len(p.stem) + 1:]
+        if not re.fullmatch(r'[0-9a-f]{12}', tag):
+            continue
+        try:
+            ids = AT.read_scid_file(f)
+        except OSError:
+            continue
+        h = AT.scid_list_hash(ids) if ids else ''
+        if h.startswith(tag):
+            out[h] = ids
+    return out
+
+
 def list_hashes(records):
     """{round: published task-3 list sha256}. Pure."""
     return {int(x['audit_round']): (x.get('turnstile') or {}).get('scids_sha256')
@@ -353,7 +384,7 @@ def node_list(rpc):
 
 
 def verify(v, rounds, rpc, records=(), scids=None, floor=None, maxn=None, efee=None, bond=None, target_nr=None, scid=None,
-           min_nodes=1, sponsor=None, storage=None):
+           min_nodes=1, sponsor=None, storage=None, scid_lists=None):
     """the whole record over contract storage v (pure apart from rpc). Returns the record dict. scid: the gt_audit
     SCID, needed on v3.4 (bind_truth). rpc: one node, or a list of nodes (R34 GT-B100: the truth is recomputed on every
     one; different truths read NODES-DISAGREE). floor: the base floor (0 = sim); each node raises it to its own.
@@ -371,11 +402,7 @@ def verify(v, rounds, rpc, records=(), scids=None, floor=None, maxn=None, efee=N
     out, floors = [], {}
     for a in rounds:
         r = read_round(v, a)
-        sc = None
-        if r['task'] in AT.TOPO_TASKS and scids:
-            want = lh.get(a)
-            got = AT.scid_list_hash(scids)
-            sc = scids if (want is None or want == got) else None
+        sc = pick_list(lh.get(a), scids, scid_lists) if r['task'] in AT.TOPO_TASKS else None
         truths = []
         for label, nr_ in nodes:
             t_, w_ = (None, 'not settled') if r['st'] != 1 else truth_for(r, nr_, floor, sc)
@@ -395,7 +422,7 @@ def verify(v, rounds, rpc, records=(), scids=None, floor=None, maxn=None, efee=N
                          storage_diff_keys=(storage or {}).get('rounds', {}).get(int(a), 0),
                          storage_global_diff=len((storage or {}).get('global') or []))
             verdict = sv_[0]
-        if r['task'] == 3 and scids and sc is None:
+        if r['task'] == 3 and (scids or scid_lists) and sc is None:
             facts['why'] = 'the SCID list sha256 differs from the published one'
         led = class_ledger(r['efee'], bond, r['share'] or (r['bounty'] // max(1, r['nr'])), fees) if fees else None
         row = {'round': a, 'task': r['task'], 'name': AT.TASKS.get(r['task']), 'from': r['from'], 'upto': r['upto'],
@@ -623,14 +650,20 @@ def main(argv=None):
         return 3
     split = storage_split(storage['values']) if (len(nodes) > 1 or main_net) else None
     rounds = [int(x) for x in a.rounds.split(',')] if a.rounds else list(range(int(sv.get('na', 0) or 0)))
-    scids = AT.read_scid_file(a.scids_file) if a.scids_file else None
+    sf = a.scids_file
+    if sf is None and main_net:                 # R36 GT-B144: the cycle's export (gt_fresh's recipe passes none)
+        d_ = Path(gtlib.GT_HOME).parent / 'private' / 'node2_scids.txt'
+        sf = str(d_) if d_.exists() else None
+    scids = AT.read_scid_file(sf) if sf else None
+    lists = content_lists(sf) if sf else {}
     recs = _records(a.record, a.network)
     runs = set() if a.record else audit_runs(a.network, scid)
     if runs:                                            # R35: the default records are this deployment's only
         recs = [x for x in recs if x.get('run') in runs]
     doc = verify(sv, rounds, nodes, recs, scids=scids,
                  floor=base_floor, target_nr=a.target_nr, scid=scid,
-                 min_nodes=2 if main_net else 1, sponsor=nodes[0][0] if main_net else None, storage=split)
+                 min_nodes=2 if main_net else 1, sponsor=nodes[0][0] if main_net else None, storage=split,
+                 scid_lists=lists)
     up0 = max([x['upto'] for x in doc['rounds'] if x['task'] not in AT.TOPO_TASKS] or [0])
     doc.update(verifier_seal(nodes, up0, base_floor, a.treehash_key or os.environ.get('GT_TREEHASH_KEY'), require_tree=main_net))
     doc['storage'] = {'pinned_topoheight': pin, 'nodes_read': sorted(k for k, v in storage['values'].items() if v is not None),

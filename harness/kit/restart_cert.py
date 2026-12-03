@@ -28,6 +28,11 @@ event()) certifies commit C when:
      event without the key (an older writer: its head predates this change, so F3 keeps it from certifying a later commit)
      is not refused by F6.
 The newest certifying run (by its file time stamp) is named.
+  F7 (R36 B344, R35-B9) with --install (the pre-install gate): the newest harness/runtime/storecheck_full_<ts>.json
+     record says tools/storecheck --full ran on a CLONE of node 1's store taken in the current round (clone_at newer
+     than the round start, gt_gate.round_start) and found 0 problems (a non-empty problems list, a report without the
+     `full` census, a record of another node, a clone taken before the round, or no record at all certifies no
+     install). Write the record with --record-storecheck REPORT.json --clone-at ISO (the store path is not kept).
 
 Status 2026-11-22: fix_build_verify.py's 'run' 'BEGIN' event now carries head and dirty (**run_head()), so runs from
 that writer on can certify; older runs record no head and certify nothing (F3).
@@ -210,6 +215,57 @@ def certify(runs, commit, binary_sha=None, contains=git_contains):
     return None, rejected
 
 
+STORECHECK_GLOB = 'storecheck_full_*.json'       # R36 B344 F7
+STORECHECK_DIR = ROOT / 'harness/runtime'
+
+
+def storecheck_record(report, clone_at, clone_of='node1', rc=None):
+    """R36 B344: the F7 record of one `storecheck --full --json` report (the store path is dropped: counts only). Pure."""
+    rep_ = {k: v for k, v in (report or {}).items() if k != 'store'}
+    return {'tool': 'storecheck --full', 'clone_of': clone_of, 'clone_at': clone_at, 'exit': rc,
+            'problems': len(rep_.get('problems') or []), 'tip_race': len(rep_.get('tip_race') or []), 'report': rep_}
+
+
+def storecheck_gate(recs, start):
+    """R36 B344 F7: (ok, why, name) over [(name, record)] (newest last) and the round start (aware datetime). Pure."""
+    import datetime as _dt
+    if not recs:
+        return False, 'no storecheck_full_<ts>.json record (F7: run storecheck --full on a node-1 clone this round)', None
+    name, r = recs[-1]
+    if not isinstance(r, dict) or r.get('tool') != 'storecheck --full' or not isinstance((r.get('report') or {}).get('full'), dict):
+        return False, f'{name}: not a storecheck --full record (F7)', name
+    if r.get('clone_of') != 'node1':
+        return False, f"{name}: a clone of {r.get('clone_of')!r}, not node 1 (F7)", name
+    try:
+        t = _dt.datetime.fromisoformat(str(r.get('clone_at')).replace('Z', '+00:00'))
+    except ValueError:
+        t = None
+    if t is None or t.tzinfo is None or start is None or t <= start:
+        return False, f"{name}: clone_at {r.get('clone_at')} is not inside the current round (start {start}) (F7)", name
+    probs = (r.get('report') or {}).get('problems')
+    if not isinstance(probs, list) or probs or r.get('problems') != 0:
+        return False, f"{name}: storecheck --full found {len(probs) if isinstance(probs, list) else '?'} problem(s) (F7)", name
+    return True, f"{name}: storecheck --full on a node-1 clone of {r.get('clone_at')}: 0 problems", name
+
+
+def load_storecheck(d=STORECHECK_DIR):
+    out = []
+    for p in sorted(Path(d).glob(STORECHECK_GLOB)):
+        try:
+            out.append((p.name, json.loads(p.read_text())))
+        except (OSError, ValueError):
+            out.append((p.name, None))
+    return out
+
+
+def _round_start(root=ROOT):
+    import importlib.util as iu
+    sp = iu.spec_from_file_location(f'rc_gg_{id(root)}', Path(root) / 'harness/gametheory/gt_gate.py')
+    gg = iu.module_from_spec(sp)
+    sp.loader.exec_module(gg)
+    return gg.round_start(root)
+
+
 def load_runs(d):
     return {p.stem: read_events(p) for p in sorted(Path(d).glob('pipeline_*.jsonl'))}
 
@@ -220,7 +276,25 @@ def main(argv):
     ap.add_argument('--binary-sha', default=None)
     ap.add_argument('--runs', default=str(RUNS))
     ap.add_argument('--json', action='store_true')
+    ap.add_argument('--install', action='store_true', help='R36 B344: the pre-install gate: F7 (storecheck --full record) too')
+    ap.add_argument('--storecheck-dir', default=str(STORECHECK_DIR))
+    ap.add_argument('--record-storecheck', default=None, help='R36 B344: write the F7 record of this storecheck --full --json report')
+    ap.add_argument('--clone-at', default=None, help='--record-storecheck: when the node-1 clone was taken (ISO with offset)')
+    ap.add_argument('--storecheck-exit', type=int, default=None)
+    if '--record-storecheck' in argv:                 # R36 B344: no --commit needed to write the record
+        argv = list(argv) + (['--commit', 'HEAD'] if '--commit' not in argv else [])
     a = ap.parse_args(argv)
+    if a.record_storecheck:
+        import time as _t
+        try:
+            rec = storecheck_record(json.loads(Path(a.record_storecheck).read_text()), a.clone_at, rc=a.storecheck_exit)
+        except (OSError, ValueError) as e:
+            print(f'restart_cert: cannot read {a.record_storecheck}: {e}')
+            return 2
+        out = Path(a.storecheck_dir) / f"storecheck_full_{_t.strftime('%Y%m%dT%H%M%S')}.json"
+        out.write_text(json.dumps(rec, indent=1, sort_keys=True) + '\n')
+        print(f"wrote {out.name}: problems {rec['problems']}, tip_race {rec['tip_race']}")
+        return 0
     if a.binary_sha is not None and not re.match(r'^[0-9a-fA-F]{12,64}$', a.binary_sha):
         print('restart_cert: --binary-sha must be 12..64 hex')
         return 2
@@ -235,10 +309,20 @@ def main(argv):
     runs = load_runs(a.runs)
     name, rej = certify(runs, commit, a.binary_sha)
     ok = run_ok(runs[name]) if name else None
+    f7 = storecheck_gate(load_storecheck(a.storecheck_dir), _round_start()) if a.install else None
+    if f7 is not None and not f7[0]:
+        rej = [('F7', f7[1])] + rej
+        name_ok = None
+    else:
+        name_ok = name
     if a.json:
         print(json.dumps({'commit': commit, 'binary_sha': a.binary_sha, 'certified_by': name, 'run_ok': ok,
+                          'install_gate': ({'ok': f7[0], 'why': f7[1]} if f7 else None),
                           'rejected_newest': rej[:10], 'runs_seen': len(rej) + (1 if name else 0)}, indent=1))
-    elif name:
+        return 0 if name_ok else 1
+    if f7 is not None:
+        print(('F7 PASS ' if f7[0] else 'F7 FAIL ') + f7[1])
+    if name:
         print(f'certified by {name} (full pipeline: {", ".join(FULL_STAGES)} PASS, no code-stage FAIL; clean tree; '
               f'head contains {commit[:12]}; the run\'s own done ok={ok})')
     else:
@@ -246,7 +330,7 @@ def main(argv):
         for n, why in rej[:5]:
             print(f'  {n}: {why}')
         print(f'  ({len(rej)} run(s) checked, none certifies {commit[:12]})')
-    return 0 if name else 1
+    return 0 if name_ok else 1
 
 
 if __name__ == '__main__':

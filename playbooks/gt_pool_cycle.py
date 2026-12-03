@@ -65,10 +65,20 @@ R35 (child rft D-GT-86):
   GT-B140 payout     a follow walk is made only while its marginal claim + prover-fee refund covers its fees
                      (PoolCycle.payout_gate, gtlib.proof_payout_ok, event walk_payout); --operator-subsidy makes it anyway,
                      labelled operator-subsidised
+R36 (child rft GT-B114, D-GT-80):
+  --parallel-provers N  the event follow (--follow --anchor-source miner-log) walks independent events at once, one member
+                     wallet per worker (follow_workers: the Anchors from a wallet no worker holds; 0 = every member but
+                     the anchor wallet; 1 or fewer than 2 provers = the serial follow); a height a running walk claimed
+                     stops another walk above it
+  --fast-confirm     a parallel walk's proof waits only for its own block (PROOF_FAST_DEPTH); the walk's last tx is then
+                     waited final and every proof re-read (walk_final_check: a dropped proof is un-proven again)
+  cutoff rule        an Anchor is sent only when its walk fits before the follow's last usable height (anchor_fits),
+                     else anchor_refused_cutoff (epoch 19,855: 7 Anchors paid and never walked)
 Exit 0 ok · 3 the audit failed · 5 mainnet without --mainnet-confirm · 6 banned address · 7 refused (R4 gate, S
 without its source) · 1 error.
 """
-import argparse, base64, datetime, itertools, json, os, re, sys, time
+import argparse, base64, datetime, itertools, json, os, re, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -196,7 +206,8 @@ def beacon_history(entry, version):
     else:
         v, r, h = entry.rsplit(' | ', 2)
     return r, int(h), v
-POOL_SRC = {3: 'gt_pool.bas', 4: 'r34/gt_pool_v4.bas'}     # R34 WS5: v4 is a new SCID; v3 stays the live source
+POOL_SRC = {3: 'gt_pool.bas', 4: 'r34/gt_pool_v4.bas', 5: 'r36/gt_pool_v5.bas'}   # R36 GT-B141: v5 (a NEW SCID)
+PF_MIN, PF_MAX, PF_DESIGN = 500, 2000, 1700      # gt_pool v5 Initialize(S, PF) bound (line 17, R36-P5-04: <= 2,000) and the design value (R34 WS5: v4 is a new SCID; v3 stays the live source)
 
 
 def _pool_v4():
@@ -222,10 +233,16 @@ def parse_locks(spec, version):
     return out
 
 
-def install_args(version, S, S_source, network):
-    """the install sc_rpc arguments of the pool: v4 carries Initialize(S); mainnet needs S and its WS4 source. Pure."""
+def install_args(version, S, S_source, network, PF=None):
+    """the install sc_rpc arguments of the pool: v4 carries Initialize(S); mainnet needs S and its WS4 source. R36
+    GT-B141: v5 carries Initialize(S, PF), PF in 500..20,000 (default the design value 1,700). Pure."""
     if version < 4:
         return []
+    if version >= 5:
+        pf = PF_DESIGN if PF is None else int(PF)
+        if not PF_MIN <= pf <= PF_MAX:
+            raise ValueError(f'v5 install needs --PF in {PF_MIN:,}..{PF_MAX:,} (Initialize line 17)')
+        return install_args(4, S, S_source, network) + [arg_u('PF', pf)]
     if not S or S < S_MIN or S > 10000000000000:      # R34c AP1-04: the contract refuses S < 25,000 (Initialize 15)
         raise ValueError(f'v4 install needs --S in {S_MIN:,}..10^13')
     if network == 'mainnet' and not S_source:
@@ -336,6 +353,53 @@ def found_events(text):
     """[height] of every found-miniblock event in miner log text (the JSON log line 'Successfully found DERO miniblock
     (going to submit)' with its "height"). Pure."""
     return [int(x) for x in FOUND_RX.findall(text or '')]
+
+
+# R36 GT-B114 (D-GT-80; mainnet epoch 19,855: a 9-proof walk held the follow ~20 min, 7 Anchors were queued and never
+# walked, 7 of ~24 finds were credited): the blocks one follow step costs, from send to the moment the next step may go.
+# A proof sent through gt_cycle.send waits until its tx is CONFIRM_DEPTH below the tip (wait_tx 'final'), i.e. its own
+# block + CONFIRM_DEPTH; with --fast-confirm a walk's proof waits only for its own block (PROOF_FAST_DEPTH: the next
+# ProveParent needs tip<h + 1> in the state, which the tx's block already holds) and the walk's LAST tx is then waited
+# to CONFIRM_DEPTH and every proof of the walk re-read (walk_final_check). An Anchor is a gt_cycle.call: final +
+# confirm_wait's 2 blocks.
+PROOF_FAST_DEPTH = 1
+ANCHOR_BLOCKS = 1 + gt_cycle.CONFIRM_DEPTH + 2
+
+
+def proof_blocks(fast):
+    """blocks one walk proof holds its prover wallet (send to the next send). Pure."""
+    return 1 + (PROOF_FAST_DEPTH if fast else gt_cycle.CONFIRM_DEPTH)
+
+
+def anchor_fits(height, m, cutoff, per_proof, proven=(), anchor_blocks=ANCHOR_BLOCKS):
+    """R36 GT-B114: (ok, detail) — True when the walk of an event at height m, anchored NOW (tip `height`: the Anchor
+    lands at height + 1 = H), can prove H .. m before the follow's last usable height `cutoff` ((e + 1) L - 3): the
+    Anchor's own blocks plus one proof_blocks() step per unproven height of H .. m (the walk stops at the first proven
+    height, as prove_follow_events does). An Anchor whose walk cannot fit would be paid for and never walked (epoch
+    19,855: 7 such Anchors, 229 atomic each). Pure."""
+    H = int(height) + 1
+    n = 0
+    for h in range(H, int(m) - 1, -1):
+        if h in proven:
+            break
+        n += 1
+    end = int(height) + int(anchor_blocks) + n * int(per_proof)
+    return end <= int(cutoff), {'H_est': H, 'proofs': n, 'end_est': end, 'cutoff': int(cutoff), 'per_proof': int(per_proof)}
+
+
+def follow_workers(names, members, want):
+    """R36 GT-B114: (anchor wallet, [prover wallets]) of the parallel event follow. One wallet per worker (a wallet's
+    txs stay serial: each spends the balance its previous tx left, gt_cycle.par), the Anchors from a wallet no worker
+    holds; provers are members (v3+ pays the prover fee only to a member). want <= 0: every member but the anchor
+    wallet. Fewer than 2 provers -> [] (the serial follow). Pure."""
+    names, members = list(names or []), list(members or names or [])
+    if not names:
+        return None, []
+    anchor = next((n for n in names if n not in members), None) or members[-1] if members else names[0]
+    provers = [n for n in members if n != anchor]
+    if int(want or 0) > 0:
+        provers = provers[:int(want)]
+    return anchor, (provers if len(provers) >= 2 else [])
 
 
 def next_epoch(prev, height, epochlen, gap_end=None):
@@ -886,9 +950,10 @@ class PoolCycle(gt_cycle.Cycle):
             code = (ROOT / 'gametheory/contracts' / f).read_text()
             extra = []
             if key == 'pool' and self.pool_version >= 4:          # R34 WS5: v4 source and its Initialize(S)
-                f = POOL_SRC[4]
+                f = POOL_SRC[min(self.pool_version, 5)]           # R36 GT-B141: v5 = r36/gt_pool_v5.bas, Initialize(S, PF)
                 code = (ROOT / 'gametheory/contracts' / f).read_text()
-                extra = install_args(4, getattr(self.a, 'S', None), getattr(self.a, 'S_source', None), self.a.network)
+                extra = install_args(self.pool_version, getattr(self.a, 'S', None), getattr(self.a, 'S_source', None),
+                                     self.a.network, getattr(self.a, 'PF', None))
             if key == 'beacon' and self.beacon_version >= 3:      # R34 GT-B47: gt_beacon v3 (a new SCID)
                 f = BEACON_SRC[3]
                 code = (ROOT / 'gametheory/contracts' / f).read_text()
@@ -1477,6 +1542,13 @@ class PoolCycle(gt_cycle.Cycle):
         # walk) needs no Anchor of its own (the sim pre-flight r34i-sim-eager: with a member block at nearly every sim
         # height, anchoring every event oldest-first gave a 392-proof walk past the epoch window)
         anchored, queue, spans = set(), [], []
+        cut = (e + 1) * epochlen - 3                 # the loop's last usable height (the while below)
+        anchor_wallet, provers = follow_workers(getattr(self, 'names', None), getattr(self, 'members', None),
+                                                getattr(self.a, 'parallel_provers', 1))
+        if int(getattr(self.a, 'parallel_provers', 1) or 0) == 1 or not provers:
+            anchor_wallet, provers = None, []            # --parallel-provers 1 / < 2 provers: the serial follow (R34)
+        fast = bool(getattr(self.a, 'fast_confirm', False)) and bool(provers)    # the serial walk keeps the final wait
+        per_proof = proof_blocks(fast)
 
         def anchor_new():
             nonlocal k
@@ -1487,7 +1559,11 @@ class PoolCycle(gt_cycle.Cycle):
                 anchored.add(m)
                 if any(a_m <= m <= a_H for a_m, a_H in spans):
                     continue                             # the walk of an earlier Anchor proves it
-                n = self.names[k % len(self.names)]
+                fits, fd = anchor_fits(self.height(), m, cut, per_proof, self.proven)
+                if not fits:                             # R36 GT-B114: its walk would end past the cutoff: no Anchor
+                    self.ev('anchor_refused_cutoff', event_h=m, **fd)
+                    continue
+                n = anchor_wallet or self.names[k % len(self.names)]
                 k += 1
                 H = self.anchor_h(self.call(n, 'pool', 'Anchor'))
                 v, _ = self.vars('pool')
@@ -1499,6 +1575,8 @@ class PoolCycle(gt_cycle.Cycle):
                 spans.append((m, H))
                 return                                   # ONE Anchor per call: a backlog is anchored newest first, step by step
         self._anchor_new = anchor_new
+        if provers:                                      # R36 GT-B114: independent events walk at once
+            return PoolCycle.follow_parallel(self, e, epochlen, budget, queue, anchor_new, provers, poll, fast, anchored)
         while len(self.proofs) < budget and self.height() < (e + 1) * epochlen - 3:
             anchor_new()
             if not queue:
@@ -1529,6 +1607,159 @@ class PoolCycle(gt_cycle.Cycle):
                 self.prove_call(self.prover(k + j), 'ProveBlock' if j == 0 else 'ProveParent', h)
                 anchor_new()                             # R34 GT-B34: an event found during the walk is anchored now
         self.ev('follow_done', proofs=len(self.proofs), proven=len(self.proven), source='miner-log', anchors=len(anchored))
+
+    # ---------------------------------------------------------------- R36 GT-B114: the parallel event follow
+    def _tl(self):
+        """this cycle's thread-local state (a fake cycle built with object.__new__ gets one on first use)"""
+        tl = self.__dict__.get('_tl_state')
+        if tl is None:
+            tl = self.__dict__.setdefault('_tl_state', threading.local())
+        return tl
+
+    @property
+    def _walk(self):
+        """R34e R2-F1's {h: {id}} of the walk THIS thread proves (member_mb / proof_price_of read it); thread-local since
+        R36 GT-B114, so parallel walks never read each other's ids"""
+        return getattr(PoolCycle._tl(self), 'walk', None) or {}
+
+    @_walk.setter
+    def _walk(self, v):
+        PoolCycle._tl(self).walk = v
+
+    def wait_tx(self, txid, timeout=1800):
+        """gt_cycle.Cycle.wait_tx, except inside a fast walk step (R36 GT-B114, --fast-confirm with parallel provers):
+        there a proof tx is done once it is in a VALID block PROOF_FAST_DEPTH below the tip (the next ProveParent needs
+        only the state that block wrote); its txid is kept for walk_final_check, which waits the walk's last tx to
+        CONFIRM_DEPTH and re-reads every proof of the walk. Lost / still-chain handling as gt_cycle."""
+        tl = PoolCycle._tl(self)
+        if not getattr(tl, 'fast', False):
+            return gt_cycle.Cycle.wait_tx(self, txid, timeout)
+        t0, lost_since, last_topo, moved_at = time.time(), None, None, time.time()
+        while time.time() - t0 < timeout:
+            try:
+                topo = self.topoheight()
+                tx = (self.daemon('DERO.GetTransaction', {'txs_hashes': [txid]}).get('txs') or [{}])[0]
+                st = gt_cycle.tx_state(tx, topo, depth=PROOF_FAST_DEPTH)
+            except RuntimeError:
+                tx, st, topo = None, 'pending', last_topo
+            if topo != last_topo:
+                last_topo, moved_at = topo, time.time()
+            elif self.a.network != 'mainnet' and time.time() - moved_at > gt_cycle.still_s(self.a.network):
+                raise RuntimeError(f'tx {txid[:12]} not in a block: the {self.a.network} chain has not grown')
+            if st == 'final':
+                tl.fast_txids = getattr(tl, 'fast_txids', []) + [txid]
+                return tx
+            if st == 'lost':
+                lost_since = lost_since or time.time()
+                if time.time() - lost_since > gt_cycle.LOST_S:
+                    raise gt_cycle.TxLost(f'tx {txid[:12]} in no valid block and not in the pool for {gt_cycle.LOST_S} s')
+            else:
+                lost_since = None
+            time.sleep(2)
+        raise RuntimeError(f'tx {txid[:12]} not in a block')
+
+    def walk_final_check(self, txids, heights):
+        """R36 GT-B114: after a fast walk, wait its last tx to CONFIRM_DEPTH (gt_cycle's 'final') and re-read every
+        proof tx of it; a proof whose tx is no longer in a valid block (a reorg dropped it) is un-proven again (its
+        height leaves self.proven, event proof_reorged) so a later walk can prove it. -> the heights dropped."""
+        if not txids:
+            return []
+        try:
+            gt_cycle.Cycle.wait_tx(self, txids[-1])
+        except (RuntimeError, gt_cycle.TxLost) as ex:
+            self.ev('walk_final_wait_failed', error=str(ex)[:200])
+        dropped = []
+        for t, h in zip(txids, heights):
+            try:
+                tx = (self.daemon('DERO.GetTransaction', {'txs_hashes': [t]}).get('txs') or [{}])[0]
+            except RuntimeError:
+                continue
+            if not (tx.get('valid_block') and int(tx.get('block_height', 0) or 0) > 0):
+                self.proven.discard(h)
+                dropped.append(h)
+                self.ev('proof_reorged', h=h, txid_prefix=t[:12], reason='fast-confirmed proof tx no longer in a valid block')
+        return dropped
+
+    def event_walk(self, e, epochlen, budget, m, H, todo, prover, fast, gate):
+        """R36 GT-B114: ONE event walk H .. m on ONE prover wallet (a worker of follow_parallel): the same budget and
+        payout gates as the serial follow (taken under `gate`, so two walks never pass the cost cap together), then
+        ProveBlock(H) and ProveParent down the walk, each proof from `prover`, stopping at the follow's cutoff."""
+        cut = (e + 1) * epochlen - 3
+        tl = PoolCycle._tl(self)
+        self._walk = self.walk_ids(H, min(todo)) if todo else {}
+        mb = sum(self.member_mb(h) for h in todo)
+        per = gtlib.fee_per_proof_measured([{'network': 'mainnet', 'proofs': self.proofs}]) or gtlib.PROOF_FEE_MEASURED
+        cost = sum(self.proof_price_of(h, per) for h in todo)
+        with gate:
+            spent = proof_spent(self.proofs, getattr(self, 'stage_abandoned', ()), getattr(self, 'reverted_copies', ()))
+            ok, why = gtlib.proof_budget_ok(spent, self.epoch_credits, cost, mb, self.proof_cap())
+            self.ev('event_walk', event_h=m, anchor_h=H, lag=H - m, proofs=len(todo), member_mb=mb, ok=ok, reason=why,
+                    prover=prover, parallel=True)
+            if ok and todo:
+                ok, label, net, parts = self.payout_gate(e, todo, mb, cost)
+                self.ev('walk_payout', event_h=m, ok=ok, label=label, net=net, **parts)
+            if not ok or not todo:
+                return 0
+            self.epoch_credits += mb
+        tl.fast, tl.fast_txids, done = fast, [], []
+        try:
+            for j, h in enumerate(todo):
+                if len(self.proofs) >= budget or self.height() >= cut:
+                    break
+                n0 = len(tl.fast_txids)
+                self.prove_call(prover, 'ProveBlock' if j == 0 else 'ProveParent', h)
+                if h not in self.proven:
+                    break                                # not proven (the walk cannot go on below it)
+                if len(tl.fast_txids) > n0:
+                    done.append(h)
+        finally:
+            tl.fast = False
+        if fast:
+            PoolCycle.walk_final_check(self, list(tl.fast_txids), done)
+        return len(done)
+
+    def follow_parallel(self, e, epochlen, budget, queue, anchor_new, provers, poll, fast, anchored):
+        """R36 GT-B114: the event follow with one worker per independent event: the main thread anchors every new event
+        (anchor_new, from the anchor wallet no worker holds) and hands the newest anchored walk to a free prover wallet;
+        heights a running walk will prove are claimed, so another walk stops above them (the serial follow stopped at a
+        proven height the same way). Waits for every running walk before follow_done."""
+        lo, cut = e * epochlen, (e + 1) * epochlen - 3
+        gate, claimed, free, running = threading.Lock(), set(), list(provers), {}
+        walks = 0
+
+        def reap(block=False):
+            for f in [f for f in running if block or f.done()]:
+                w, (m_, H_), todo_ = running.pop(f)
+                ex = f.exception()
+                if ex is not None:
+                    self.ev('walk_failed', event_h=m_, anchor_h=H_, prover=w, error=str(ex)[:200])
+                with gate:
+                    claimed.difference_update(todo_)
+                free.append(w)
+        with ThreadPoolExecutor(max_workers=len(provers)) as ex:
+            while len(self.proofs) < budget and self.height() < cut:
+                anchor_new()
+                reap()
+                if not queue or not free:
+                    time.sleep(poll)
+                    continue
+                m, H = max(queue, key=lambda x: x[1])
+                queue.remove((m, H))
+                todo = []
+                with gate:
+                    for h in range(H, max(lo, m) - 1, -1):
+                        if h in self.proven or h in claimed:
+                            break
+                        todo.append(h)
+                    claimed.update(todo)
+                w = free.pop(0)
+                walks += 1
+                running[ex.submit(PoolCycle.event_walk, self, e, epochlen, budget, m, H, todo, w, fast, gate)] = (w, (m, H), todo)
+            for f in list(running):
+                f.exception()                            # wait; errors are reported by reap
+            reap(block=True)
+        self.ev('follow_done', proofs=len(self.proofs), proven=len(self.proven), source='miner-log', anchors=len(anchored),
+                parallel=len(provers), walks=walks, fast_confirm=fast)
 
     def prove_follow(self, e, epochlen, budget):
         """R33 GT-B34: prove where member work is. Watch new blocks; after a block with member miniblocks, Anchor (the
@@ -2085,6 +2316,35 @@ def lock_plan(a):
     return 0 if gate['ok'] and not probs else 7
 
 
+def dry_plan(a):
+    """R36 (lane L8): --dry-run, offline: the source each contract would be installed from (or the SCID prefix the run
+    state already holds: reused, nothing installed), its manifest verdict, and the run's flags. No wallet, no RPC, nothing
+    sent. Exit 0, or 7 when an install would be refused by the audit manifest."""
+    st = gtlib.GT_HOME / 'runs' / a.run_id / 'state.json'
+    s = json.loads(st.read_text()) if st.exists() else {}
+    have = s.get('scids') or {}
+    srcs = {'pool': POOL_SRC[min(a.pool_version, 5)] if a.pool_version >= 4 else POOL['pool'],
+            'beacon': BEACON_SRC[3] if a.beacon_version >= 3 else POOL.get('beacon')}
+    out, bad = {}, []
+    for k, f in srcs.items():
+        if f is None:
+            continue
+        if k in have:
+            out[k] = {'reused_scid_prefix': have[k][:12]}
+            continue
+        try:
+            e = gt_cycle.manifest_require((ROOT / 'gametheory/contracts' / f).read_text(), f)
+            out[k] = {'install': f, 'manifest': e.get('version'), 'sha12': e.get('sha256', '')[:12]}
+        except Exception as ex:  # noqa: BLE001 — a refused install is reported, nothing is sent anyway
+            out[k] = {'install': f, 'refused': str(ex)[:200]}
+            bad.append(k)
+    print(json.dumps({'dry_run': True, 'network': a.network, 'run': a.run_id, 'wallets': a.wallets, 'pool_version': a.pool_version,
+                      'S': a.S, 'PF': a.PF if a.pool_version >= 5 else None, 'sponsor': a.sponsor, 'epochs': a.epochs,
+                      'lock_exercise': a.lock_exercise, 'lock_amount': a.lock_amount, 'sizing_record': a.sizing_record,
+                      'contracts': out, 'state_exists': st.exists()}, indent=1))
+    return 7 if bad else 0
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--network', choices=list(gtlib.NETWORKS), default='sim')   # R35 GT-B134: + testnet
@@ -2100,6 +2360,10 @@ def main(argv):
     ap.add_argument('--chunks', action='store_true', help='v3: prove blocks of <= 704 bytes with ProveBlockC/ProveParentC (raw Hash chunks, ALT-N9-a)')
     ap.add_argument('--follow', action='store_true', help='GT-B34: prove only around blocks with member work')
     ap.add_argument('--max-proofs', type=int, default=40, help='proof budget per epoch (follow mode)')
+    ap.add_argument('--parallel-provers', type=int, default=0, help='R36 GT-B114: event-follow walks at once, one '
+                    'member wallet each (0 = every member but the anchor wallet; 1 = the serial follow)')
+    ap.add_argument('--fast-confirm', action='store_true', help='R36 GT-B114: a parallel walk\'s proof waits only for '
+                    'its own block; the walk\'s last tx is then waited final and every proof re-read')
     ap.add_argument('--operator-subsidy', action='store_true', help='R35 GT-B140: make a walk whose claim + prover-fee '
                     'refund is below its fees anyway, labelled operator-subsidised (default: refused on mainnet)')
     ap.add_argument('--payout-claim-weight', type=float, default=1.0, help='R35 GT-B140: the share of the marginal claim the '
@@ -2112,7 +2376,11 @@ def main(argv):
     ap.add_argument('--members', default=None, help='wallets that Register (default: all of --wallets)')
     ap.add_argument('--miner-spec', default=None, help='sim: name:threads:cpu[:tag-of|none],... (GT-B1 strategy mixes)')
     ap.add_argument('--lock', default=None, help='name=atomic[:tier],...: members that Lock stake before the measured epoch (v4: a tier)')
-    ap.add_argument('--pool-version', type=int, choices=[3, 4], default=3, help='R34 WS5: 4 installs gametheory/contracts/r34/gt_pool_v4.bas')
+    ap.add_argument('--pool-version', type=int, choices=[3, 4, 5], default=3, help='R34 WS5: 4 installs gametheory/contracts/r34/gt_pool_v4.bas; '
+                    'R36 GT-B141: 5 installs gametheory/contracts/r36/gt_pool_v5.bas (Initialize(S, PF))')
+    ap.add_argument('--wallet-port-offset', type=int, default=50, help='R36: wallet RPC ports wallet_base + this + i (gt_cycle.Cycle)')
+    ap.add_argument('--PF', type=int, default=None, help=f'v5 Initialize(S, PF): the prover fee per walk step ({PF_MIN}..{PF_MAX}, '
+                    f'default {PF_DESIGN}, gametheory/gt_pool_v5.md §2)')
     ap.add_argument('--beacon-version', type=int, choices=[2, 3], default=2, help='R34 GT-B47: 3 installs gametheory/contracts/r34/gt_beacon_v3.bas')
     ap.add_argument('--S', type=int, default=None, help='v4 Initialize(S): from the WS4 lock_leverage table')
     ap.add_argument('--S-source', default=None, help='the WS4 lock_leverage record --S comes from (required on mainnet)')
@@ -2127,8 +2395,10 @@ def main(argv):
     ap.add_argument('--verify-daemon', default=None, help='R34 GT-B87: the second node of the two-node epoch audit '
                     f'(host:port; mainnet default {VERIFY_DAEMON_MAINNET}, node 2; none = off)')
     ap.add_argument('--mainnet-confirm', action='store_true')
+    ap.add_argument('--dry-run', action='store_true', help='R36: offline plan (sources, manifest, reused SCIDs); nothing sent')
     ap.add_argument('--rebuild', action='store_true')
     a = ap.parse_args(argv)
+    gt_cycle.term_as_exit()                       # R36: SIGTERM runs the finally (wallets / miners stopped)
     a.run_id = a.run_id or f'r33-pool-{a.network}'
     a.fast, a.plan = False, None
     if a.anchor_source == 'miner-log' and not a.miner_log:     # r34 close GT-B34: our gt-dero-miner's own log
@@ -2139,15 +2409,18 @@ def main(argv):
         return lock_plan(a)
     try:
         parse_locks(a.lock, a.pool_version)
-        install_args(a.pool_version, a.S if a.pool_version >= 4 else None, a.S_source, a.network)
+        install_args(a.pool_version, a.S if a.pool_version >= 4 else None, a.S_source, a.network, a.PF)
     except ValueError as ex:
         print(f'refused: {ex}')
         return 7
+    if a.dry_run:
+        return dry_plan(a)
     if a.network == 'mainnet' and not a.mainnet_confirm:
         print('mainnet needs --mainnet-confirm (D-GT-4); nothing done')
         return 5
     c = PoolCycle(a)
     c.ver = 3
+    gtlib.preflight_equivalent('pool', a.network, code_versions={'pool': POOL_SRC[4 if a.pool_version >= 4 else 3], 'beacon': BEACON_SRC[3 if a.beacon_version >= 3 else 2]}, mode=('follow' if a.follow else 'anchors') + ('+chunks' if a.chunks else ''))   # R36 GT-B136
     gtlib.ensure_bins(c.run, ['gt-wallet', 'gt-dero-miner'], rebuild=a.rebuild)
     rc = 1
     try:

@@ -44,6 +44,8 @@ def advice(reason):
     why = reason.split(': ', 1)[-1]
     if 'private identifier' in why or 'refused by the scrub' in why:
         return 'scrub the SOURCE memory file (a private identifier survives pubscrub; sync_mirror refuses it), then sync'
+    if 'over the' in why and 'target (HT-14)' in why:
+        return 'compact the SOURCE MEMORY.md (merge the round lines, shorten descriptions, keep every link), then sync'
     if 'required entry' in why:
         return 'write the memory entry (round-close memory step), then sync: the mirror must carry it (r34 WS1)'
     if 'hand-edited' in why or 'in the mirror but not in the manifest' in why:
@@ -84,6 +86,29 @@ def required_drift(root=ROOT, required=REQUIRED):
     return out
 
 
+def index_target(root=ROOT):
+    """tooling_intel's INDEX_TARGET_BYTES read from its one definition line (a fake tooling module of a KAT has none),
+    else None. Reads one file."""
+    import re
+    try:
+        m = re.findall(r'^INDEX_TARGET_BYTES = (\d+)\b', (Path(root) / TOOLING).read_text(encoding='utf-8'), re.M)
+    except OSError:
+        return None
+    return int(m[0]) if len(m) == 1 else None
+
+
+def index_size_drift(index, limit):
+    """['MEMORY.md: ...'] when the index is over `limit` bytes (a limit of None: the tooling module has no target, so
+    the check cannot be judged and is drift). Reads one file."""
+    if limit is None:
+        return ['MEMORY.md: index size target unknown (tooling_intel.INDEX_TARGET_BYTES missing)']
+    try:
+        n = Path(index).stat().st_size
+    except OSError:
+        return []
+    return [f'MEMORY.md: index {n} B over the {limit} B target (HT-14): compact it, every pointer kept'] if n > limit else []
+
+
 def check(root=ROOT, mdir=None, T=None, required=None):
     """(rc, lines): rc 0 drift 0 or SKIP (no memory dir), 5 drift. Reads files only. required: the entries this mirror
     must carry (default: REQUIRED for this repository, none for another root such as a KAT fixture)."""
@@ -92,6 +117,10 @@ def check(root=ROOT, mdir=None, T=None, required=None):
     if required is None:
         required = REQUIRED if Path(root).resolve() == ROOT.resolve() else ()
     req = required_drift(root, required)
+    # ── R36 B372 (HT-14, lane L4): the memory index size is drift too: the live index where the memory lives, else
+    # the mirror's copy; the limit is tooling_intel.INDEX_TARGET_BYTES (one source)
+    req += index_size_drift(mdir / 'MEMORY.md' if mdir.is_dir() else Path(root) / MIRROR / 'MEMORY.md',
+                            getattr(T, 'INDEX_TARGET_BYTES', None) or index_target())
     if not mdir.is_dir():
         if req:
             return 5, [f'DRIFT {r} -> {advice(r)}' for r in req] + [f'mirrorsync: drift {len(req)} (required entries) · fix: {FIX}']

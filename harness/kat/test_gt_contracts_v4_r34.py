@@ -189,7 +189,7 @@ MUTANTS = [
     ('gc', "return ((f'gametheory/contracts/{hits[0][1]}', sha12(b))", "return ((f'gametheory/contracts/{hits[-1][1]}', sha12(b))",
      'a byte-identical archive wins over the live top-level file'),
     ('gc', "Path(cdir).rglob(f'gt_{name}*.bas')", "Path(cdir).rglob('gt_*.bas')", "another contract's file can be a card's source"),
-    ('gc', "'r34e-mainnet-v4', 'r34e-pool-mainnet-v4')", "'r34e-pool-mainnet-v4')", 'the v4 run is not in the live set'),
+    ('gc', "'r34e-mainnet-v4', 'r36-pool-mainnet-v5')", "'r36-pool-mainnet-v5')", 'the v4 run is not in the live set'),
     ('gc', "            src = (ROOT / srel).read_text()\n", "            src = (CDIR / MECH[n]).read_text()\n",
      'every live card reads the top-level (v3) source'),
     ('gc', "cap_less=paid_cap_less(src))", "cap_less=0)", 'the v3.2 prize EV ignores the -1 of its payout cap'),

@@ -254,7 +254,8 @@ ROW_WATCH = PENDING_EVENTS + (
     # or failure series: the sampler states it 'event seen' / 'registered, no event' (with its denominator) / 'absent',
     # so a moving defence counter is a reading of the round, not a number nobody looks at.
     ('B285-pool', 'a mempool admission refusal by Add_TX_To_Pool (any reason) or a pool discard',
-     ('tx_pool_refused_total', 'mempool_discarded_total'), None),
+     ('tx_pool_refused_total', 'mempool_discarded_total',
+      'tx_policy_side_readmit_refused_total', 'tx_policy_side_readmit_limited_total'), None),   # R36 side-block readmission refused / limited
     ('B285-canon', 'a non-canonical tx encoding or proof layout accepted, refused or seen in a block (R22/R25 census)',
      ('tx_noncanonical_encoding_total', 'tx_noncanonical_roundtrip_rejected_total',
       'tx_registration_noncanonical_rejected_total', 'tx_proof_scalar_layout_unknown_total',
@@ -265,15 +266,20 @@ ROW_WATCH = PENDING_EVENTS + (
       'rpc_abuse_surge_trusted_total', 'rpc_abuse_trust_revoked_total', 'rpc_foreign_rate_limited_total',
       'rpc_guard_refused_total', 'rpc_param_bound_refused_total', 'rpc_param_bound_body_refused_total',
       'rpc_ws_items_inflight_refused_total', 'rpc_http_shape_refused_total', 'rpc_input_refused_total',
-      'rpc_limited_total', 'rpc_params_refused_total', 'rpc_unknown_method_total'), None),
+      'rpc_limited_total', 'rpc_params_refused_total', 'rpc_unknown_method_total',
+      # R36 (B298/B154 strict params; B397 the estimate's refusals of an unregistered destination, an own-asset sum
+      # that wraps, the two dvmscreen gas classes)
+      'rpc_strict_param_refused_total', 'rpc_estimate_unregistered_dest_total', 'rpc_estimate_own_asset_overflow_total',
+      'rpc_estimate_gas_class_refused_total'), None),
     ('B285-rpc-drops', 'a websocket block/miniblock push dropped (ordered push queue full)',
      ('rpc_ws_push_post_dropped_total',), None),
     ('B285-p2p-defence', 'a p2p refusal, quarantine, fetch-budget drop or a chunk dropped for an unknown tip',
      ('p2p_busy_rejections_total', 'p2p_gossip_quarantine_refusals_total', 'p2p_grey_quarantined_total',
       'p2p_outbound_netgroup_refused_total', 'p2p_tx_fetch_budget_drops_total', 'p2p_tx_fetch_short_replies_total',
-      'p2p_chunks_unknown_tip_total'), None),
+      'p2p_chunks_unknown_tip_total', 'p2p_inv_chunk_throttled_total'), None),     # R36 B351 the INV chunk-ID budget
     ('B285-bootstrap', 'a bootstrap (fastsync) fallback or a foreign key in a bootstrap section',
-     ('p2p_bootstrap_fallbacks_total', 'p2p_bootstrap_prefill_fallbacks_total', 'p2p_bootstrap_foreign_keys_total'), None),
+     ('p2p_bootstrap_fallbacks_total', 'p2p_bootstrap_prefill_fallbacks_total', 'p2p_bootstrap_foreign_keys_total',
+      'p2p_fastsync_agreement_total{verdict="refused"}'), None),      # R36: a fastsync snapshot the K-of-N agreement refused
     ('B285-own-broadcast', 'a broadcast of our own miniblock that failed (miner paused: none expected)',
      ('miniblock_ours_broadcast_failed_total', 'miniblock_ours_broadcast_failed_by_reason_total'), None),
     ('B285-getwork-guard', 'a getwork guard refusal, bad share or ban',
@@ -281,7 +287,9 @@ ROW_WATCH = PENDING_EVENTS + (
     ('B285-node-errors', 'a node-side failure: an emission-audit pass error, a job without template or a failed job '
      'write, a sync locator read error',
      ('dero_emission_audit_errors_total', 'getwork_template_errors_total', 'getwork_job_write_errors_total',
-      'p2p_sync_locator_read_errors_total'), None),
+      'p2p_sync_locator_read_errors_total',
+      # R36 B363: an invalid-PoW verdict that coincided with a local AstroBWTv3 recovered panic (re-verified; unpenalised)
+      'p2p_pow_local_recovery_total', 'p2p_pow_local_recovery_unpenalised_total'), None),
 )
 # r30: rules graded on every sample (a violation is a finding at once, never a pending event)
 INVARIANTS = (
@@ -566,9 +574,16 @@ NOT_COMPARABLE = 'not comparable (tips differ)'
 # reorg the node itself saw): two healthy nodes race different tips, so its heights and hashes differ by construction
 # (R35 D-47, measured 2026-11-26 at 4 shared tips 7958685..7958689: node 1's last reorg at topo 7958407, node 2's at
 # 7958671, every other GetMonetaryIntegrity field equal); before, only its seq was node-local and run 13's S7 failed.
+# R36 B405: 'finality.deepest' / 'finality.deepest_heights' / 'finality.local_rewinds' are maxima and counts over the reorgs
+# THIS process observed since it started (cmd/derod/rpc/reorg_events.go r.st.Deepest = max(ev.Replaced) at line 195), so
+# they differ between two healthy nodes for the same reason as finality.reorgs (measured 2026-11-30 13:12 after the
+# user's r36 restarts 28 s apart, one shared tip 7,977,410: node 1 deepest 0 / reorgs 0, node 2 deepest 1 / reorgs 2,
+# every other GetMonetaryIntegrity field equal or segment-scoped; project run pipeline_20261130T130038 S7 failed on it).
+# finality.final_violations stays a compared field: a violation on either node is a difference.
 NODE_LOCAL = ('audited', 'cpu_micros_total', 'max_micros', 'mean_micros', 'reorgs', 'verdicts', 'series.path',
               'series.records', 'recent', 'series.last', 'finality.observed', 'finality.reorgs', 'finality.replaced_total', 'finality.last',
-              'finality.lifetime')
+              'finality.lifetime',
+              'finality.deepest', 'finality.deepest_heights', 'finality.local_rewinds')
 
 
 # R35 D-48: the emission auditor's SEGMENT-SCOPED totals (cmd/derod/rpc/emission_audit.go): a process starts its

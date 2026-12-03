@@ -188,6 +188,9 @@ SIGNAL_RULES = [
      'system clock: an environment condition, not this node\'s fault'),
     (_MSG, r'EMISSION AUDIT ALERT|FINALITY VIOLATION: .+', 'audit-alert',
      'one of our own monitors raised its alarm (emission auditor B171 / finality monitor): read it at once'),
+    (_MSG, r"WARNING: this node's state hash differs from the peers at its own topoheight \(.+\)", 'audit-alert',
+     'r36 CL-STATEROOT: the 60 s K-of-N state-hash agreement job (p2p/r36_state_agreement.go) found this node in the '
+     'minority at its own topoheight (gauge p2p_state_hash_minority 1): read it at once, compare with a second node'),
     (_ERR, r'Could not Parse Difficulty in common', 'peer-caused', 'a peer\'s chain answer that could not be used'),
     (_MSG, r'Error Incoming block could not be deserialised\.|Error Incoming TX could not be deserialized|'
      r'Error Incoming TX has mismatch\.|Call failed Chain|'
@@ -201,6 +204,9 @@ SIGNAL_RULES = [
     (_MSG, r'Failed to add genesis block, we can no longer continue\.|Chain corruption detected|'
      r'You need to delete existing mainnet folder and resync chain again', 'node-bug',
      'chain store corruption or genesis failure at start-up: derod cannot continue (resync)'),
+    (_MSG, r'Blockchain cannot start', 'node-bug', 'r36 B345 (D-60): startup_settle_top stopped after '
+     'STARTUP_REWIND_NOPROGRESS_MAX rewinds that left the top without a readable snapshot (was: spin for ever): a '
+     'store that cannot start, derod exits (salvage, then archive or fastsync; never pop)'),
     (_MSG, r'Mempool House Keeping triggered panic', 'node-bug', 'a recovered panic in mempool house keeping'),
     (_MSG, r'cron job panicked \(recovered\)', 'node-bug', 'r35 B364: a recovered panic in a globals.Cron job '
      '(globals.CronRecover; recovered_panics_total{level="cron"})'),

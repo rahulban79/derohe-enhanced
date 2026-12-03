@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -272,6 +273,9 @@ func TestR35BinaryStartupFailuresExitNonZero(t *testing.T) {
 // CMD-02: SIGHUP on a running node is an ORDERED shutdown (exit 0, the signal logged, "Exit in Progress"); before
 // r35 SIGHUP's default action killed it. B367: the documented TESTNET_* recipe starts a testnet node.
 func TestR35BinarySIGHUPOrderedShutdown(t *testing.T) {
+	if signal.Ignored(syscall.SIGHUP) { // R36: a child inherits SIG_IGN (nohup); derod then keeps it ignored by design
+		t.Skip("SIGHUP is ignored in this process (started under nohup): the child derod inherits SIG_IGN and, by design (derod_exit_signals), does not exit on it; run the suite with SIGHUP at its default")
+	}
 	bin := r35_derod_binary(t)
 	n := r35_new_node(t)
 	p := r35_start(t, bin, n.argv(nil), "TESTNET_MINIMUM_DIFFICULTY=1", "TESTNET_BOOTSTRAP_DIFFICULTY=1")

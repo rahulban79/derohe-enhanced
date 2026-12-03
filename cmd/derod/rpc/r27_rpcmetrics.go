@@ -106,8 +106,10 @@ var rpc_counters_preregistered = []string{
 	`rpc_input_refused_total{method="GetSC",kind="cursor"}`,             // r34 DVM-I9
 	`rpc_input_refused_total{method="GetGasEstimate",kind="transfers"}`, // r34 DVM-I12 (r34_gas_revert.go)
 	`rpc_input_refused_total{method="GetGasEstimate",kind="sc_code"}`,   // r34c GT-B46 DVM-S1 (r34_estimate_guard.go)
+	`rpc_input_refused_total{method="GetGasEstimate",kind="transfer"}`,  // r36 L7 CL-SC-STATE (r36_estimate_unregistered.go)
 	`rpc_state_read_failed_total{method="GetSC"}`,                       // r34c GT-B55 INF-G6 (r34_getsc_paging.go)
 	`rpc_params_refused_total`,
+	`rpc_strict_param_refused_total`,         // r36 B298 (strict_hash_r36.go)
 	`rpc_limited_total`,                      // websocket_server.go, ws_hardening.go
 	`getwork_template_refresh_resends_total`, // job_dispatch.go
 	`miniblock_ours_submitted_total`,         // mining_outcome.go (miniblock_ours_orphaned_total{reason}: r29_lazy_preregister.go)
@@ -129,6 +131,9 @@ func typed_new(fn interface{}) handler.Func {
 	h := handler.New(fn)
 	pt := params_type(fn)
 	return func(ctx context.Context, req *jrpc2.Request) (interface{}, error) {
+		if err := strict_params_error(pt, []byte(req.ParamString())); err != nil { // r36 B298/B154 (strict_hash_r36.go)
+			return nil, err
+		}
 		res, err := h(ctx, req)
 		if err != nil && pt != nil && is_param_decode_failure(err) {
 			if typed := params_error(pt, []byte(req.ParamString())); typed != nil {

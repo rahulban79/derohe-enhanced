@@ -35,16 +35,16 @@ var r28_cited_file = map[string]string{
 }
 
 // citation -> a fragment the cited line (or any line of a cited range) must contain
-var r28_citation_holds = map[string]string{
-	"blockchain.go:284": "Mempool.HouseKeeping", "blockchain.go:783": "unreferable history",
-	"blockchain.go:791": "TX_VALIDITY_HEIGHT", "blockchain.go:916": "WriteTX(", "blockchain.go:963": "ReadBlockSnapshotVersion(bl.Tips[0])",
-	"blockchain.go:1305": "already mined", "blockchain.go:1349": "Verify_Transaction_NonCoinbase_CheckNonce_Tips(",
+var r28_citation_holds = map[string]string{ // R36 close: line numbers moved by the M1 / M4 / L3 blockchain/ edits (+26 / +32; startup -8)
+	"blockchain.go:276": "Mempool.HouseKeeping", "blockchain.go:809": "unreferable history",
+	"blockchain.go:817": "TX_VALIDITY_HEIGHT", "blockchain.go:942": "WriteTX(", "blockchain.go:989": "ReadBlockSnapshotVersion(bl.Tips[0])",
+	"blockchain.go:1337": "already mined", "blockchain.go:1338-1340": "Already mined", "blockchain.go:1381": "Verify_Transaction_NonCoinbase_CheckNonce_Tips(",
 	"transaction_execute.go:126-160": "CalcBlockReward", "transaction_execute.go:239": "ConstructElGamal(tx.Payloads[t].Statement.C[i], tx.Payloads[t].Statement.D)",
 	"transaction_execute.go:244": "HF3_Affected_Txs", "hf3_parity.go:77": "t.Parity = (height > t.Height) == t.Tx_Parity",
 	"transaction_verify.go:225-319": "tx.Version != 1", "transaction_verify.go:232": "HF3_Affected_Txs",
 	"transaction_verify.go:236": "tips_string", "transaction_verify.go:336": "Roothash",
 	"transaction_verify.go:466": "chain.cache_enabled", "mempool.go:111": "v.Tx.Height",
-	"miner_block.go:247": "STARGATE_HE_MAX_BLOCK_SIZE", "miner_block.go:529-547": "Tx not found in pool or DB",
+	"miner_block.go:251": "STARGATE_HE_MAX_BLOCK_SIZE", "miner_block.go:555-573": "Tx not found in pool or DB",
 	"proof_generate.go:84": "func (p *Proof) Serialize(", "proof_innerproduct.go:42": "func (ip *InnerProduct) Serialize(",
 	"transaction.go:321": `panic("unknown transaction type")`,
 	// the rule table of txprecheck.go (bare ':N' = transaction_verify.go)

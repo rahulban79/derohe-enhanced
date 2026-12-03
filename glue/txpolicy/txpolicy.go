@@ -37,7 +37,7 @@
 //     fee/size, compared by cross multiplication, not the mempool's integer FeesPerByte) can be evicted to make room;
 //     otherwise it is refused with ErrPoolFull BEFORE any proof is verified. The default cap, POOL_CAP_BLOCKS block
 //     templates of transactions, is the most the pool can ever clear before HouseKeeping purges a tx: a tx built at
-//     tip T has reference height ~T, HouseKeeping (blockchain.go:284, mempool.go:111) drops it once the stable height
+//     tip T has reference height ~T, HouseKeeping (blockchain.go:276, mempool.go:111) drops it once the stable height
 //     (chain height - STABLE_LIMIT) reaches T, i.e. after at most STABLE_LIMIT more blocks, and each block takes at
 //     most BLOCK_TX_CAPACITY bytes. So at the default a tx is refused only when at least that many better-paying
 //     bytes are already waiting. Not scored against a relaying peer (honest peers relay low fees).
@@ -72,7 +72,7 @@ import (
 	"github.com/deroproject/derohe/transaction"
 )
 
-// BLOCK_TX_CAPACITY is the byte budget a block template fills with transactions (miner_block.go:247).
+// BLOCK_TX_CAPACITY is the byte budget a block template fills with transactions (miner_block.go:251).
 const BLOCK_TX_CAPACITY = config.STARGATE_HE_MAX_BLOCK_SIZE - 102400
 
 // POOL_CAP_BLOCKS: block templates of transactions the pool may hold (config.STABLE_LIMIT blocks pass between
@@ -175,7 +175,7 @@ func SetMinedSource(f func() map[crypto.Hash]bool) {
 
 // SetProtectedSource names the txids carried by the block templates this node handed to miners (r24 verify-txpool).
 // They are never evicted: Accept_new_block completes a submitted final miniblock by looking every template txid up in
-// the mempool, regpool or block store (blockchain/miner_block.go:529-547), so evicting one of them makes the found
+// the mempool, regpool or block store (blockchain/miner_block.go:555-573), so evicting one of them makes the found
 // block fail with "Tx not found in pool or DB". The template ranks by milli-unit fee per byte (r29, B19; before it the
 // integer FeesPerByte, where every mainnet tx ranked 0) while eviction ranks by exact fee rate, so a template can
 // still hold txs eviction would rank lowest. They still count toward the cap. derod passes cmd/derod/rpc.TemplateTxs.
@@ -468,7 +468,7 @@ func KnownInvalid(raw []byte) error {
 // Admit runs add(tx) under the r24 policy (see the package comment). raw is the exact byte string received.
 func Admit(raw []byte, tx *transaction.Transaction, add func(*transaction.Transaction) error) error {
 	if !p.attached() || tx.IsRegistration() || tx.IsCoinbase() || tx.IsPremine() {
-		return count_pool_refusal(add(tx)) // r31 d4 (B285): Add_TX_To_Pool's refusals by reason (pool_refused_r31.go)
+		return count_pool_refusal(readmit_side(tx, add(tx))) // r31 d4 (B285): Add_TX_To_Pool's refusals by reason (pool_refused_r31.go); R36 GT-B139 side-block re-admission (readmit_r36.go)
 	}
 	key := crypto.Keccak256(raw)
 	if err, ok := p.known_invalid(key); ok {
@@ -494,7 +494,7 @@ func Admit(raw []byte, tx *transaction.Transaction, add func(*transaction.Transa
 		close(f.done)
 	}()
 
-	err = count_pool_refusal(add(tx)) // r31 d4 (B285)
+	err = count_pool_refusal(readmit_side(tx, add(tx))) // r31 d4 (B285); R36 GT-B139 (readmit_r36.go)
 	f.err = err
 	if err != nil {
 		if proof_failure.MatchString(err.Error()) {

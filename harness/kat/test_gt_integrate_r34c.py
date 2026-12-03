@@ -87,7 +87,7 @@ def ig1(root):
                                                                ('service', 'gt_service.bas', 'r34/gt_service_v31.bas')))
           and all(vc(None, k, old) is None for k, old in (('attest', 'gt_attest.bas'), ('audit', 'gt_audit.bas')))
           and vc({'attest': 'r34/gt_attest_v4.bas'}, 'attest', 'r34/gt_attest_v4.bas') is None
-          and p.POOL_SRC == {3: 'gt_pool.bas', 4: 'r34/gt_pool_v4.bas'} and p.BEACON_SRC == {2: 'gt_beacon.bas', 3: 'r34/gt_beacon_v3.bas'})
+          and p.POOL_SRC == {3: 'gt_pool.bas', 4: 'r34/gt_pool_v4.bas', 5: 'r36/gt_pool_v5.bas'} and p.BEACON_SRC == {2: 'gt_beacon.bas', 3: 'r34/gt_beacon_v3.bas'})
     main = _fn_src(Path(root) / PATHS['cycle'], None, 'main')
     ok = ok and "CONTRACTS['attest'] = gtlib.attest_src(a.attest_version)" in main and \
         "CONTRACTS['audit'] = gtlib.AUDIT_SRC[a.audit_version]" in main

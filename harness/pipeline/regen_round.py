@@ -83,13 +83,29 @@ def ledger_step(root=ROOT):
     except (OSError, ValueError, AttributeError):
         return []
     m = re.fullmatch(r'r(\d+)[a-z]?', str(cur or ''))
-    if not m or not (root / f'artifacts/dero-r1-r{m.group(1)}.html').exists():
+    if not m or not ((root / f'artifacts/dero-r1-r{m.group(1)}.html').exists() or ledger_supports(root, m.group(1))):
         return []
     return [['artifacts/src/gen_ledger.py', '--last', m.group(1), f'artifacts/dero-r1-r{m.group(1)}.html']]
 
 
+LAST_CHOICES_RX = re.compile(r'^LAST_CHOICES = \(([0-9, ]+)\)', re.M)
+
+
+def ledger_supports(root, n):
+    """R36 B401: True when artifacts/src/gen_ledger.py can render round n (n in its LAST_CHOICES, read from the source
+    text, never imported). Until R36 the step needed the page to exist already, so a round's page was never CREATED by a
+    regen or by S7 and dero-r1-r36.html stayed unbuilt while gen_ledger had supported --last 36 since the round opened.
+    An unreadable generator is False (the step is skipped, as before)."""
+    try:
+        m = LAST_CHOICES_RX.search((Path(root) / 'artifacts/src/gen_ledger.py').read_text())
+    except OSError:
+        return False
+    return bool(m) and int(n) in {int(x) for x in m.group(1).replace(' ', '').split(',') if x}
+
+
 TAIL_STEPS = ([['harness/kit/soundpage.py', '--write-gen'],   # r30 (B225): the soundness page's record blocks
             ['harness/kit/soundpage.py', '--write-known'], # r30 merge (v5): the dataset section; G30/G31 fail without it
+            ['harness/kit/soundpage.py', '--write-infwin'],  # R36 B400: the inflation-window section (after the known block it follows)
             ['artifacts/src/gen_enhancements.py'],         # r31 prep (rft §2.27): before the index that lists it
             ['harness/gametheory/gt_status.py'],           # r34 (GT-B38): the status section's snapshot, read-only
             ['harness/gametheory/gt_external.py'],         # r34 (GT-B63): the External players section's record, read-only
@@ -110,6 +126,8 @@ TAIL_STEPS = ([['harness/kit/soundpage.py', '--write-gen'],   # r30 (B225): the 
             ['harness/kit/soundpage.py', '--write-measured'],  # r31 (B329): the measured line reads round.json; write it, then check
             ['harness/kit/soundpage.py', '--check-measured'],
             ['harness/kit/pdfsync.py', '--print'],          # r33 (B335): reprint every PDF whose page changed
+            ['harness/kit/timeoutledger.py', '--check'],    # R36 standing (rft §0.13, D-62): no untriaged premature
+                                                            # termination or OPEN kill risk; reads the committed ledger only
             ['harness/intel/coherence.py', '--record']])
 
 
@@ -290,6 +308,28 @@ def gates_rc(results):
 
 
 HUNG_RC = 124
+# R36 (regen 9 and 13, supply_lock --from-records rc 2 "the records are at different heights [7974800, 7974801]"):
+# these three steps each read the live tip on their own, ~1.5 s apart, so a block between them leaves the set at two
+# heights and supply_lock (rightly) refuses it. After the last of them, apply() compares the heights the three records
+# hold and re-runs the group (at most SAME_HEIGHT_TRIES runs in all) until they agree; a set that never agrees is left
+# for supply_lock to refuse with its own message.
+SAME_HEIGHT_GROUP = (('harness/gametheory/gt_status.py',), ('harness/gametheory/gt_external.py',),
+                     ('harness/gametheory/gt_contracts.py',))
+SAME_HEIGHT_FILES = ('harness/runtime/gt_status_mainnet.json', 'harness/runtime/gt_external_mainnet.json',
+                     'harness/runtime/gt_contracts_mainnet.json')
+SAME_HEIGHT_TRIES = 3
+
+
+def group_heights(root=ROOT):
+    """the sorted distinct `height` values of SAME_HEIGHT_FILES under root ([None] for a file that is missing or
+    unreadable). Pure apart from file reads."""
+    hs = set()
+    for f in SAME_HEIGHT_FILES:
+        try:
+            hs.add(json.loads((Path(root) / f).read_text()).get('height'))
+        except (OSError, ValueError, AttributeError):
+            hs.add(None)
+    return sorted(hs, key=lambda x: (x is None, x or 0))
 FALLBACK_LIMIT_S = 3600.0
 _HK = []
 
@@ -374,6 +414,20 @@ def apply(root=ROOT, run=None, log=print, clock=time.monotonic):
         if rc not in OK_RC.get(s[0], (0,)):
             log(f'[regen] FAILED at {" ".join(s)} (rc {rc}); fix the cause, then re-run (earlier steps are idempotent)')
             return 3, done
+        if tuple(s) == SAME_HEIGHT_GROUP[-1]:
+            for _try in range(2, SAME_HEIGHT_TRIES + 1):
+                hs = group_heights(root)
+                if len(hs) == 1:
+                    break
+                log(f'[regen] the gt records are at heights {hs}: re-running the group (run {_try}/{SAME_HEIGHT_TRIES})')
+                for g in SAME_HEIGHT_GROUP:
+                    t = clock()
+                    rc = run(list(g), str(root))
+                    done.append((' '.join(g), rc, round(clock() - t, 1)))
+                    log(f'[regen] {" ".join(g)} rc {rc} ({done[-1][2]} s)')
+                    if rc not in OK_RC.get(g[0], (0,)):
+                        log(f'[regen] FAILED at {" ".join(g)} (rc {rc}); fix the cause, then re-run (earlier steps are idempotent)')
+                        return 3, done
     if done and done[-1][1] == 4:
         return 4, done
     fs = feed_stale(root)                                  # r31: the feed is area_intel's (it reads the node): name it

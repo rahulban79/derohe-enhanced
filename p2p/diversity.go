@@ -168,21 +168,12 @@ func gossip_address_acceptable(addr string, from_ip string) bool {
 
 // grey_admissible reports whether one more gossiped entry may join the table (caller holds peer_mutex).
 func grey_admissible_locked(addr string) bool {
-	g := netgroup(addr)
-	total, in_group := 0, 0
-	for _, v := range peer_map {
-		if v.Whitelist {
-			continue
-		}
-		total++
-		if g != "" && netgroup(v.Address) == g {
-			in_group++
-		}
-	}
+	total, groups := grey_counts_locked() // r36 B351: the running counter (r36_grey_counter.go), was a full scan
 	if total >= MAX_GREY_TOTAL {
 		return false
 	}
-	return g == "" || in_group < MAX_GREY_PER_NETGROUP
+	g := netgroup(addr)
+	return g == "" || groups[g] < MAX_GREY_PER_NETGROUP
 }
 
 // peer_add_gossip is Peer_Add for addresses a peer told us about (never for the peer's own connected address).
@@ -212,7 +203,6 @@ func peer_add_gossip_batch(addrs []string, from_ip string) (accepted int) {
 	now := time.Now()
 	peer_mutex.Lock()
 	defer peer_mutex.Unlock()
-	total, groups := grey_counts_locked()
 	for _, addr := range ok {
 		key := ParseIPNoError(addr)
 		if v, known := peer_map[key]; known { // what Peer_Add does for a known address
@@ -222,36 +212,15 @@ func peer_add_gossip_batch(addrs []string, from_ip string) (accepted int) {
 			accepted++
 			continue
 		}
-		g := netgroup(addr)
-		if total >= MAX_GREY_TOTAL || (g != "" && groups[g] >= MAX_GREY_PER_NETGROUP) { // grey_admissible_locked
+		if !grey_admissible_locked(addr) { // r36 B351: O(1), the running grey counter
 			continue
 		}
 		if grey_quarantined(key, now) { // purged for failures recently (grey_quarantine.go)
 			metrics.Set.GetOrCreateCounter("p2p_gossip_quarantine_refusals_total").Inc()
 			continue
 		}
-		peer_map[key] = &Peer{Address: addr, LastConnected: uint64(now.UTC().Unix())}
-		total++
-		if g != "" {
-			groups[g]++
-		}
+		peer_map_put_locked(key, &Peer{Address: addr, LastConnected: uint64(now.UTC().Unix())}) // counts it grey
 		accepted++
-	}
-	return
-}
-
-// grey_counts_locked is grey_admissible_locked's census, once: grey entries in total and per netgroup (caller holds
-// peer_mutex).
-func grey_counts_locked() (total int, groups map[string]int) {
-	groups = map[string]int{}
-	for _, v := range peer_map {
-		if v.Whitelist {
-			continue
-		}
-		total++
-		if g := netgroup(v.Address); g != "" {
-			groups[g]++
-		}
 	}
 	return
 }

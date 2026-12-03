@@ -81,7 +81,7 @@ def tag_gated(text):
             return False
         if l.startswith('//go:build '):
             toks = re.findall(r'(!?)([A-Za-z_][\w.]*)', l[len('//go:build '):])
-            return any(not neg and t not in STD_TAGS and not t.startswith('go1') for neg, t in toks)
+            return any(not neg and ((t not in STD_TAGS and not t.startswith('go1')) or t in ('js', 'wasm', 'wasip1')) for neg, t in toks)   # R36: non-host platform = gated (coherence_audit GO_NONHOST_TAGS)
     return False
 
 
@@ -177,8 +177,8 @@ def nt2(base):
 KATS = [('NT1', nt1), ('NT2', nt2)]
 MUTATIONS = [
     ('NT1', FBV, "    './blockchain/': 'TestR35ProofBoundCoversCalcSupplyLimit|",
-     "    './blockchain/mempool/': 'TestR35HouseKeepingHeightRace',\n    './blockchain/': 'TestR35ProofBoundCoversCalcSupplyLimit|",
-     'R35 B382: the build-tagged race demonstration registered (S3 selects a test go test never builds)'),
+     "    './cmd/webwallet/': 'TestR36WebwalletTxHistoryArgs',\n    './blockchain/': 'TestR35ProofBoundCoversCalcSupplyLimit|",
+     'R36: a js/wasm-only test registered (S3 selects a test the host go test never builds; R35 B382 tag rule, the race demo is untagged since R36)'),
     ('NT1', FBV, "        './p2p/': 'TestR24", "        './p2pX/': 'TestR24", 'the r24 p2p tests registered under a wrong package'),
     ('NT1', FBV, "'TestR24AggregateShortfallNotScored|", "'", 'one r24 test dropped from NEW_TESTS'),
     ('NT1', FBV, "        './glue/txcanon/': 'TestR24AdmitRunsTxpolicy',\n",

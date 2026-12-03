@@ -10,6 +10,10 @@ code we no longer audit (the R32 GT-A01 code lets anyone re-initialise it), so h
               (gametheory/contracts/*.bas and r34/*.bas: 'live') and else against every committed version of
               gametheory/contracts/ in git history ('retired', named by file and commit); code matching nothing is
               'unknown' and counted as retired (it is not a file we audit)
+  superseded  R36 GT-B144: two installed generations of one contract key can both run a CURRENT file (v3 in
+              gametheory/contracts/*.bas, v4 in r34/*.bas): only the generation of the newest run (its state.json
+              'created') is 'live'; every older one is 'superseded' (superseded_by names the run). A superseded contract
+              runs audited code, so the 0-DERO rule does not apply; what it still holds is reported (superseded_hold_atomic)
   gate        check(record): every retired (or unknown) contract has balance 0 and every asset balance 0; the record
               holds no 64-hex id, address or local path; every entry names its generation and the topoheight read.
               A retired gt_pool is the one exception, by construction (decided at the R34 close, evidence: the v2
@@ -74,7 +78,10 @@ def current_files(root=ROOT):
     """{sha256(bytes): rel} of the current contract files (the live generations). Pure apart from the reads."""
     d = Path(root) / 'gametheory/contracts'
     out = {}
-    for f in sorted(list(d.glob('*.bas')) + list(d.glob('r34/*.bas'))):
+    # R36 GT-B144: every generation directory from r34 on (r35/gt_audit_v35.bas is the live audit since R36); r33/ is
+    # the frozen copy of retired code and stays out
+    gens = sorted(x for x in d.glob('r[0-9]*') if x.is_dir() and x.name[1:].isdigit() and int(x.name[1:]) >= 34)
+    for f in sorted(list(d.glob('*.bas')) + [b for g in gens for b in g.glob('*.bas')]):
         out.setdefault(hashlib.sha256(f.read_bytes()).hexdigest(), f.relative_to(d).as_posix())
     return out
 
@@ -121,6 +128,36 @@ def entry(run, key, scid, sc, cur, hist):
     return e
 
 
+def run_created(network='mainnet', home=None):
+    """{run: created} of the run states (the 'created' ISO time; '' when absent). Pure apart from the reads."""
+    home = Path(home or os.environ.get('GT_HOME') or Path.home() / 'derohe-persist' / 'gt-sim')
+    out = {}
+    for f in sorted(home.glob('runs/*/state.json')):
+        try:
+            d = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if d.get('network') == network:
+            out[f.parent.name] = str(d.get('created') or '')
+    return out
+
+
+def mark_superseded(es, created):
+    """R36 GT-B144: per contract key, every 'live' entry but the one of the newest run (created; ties: the run name)
+    becomes 'superseded' with superseded_by = that run. Returns the entries (changed in place). Pure."""
+    by = {}
+    for e in es:
+        if e.get('status') == 'live':
+            by.setdefault(e['key'], []).append(e)
+    for k, xs in by.items():
+        top = max(xs, key=lambda e: (str(created.get(e['run'], '')), e['run']))
+        for e in xs:
+            if e is not top:
+                e['status'] = 'superseded'
+                e['superseded_by'] = top['run']
+    return es
+
+
 def is_pool(e):
     """a retired gt_pool generation (the by-construction exception of the gate). Pure."""
     return e.get('status') == 'retired' and str(e.get('file') or '').rsplit('/', 1)[-1].startswith('gt_pool')
@@ -143,7 +180,7 @@ def pool_parts(sk):
 
 def problems(e):
     """the gate's problems with one entry (a retired or unknown contract holding anything). Pure."""
-    if e.get('status') == 'live':
+    if e.get('status') in ('live', 'superseded'):
         return []
     out = []
     if is_pool(e):
@@ -195,13 +232,23 @@ def check(rec):
     for e in es:
         if not re.fullmatch(r'[0-9a-f]{12}', str(e.get('scid_sha12', ''))):
             out.append(f"{e.get('run')}:{e.get('key')} has no 12-hex scid_sha12")
-        if e.get('status') not in ('live', 'retired', 'unknown'):
+        if e.get('status') not in ('live', 'superseded', 'retired', 'unknown'):
             out.append(f"{e.get('run')}:{e.get('key')} has no generation status")
         out += problems(e)
-    n_ret = sum(1 for e in es if e.get('status') != 'live')
+    n_ret = sum(1 for e in es if e.get('status') not in ('live', 'superseded'))
     if rec.get('retired') != n_ret:
         out.append(f"retired count {rec.get('retired')} != {n_ret} entries")
     return out
+
+
+def live_dups(rec):
+    """R36 GT-B144: [contract keys with more than one generation labelled 'live'] (a record written before the
+    superseded rule; gt_fresh retired_live fails the same, the --check gate stays the holdings rule). Pure."""
+    live = {}
+    for e in rec.get('contracts') or []:
+        if e.get('status') == 'live':
+            live.setdefault(e.get('key'), []).append(e.get('run'))
+    return [f'{k}: {len(v)} generations labelled live ({", ".join(map(str, v))})' for k, v in sorted(live.items(), key=lambda kv: str(kv[0])) if len(v) > 1]
 
 
 def rpc(hostport, method, params=None):
@@ -213,7 +260,7 @@ def rpc(hostport, method, params=None):
     return d['result']
 
 
-def live(hostport, inv, root=ROOT, read_at=None, call=None, files=None):
+def live(hostport, inv, root=ROOT, read_at=None, call=None, files=None, created=None):
     """the record from a read-only walk over `inv` at the node's current topoheight, or (R34 GT-B90) at read_at
     ({'topoheight', 'height'}, pool_audit.shared_read_at): every GetSC then names that topoheight. call(hostport,
     method, params) replaces the RPC (KAT); files = (current, history) when already computed."""
@@ -225,12 +272,15 @@ def live(hostport, inv, root=ROOT, read_at=None, call=None, files=None):
     for run, key, scid in inv:
         sc = call(hostport, 'DERO.GetSC', {'scid': scid, 'code': True, 'variables': True, **pin})
         es.append(entry(run, key, scid, sc, cur, hist))
+    mark_superseded(es, created or {})
     return {'record': 'r34 GT-B39 retired-contract audit (harness/gametheory/retired_audit.py)',
             'measured_at': datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
             'network': 'mainnet', 'topoheight': int(info['topoheight']), 'height': int(info['height']),
             'source': 'read-only DERO.GetSC (code + variables) per SCID of the private run states',
             'contracts': es, 'live': sum(1 for e in es if e['status'] == 'live'),
-            'retired': sum(1 for e in es if e['status'] != 'live'),
+            'superseded': sum(1 for e in es if e['status'] == 'superseded'),
+            'superseded_hold_atomic': sum(int(e['balance_atomic']) for e in es if e['status'] == 'superseded'),
+            'retired': sum(1 for e in es if e['status'] not in ('live', 'superseded')),
             'retired_gate_ok': all(not problems(e) for e in es),
             'retired_stranded_atomic': stranded_atomic(es),
             'warnings': [w for e in es for w in warnings(e)],
@@ -247,7 +297,7 @@ def _pa():
     return m
 
 
-def live_two(n1, n2, inv, root=ROOT, call=None, settle=None):
+def live_two(n1, n2, inv, root=ROOT, call=None, settle=None, created=None):
     """R34 GT-B90: the audit on node 1 and node 2 at ONE pinned topoheight (pool_audit.shared_read_at: refused with
     gtlib.BelowFloor below the max of both node floors, pool_audit.NodeMismatch when the nodes name different blocks
     there). One record: node 1's audit, the read point, both node fingerprints, the field diff and match."""
@@ -255,7 +305,7 @@ def live_two(n1, n2, inv, root=ROOT, call=None, settle=None):
     PA = _pa()
     at = PA.shared_read_at([n1, n2], call, settle=PA.SETTLE if settle is None else settle)
     files = (current_files(root), history_files(root))
-    recs = [live(n, inv, root, read_at=at, call=call, files=files) for n in (n1, n2)]
+    recs = [live(n, inv, root, read_at=at, call=call, files=files, created=created) for n in (n1, n2)]
     d = PA.field_diff(recs[0], recs[1])
     rec = dict(recs[0])
     rec['two_node'] = {'read_at': {k: at[k] for k in ('topoheight', 'height', 'floor', 'block12')}, 'nodes': at['nodes'],
@@ -284,7 +334,7 @@ def main(argv):
         if a.second_rpc:
             PA = _pa()
             try:
-                rec = live_two(a.rpc, a.second_rpc, inv)
+                rec = live_two(a.rpc, a.second_rpc, inv, created=run_created('mainnet', a.home))
             except (RuntimeError, OSError, PA.NodeMismatch) as e:      # BelowFloor is a RuntimeError
                 print(f'retired_audit: refused or unreadable on two nodes: {type(e).__name__}: {e}')
                 return 2
@@ -294,7 +344,7 @@ def main(argv):
                       f"{rec['two_node']['diff_n']} field(s): {rec['two_node']['diff_fields'][:5]}  -> {Path(a.out).name}")
                 return 4
         else:
-            rec = live(a.rpc, inv)
+            rec = live(a.rpc, inv, created=run_created('mainnet', a.home))
         bad = check(rec)
         if any(x.startswith(('a 64-hex', 'an address', 'a local path')) for x in bad):
             print(f'retired_audit: refused: {bad[:2]}')

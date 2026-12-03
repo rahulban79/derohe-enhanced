@@ -315,32 +315,33 @@ func Echo(ctx context.Context, args []string) string {
 	return "DERO " + strings.Join(args, " ")
 }
 
+// r36 B298/B154: strict_new = handler.New + the strict hash / datatype param check (strict_hash_r36.go)
 var WalletHandler = handler.Map{
-	"Echo":                     handler.New(WalletEcho),
-	"getaddress":               handler.New(GetAddress),
-	"GetAddress":               handler.New(GetAddress),
-	"getbalance":               handler.New(GetBalance),
-	"GetBalance":               handler.New(GetBalance),
-	"getheight":                handler.New(GetHeight),
-	"GetHeight":                handler.New(GetHeight),
-	"get_transfer_by_txid":     handler.New(GetTransferbyTXID),
-	"GetTransferbyTXID":        handler.New(GetTransferbyTXID),
-	"get_transfers":            handler.New(GetTransfers),
-	"GetTransfers":             handler.New(GetTransfers),
-	"get_transfers_paged":      handler.New(GetTransfersPaged),
-	"GetTransfersPaged":        handler.New(GetTransfersPaged),
-	"make_integrated_address":  handler.New(MakeIntegratedAddress),
-	"MakeIntegratedAddress":    handler.New(MakeIntegratedAddress),
-	"split_integrated_address": handler.New(SplitIntegratedAddress),
-	"SplitIntegratedAddress":   handler.New(SplitIntegratedAddress),
-	"query_key":                handler.New(QueryKey),
-	"QueryKey":                 handler.New(QueryKey),
-	"transfer":                 handler.New(Transfer),
-	"Transfer":                 handler.New(Transfer),
-	"transfer_split":           handler.New(Transfer),
-	"scinvoke":                 handler.New(ScInvoke),
-	"VerifyPaymentProof":       handler.New(VerifyPaymentProof), // r35 B361: receiver-side amount authentication
-	"verify_payment_proof":     handler.New(VerifyPaymentProof),
+	"Echo":                     strict_new(WalletEcho),
+	"getaddress":               strict_new(GetAddress),
+	"GetAddress":               strict_new(GetAddress),
+	"getbalance":               strict_new(GetBalance),
+	"GetBalance":               strict_new(GetBalance),
+	"getheight":                strict_new(GetHeight),
+	"GetHeight":                strict_new(GetHeight),
+	"get_transfer_by_txid":     strict_new(GetTransferbyTXID),
+	"GetTransferbyTXID":        strict_new(GetTransferbyTXID),
+	"get_transfers":            strict_new(GetTransfers),
+	"GetTransfers":             strict_new(GetTransfers),
+	"get_transfers_paged":      strict_new(GetTransfersPaged),
+	"GetTransfersPaged":        strict_new(GetTransfersPaged),
+	"make_integrated_address":  strict_new(MakeIntegratedAddress),
+	"MakeIntegratedAddress":    strict_new(MakeIntegratedAddress),
+	"split_integrated_address": strict_new(SplitIntegratedAddress),
+	"SplitIntegratedAddress":   strict_new(SplitIntegratedAddress),
+	"query_key":                strict_new(QueryKey),
+	"QueryKey":                 strict_new(QueryKey),
+	"transfer":                 strict_new(Transfer),
+	"Transfer":                 strict_new(Transfer),
+	"transfer_split":           strict_new(Transfer),
+	"scinvoke":                 strict_new(ScInvoke),
+	"VerifyPaymentProof":       strict_new(VerifyPaymentProof), // r35 B361: receiver-side amount authentication
+	"verify_payment_proof":     strict_new(VerifyPaymentProof),
 }
 
 var servicemux = handler.ServiceMap{

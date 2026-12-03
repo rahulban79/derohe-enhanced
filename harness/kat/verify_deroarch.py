@@ -2,7 +2,8 @@
 """verify_deroarch.py — KAT suite for harness/ (the DERO HE living-architecture page).
 
   python3 kat/verify_deroarch.py              # KATs on a scratch COPY of harness/ (the tree symlinked read-only)
-  python3 kat/verify_deroarch.py --mutations  # each mutation breaks the tool on a fresh copy; ITS KAT must flip to FAIL
+  python3 kat/verify_deroarch.py --mutations  # each mutation breaks the tool on the built copy (restored after each); ITS KAT must flip to FAIL
+  python3 kat/verify_deroarch.py --mutations --no-scope   # as before R36: a fresh copy and a fresh build per mutation
 
 A KAT that is not True on the unmutated copy is DEGENERATE (not proved). Nothing here writes the real harness
 or the real page.
@@ -1215,6 +1216,14 @@ MUTATIONS = [
 ]
 
 
+def katmut():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('katmut_vd', REAL / 'kit' / 'katmut.py')
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 def load(d):
     V = json.loads((d / 'harness/model/verified.json').read_text())
     H = (d / 'artifacts/dero-src-arch.html').read_text()
@@ -1242,15 +1251,33 @@ def main():
         print(f"{'ok  ' if ok else 'FAIL'} {name} {detail[:150]}")
     unproved = 0
     if muts:
-        print('\nmutations (each must flip ITS kat to FAIL):')
+        # R36 GT-B110 (INF-H9): every mutation already re-runs only ITS KAT (the mutations edit the BUILT tree: the model,
+        # the page, a tool), so a call-trace scope has nothing to cut; the wall was one scratch copy + one full build per
+        # mutation. katmut.Workspace: ONE scratch is built, cloned as its pristine copy, and restored after every
+        # mutation (a changed file put back, a new file or directory removed: harness/, .skills/ and artifacts/ are the
+        # scratch's own; every other entry is a read-only link). --no-scope copies and builds per mutation, as before.
+        scoped = '--no-scope' not in sys.argv
+        print('\nmutations (each must flip ITS kat to FAIL):' + (' · one build, katmut.Workspace restore' if scoped else ' · --no-scope'))
         byname = dict(KATS)
-        for kat, why, mut in MUTATIONS:
+        ws = wbase = None
+        if scoped:
             d2 = scratch()
             if build(d2).returncode != 0:
-                print(f'  ??  {kat} {why}: scratch build failed')
-                unproved += 1
+                print('  ??  scratch build failed: no mutation runs')
+                unproved = len(MUTATIONS)
                 shutil.rmtree(d2, ignore_errors=True)
-                continue
+            else:
+                wbase = Path(tempfile.mkdtemp(prefix='derokat-pristine-'))
+                ws = katmut().Workspace.from_work(d2, wbase / 'b')
+        restored = 0
+        for kat, why, mut in (MUTATIONS if not scoped or ws is not None else []):
+            if ws is None:
+                d2 = scratch()
+                if build(d2).returncode != 0:
+                    print(f'  ??  {kat} {why}: scratch build failed')
+                    unproved += 1
+                    shutil.rmtree(d2, ignore_errors=True)
+                    continue
             mut(d2)
             try:
                 V2, H2, st2 = load(d2)
@@ -1260,7 +1287,14 @@ def main():
             print(f"  {'proved ' if not ok2 else 'MISSED '} {kat}: {why}")
             if ok2:
                 unproved += 1
+            if ws is None:
+                shutil.rmtree(d2, ignore_errors=True)
+            else:
+                restored += ws.restore()
+        if ws is not None:
+            print(f'  (one scratch build for {len(MUTATIONS)} mutations; {restored} paths restored)')
             shutil.rmtree(d2, ignore_errors=True)
+            shutil.rmtree(wbase, ignore_errors=True)
     out = {'ok': len(KATS) - fails, 'total': len(KATS), 'muts': len(MUTATIONS) if muts else 0,
            'mut_proved': (len(MUTATIONS) - unproved) if muts else 0,
            'fails': [n for n, o, _ in results if not o]}

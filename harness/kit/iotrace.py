@@ -12,7 +12,8 @@ measures them for a Python step with a CPython audit hook, then runs the step un
                    after the step, minus the hook's own writes; subprocess READS are not seen (only the step's own)
   subprocesses     the first 50 `subprocess.Popen` command lines (200 chars each)
   rc               the step's exit code (SystemExit), so a traced step still reports its verdict
-Record: {step, rc, reads, writes, writes_by_subprocess, read_and_written, subprocesses}.
+Record: {step, rc, reads, writes, writes_by_subprocess, read_and_written, subprocesses, dirs_listed, outside_reads}
+(the last two since R36 GT-B109: the repo directories listed, and the non-repo non-system files opened, home as ~).
 r34 GT-B56: this docstring said subprocesses were "listed but not traced" and named neither the tree diff nor the
 rename events that trace() (below) records; it now states what the record holds.
 
@@ -63,15 +64,55 @@ def changed(before, after):
     return sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
 
 
+# R36 GT-B109 (lane L4): a KAT may be skipped only when its whole input is known, so the trace also records the repo
+# directories it LISTS (os.listdir / os.scandir: glob, iterdir; a new file there changes its input) and the files it
+# opens OUTSIDE the repo that are not the interpreter's own or a temp dir (home folded to ~): a KAT with any such read
+# depends on state the selector cannot hash and is never skipped (harness/kit/katrace.py skip_digest)
+import tempfile as _tempfile
+SYSTEM_PREFIXES = tuple(sorted({os.path.realpath(p) for p in (sys.prefix, sys.base_prefix, sys.exec_prefix,
+                                                                 _tempfile.gettempdir())} |
+                               {'/dev/', '/System/', '/usr/', '/Library/', '/private/var/folders/', '/private/tmp/',
+                                '/tmp/', '/etc/', '/private/etc/', '/opt/homebrew/'}))
+
+
+def outside(p):
+    """the folded path of a non-repo, non-system file, else None."""
+    try:
+        a = os.path.realpath(os.path.abspath(os.fsdecode(p)))
+    except (TypeError, ValueError):
+        return None
+    if a == str(ROOT) or a.startswith(str(ROOT) + os.sep) or any(a.startswith(x.rstrip('/') + '/') or a == x.rstrip('/')
+                                                                  for x in SYSTEM_PREFIXES):
+        return None
+    if a.endswith('.pyc') or '__pycache__' in a:
+        return None
+    h = os.path.expanduser('~')
+    return '~' + a[len(h):] if a.startswith(h + os.sep) else a
+
+
 def trace(argv):
-    reads, writes, procs = set(), set(), []
+    reads, writes, procs, dirs, out_reads = set(), set(), [], set(), set()
     before = tree_stat()
 
+    live = [True]                     # R36: the tracer's own after-walk (tree_stat) and record write are not the step's
+
     def hook(ev, args):
+        if not live[0]:
+            return
         if ev == 'open' and args:
             r = rel(args[0]) if isinstance(args[0], (str, bytes, os.PathLike)) else None
             if r:
                 (writes if is_write(args[1] if len(args) > 1 else None, args[2] if len(args) > 2 else None) else reads).add(r)
+            elif isinstance(args[0], (str, bytes, os.PathLike)):
+                o = outside(args[0])
+                if o:
+                    out_reads.add(o)
+        elif ev in ('os.listdir', 'os.scandir') and args and isinstance(args[0], (str, bytes, os.PathLike)):
+            r = rel(args[0])
+            if r is not None:
+                dirs.add(r)
+            elif os.path.realpath(os.fsdecode(args[0])) == str(ROOT):
+                dirs.add('.')
         elif ev == 'os.rename' and len(args) >= 2:
             r = rel(args[1])
             if r:
@@ -86,11 +127,13 @@ def trace(argv):
         runpy.run_path(argv[0], run_name='__main__')
     except SystemExit as e:
         rc = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    live[0] = False
     sub_writes = set(changed(before, tree_stat())) - writes      # writes by subprocesses (not seen by the hook)
     writes |= sub_writes
     return {'step': ' '.join(argv), 'rc': rc, 'reads': sorted(reads - writes), 'writes': sorted(writes),
             'writes_by_subprocess': sorted(sub_writes),
-            'read_and_written': sorted(reads & writes), 'subprocesses': procs[:50]}
+            'read_and_written': sorted(reads & writes), 'subprocesses': procs[:50],
+            'dirs_listed': sorted(dirs), 'outside_reads': sorted(out_reads)[:200]}
 
 
 def order_violations(traces):

@@ -1,0 +1,50 @@
+{
+ "measured_at": "2026-11-20T03:20:12-0800",
+ "network": "mainnet",
+ "height": 7928932,
+ "attest_scid": "a409fd99e526",
+ "window": 200,
+ "every": 50,
+ "polls": 1,
+ "rule": "gt_external.b60_rule (README \u00a710a)",
+ "outside_claims": 2,
+ "checked": 2,
+ "coverage": 1.0,
+ "rows": [
+  {
+   "claim": "c3",
+   "label": "external #1",
+   "k": 20,
+   "from_h": 7926000,
+   "upto_h": 7926966,
+   "claim_h": 7927260,
+   "status": "finalized, minted",
+   "normal": 18,
+   "final": 2,
+   "unknown": 0,
+   "decision": "ambiguous",
+   "action": "none"
+  },
+  {
+   "claim": "c4",
+   "label": "external #1",
+   "k": 12,
+   "from_h": 7926967,
+   "upto_h": 7927755,
+   "claim_h": 7927798,
+   "status": "open",
+   "normal": 9,
+   "final": 3,
+   "unknown": 0,
+   "decision": "ambiguous",
+   "action": "none"
+  }
+ ],
+ "verdicts": {
+  "c3": "ambiguous",
+  "c4": "ambiguous"
+ },
+ "challenges_sent": [],
+ "challenges_due_unsent": 0,
+ "mat_value": "none until coverage is measured near 1 (H9 deferred)"
+}

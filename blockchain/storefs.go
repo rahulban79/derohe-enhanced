@@ -19,6 +19,7 @@ package blockchain
 // this file implements a filesystem store which is used to store blocks/transactions directly in the file system
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -311,7 +312,45 @@ func (s *storefs) WriteTX(h [32]byte, data []byte) (err error) {
 		return err
 	}
 
-	return ioutil.WriteFile(file, data, 0600)
+	if r36_legacy_storage { // test-only switch to the pre-r36 in-place write (truncate + write)
+		return ioutil.WriteFile(file, data, 0600)
+	}
+	return write_tx_atomic(file, data)
+}
+
+// r36 B344 (storage-write-tx-atomic, user decision D-58, coordinator D-60): WriteTX truncated and rewrote an existing
+// tx file in place, so a crash mid-write left a torn body under a valid name, and from HF3 on every later block that
+// re-includes the txid fails 'TX data mismatch' for good. Now a file that already holds these bytes is left untouched,
+// and otherwise the bytes go to a temp file in the same directory (its name never ends in ".tx", so neither ReadTX,
+// migrate_old_tx nor the storecheck census takes it for a tx), are fsynced, and the temp is renamed over the target:
+// a reader sees the old file or the new one, never a partial one. The final bytes are the ones WriteFile wrote.
+var r36_tx_rename = os.Rename // test-only hook: a test makes the rename fail to prove the old file survives
+
+func write_tx_atomic(file string, data []byte) (err error) {
+	if old, rerr := ioutil.ReadFile(file); rerr == nil && bytes.Equal(old, data) {
+		return nil
+	}
+	tmp, err := ioutil.TempFile(filepath.Dir(file), filepath.Base(file)+".tmp*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			os.Remove(tmp.Name())
+		}
+	}()
+	if _, err = tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err = tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	return r36_tx_rename(tmp.Name(), file)
 }
 
 func (s *storefs) DeleteTX(h [32]byte) (err error) {
@@ -376,12 +415,47 @@ func (s *storefs) migrate_old_tx() {
 			}
 
 			copy(h[:], txhash[:])
-			s.DeleteTX(h) // this will delete legacy version
-			s.WriteTX(h, data)
+			s.migrate_one_tx(h, data)
 			migrated++
 
 		}
 
 	}
 
+}
+
+// r36 B345 (storage-crash-safety, user decision D-58): move one tx to the new layout. The pre-r36 order deleted first
+// and then wrote, so a crash (or a failed write) between the two lost the tx. Now the new copy is written first and
+// only then is the legacy copy removed; the final files are the ones delete-then-write left.
+func (s *storefs) migrate_one_tx(h [32]byte, data []byte) {
+	if r36_legacy_storage {
+		s.DeleteTX(h) // this will delete legacy version
+		s.WriteTX(h, data)
+		return
+	}
+	if err := s.WriteTX(h, data); err == nil && s.getpath(h) != s.getpathtx(h) {
+		os.Remove(filepath.Join(s.getpath(h), fmt.Sprintf("%x.tx", h[:])))
+	}
+}
+
+// r36 B345: the file name WriteBlock gives a block (the same format string)
+func block_filename(h [32]byte, difficulty *big.Int, ss_version uint64, height uint64) string {
+	return fmt.Sprintf("%x.block_%s_%d_%d", h[:], difficulty.String(), ss_version, height)
+}
+
+// r36 B345: remove every stored copy of block h except the file named keep (the one just written)
+func (s *storefs) delete_block_except(h [32]byte, keep string) {
+	dir := s.getpath(h)
+	fd, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	defer fd.Close()
+	filename_start := fmt.Sprintf("%x.block", h[:])
+	files, _ := fd.Readdirnames(0)
+	for _, file := range files {
+		if strings.HasPrefix(file, filename_start) && file != keep {
+			os.Remove(filepath.Join(dir, file))
+		}
+	}
 }

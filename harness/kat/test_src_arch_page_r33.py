@@ -350,6 +350,12 @@ def sa8(over):
     return not bad and n > 1000, f'{n} file citations checked, {len(bad)} do not hold their quote: {bad[:3]}'
 
 
+# R36 B372 (katmut.by_design): the couplings of this file, re-measured 2026-11-30 on the merged tree (3: SA2 x2, SA4 x1),
+# each with why it is by design
+COUPLED_BY_DESIGN = [
+    {'kats': ['SA0', 'SA2'], 'reason': 'gen_deroarch.py build runs page_lint (a chart without its text alternative) and exits 3 on any finding, and SA0 pins build exit 0: an SA2 chart defect fails the build SA0 checks by construction'},
+    {'kats': ['SA0', 'SA4'], 'reason': 'gen_deroarch.py build runs page_lint (a private value: home path, address, LAN address, machine name) and exits 3 on any finding, and SA0 pins build exit 0: an SA4 privacy defect fails the build SA0 checks by construction'},
+]
 KATS = [('SA0', sa0), ('SA1', sa1), ('SA2', sa2), ('SA3', sa3), ('SA4', sa4), ('SA5', sa5), ('SA6', sa6), ('SA7', sa7), ('SA8', sa8)]
 OWNERS = {f'r33 {k}': [k] for k, _ in KATS}
 
@@ -436,7 +442,7 @@ def main(argv):
         print(f'\nr33 src-arch page KATs: {len(KATS)}/{len(KATS)} ok · mutations not run (--no-mutations)')
         return 0
     K = katmut()
-    missed = coupled = 0
+    missed = coupled = designed = 0
     for key, edits, why in MUTATIONS:
         text = (ROOT / PATHS[key]).read_text(encoding='utf-8')
         bad = [f for f, _ in edits if text.count(f) != 1]
@@ -459,7 +465,8 @@ def main(argv):
         print(f'  {verdict:<9} {why}' + (f'  [{",".join(failed)}]' if failed else ''))
         missed += verdict != 'proved'
         coupled += bool(cpl)
-    print('\n' + K.summary('r33 src-arch page KATs', len(KATS), len(MUTATIONS), missed, coupled))
+        designed += K.by_design(cpl, COUPLED_BY_DESIGN)   # R36 B372: a named coupling
+    print('\n' + K.summary('r33 src-arch page KATs', len(KATS), len(MUTATIONS), missed, coupled, designed))
     return 4 if missed else 0
 
 

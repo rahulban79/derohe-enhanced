@@ -707,6 +707,9 @@ def run(ds, repo, v1store, v2store, archive, stage, replay_dir, private, jobs):
     # ---------------------------------------------------------------- r30 D2-29..D2-34 dataset v5 (B202, B203, B209, B210, B111, B107)
     if (ds / 'derived/dc2_den.json').exists():
         R['v5'] = audit_v5(ds, repo, R['dup']['counts'], table)
+    # ---------------------------------------------------------------- r36 D2-35..D2-40 dataset v6 (B111, B249, B110, B213, B311, B340)
+    if (ds / 'derived/hf3_overlay.json').exists():
+        R['v6'] = audit_v6(ds, repo)
     R['result'] = 'done'
     return R
 
@@ -820,6 +823,153 @@ def audit_v5(ds, repo, dup_counts, table, checkpoint=None):
     return out
 
 
+V6_ARCHIVE = (7453291, 7467515)      # the held replaywall archive range (own constant: its topo file and seed record)
+V6_TREEHASH = 'ca11cc2106c86d9db9a92dcd8627eae52ab09bdc27f10abd5a0eebab4d9019f7'   # our recorded treehash at 7,498,540 (v1 discovery)
+V6_SEED_ROOT = 'd3345594b8bb324b60940c0bea625c57567f09ac889704dba57935de407bd324'   # the v1 archive root at 7,467,515
+
+
+def _jl(p):
+    return [json.loads(l) for l in Path(p).read_text().splitlines() if l.strip()]
+
+
+def audit_v6(ds, repo):
+    """r36: dataset v6 re-checked by the auditor's own code from raw/r36 and v1 (refute by default; the builder's
+    derived files are read last, as claims)."""
+    ds, repo = Path(ds), Path(repo)
+    J = lambda rel: json.loads((ds / rel).read_text())
+    out = {}
+    # D2-35 B111 set diff: own arithmetic over the record's counts + the archive root
+    b = J('derived/b111_setdiff.json')
+    c = b.get('counts') or {}
+    out['b111'] = {'status': b.get('status'), 'root_is_seed': b.get('root') == V6_SEED_ROOT,
+                   'sum_ok': c.get('keys_in_regs', -1) + c.get('keys_not_in_regs', -1) == c.get('balance_keys'),
+                   'one_key': c.get('keys_not_in_regs') == 1, 'checks_all_true': all((b.get('checks') or {}).values()) and bool(b.get('checks'))}
+    x = out['b111']
+    x['holds'] = x['status'] == 'CONFIRMED' and x['root_is_seed'] and x['sum_ok'] and x['one_key'] and x['checks_all_true']
+    # D2-36 coverage tiling (B249 proposal): tiles cover 0..tip without gap or overlap, done cells name a record pinned
+    # by the manifest, the summary equals an own count of the cells
+    cv = J('derived/coverage.json')
+    tiles = sorted(cv.get('tiles') or [], key=lambda t: t['lo'])
+    gaps = [t['id'] for p, t in zip(tiles, tiles[1:]) if t['lo'] != p['hi'] + 1]
+    man = json.loads((ds / 'manifest.json').read_text())
+    pins = man.get('inputs') or {}
+    own = collections.Counter(cell.get('state') for t in tiles for cell in (t.get('cells') or {}).values())
+    bad_done = [f"{t['id']}:{k}" for t in tiles for k, cell in (t.get('cells') or {}).items()
+                if cell.get('state') == 'done' and pins.get(cell.get('record')) != cell.get('sha256')]
+    out['coverage'] = {'tiles': len(tiles), 'starts_at_0': bool(tiles) and tiles[0]['lo'] == 0, 'gaps_or_overlaps': gaps,
+                       'ends_at_tip': bool(tiles) and tiles[-1]['hi'] == cv.get('tip'), 'own_summary': dict(own),
+                       'summary_equal': dict(own) == (cv.get('summary') or {}), 'done_without_pinned_record': bad_done[:5],
+                       'done_without_pinned_record_n': len(bad_done)}
+    y = out['coverage']
+    y['holds'] = y['starts_at_0'] and not gaps and y['ends_at_tip'] and y['summary_equal'] and not bad_done
+    # D2-37 B110: own join of the archive SC block export with the own SC tx list, and the own conservation bound
+    rows_tx = [json.loads(l) for l in gzip.decompress((ds / 'derived/txs.jsonl.gz').read_bytes()).decode().splitlines() if l.strip()]
+    sc = [r for r in rows_tx if r.get('tx_type') == 'SC']
+    blocks = {r['height']: r for r in _jl(ds / 'raw/r36/sc_blocks_archive.jsonl')}
+    ina = [r for r in sc if V6_ARCHIVE[0] <= r['carrier_height'] <= V6_ARCHIVE[1]]
+    hs = {r['carrier_height'] for r in ina}
+    exact = {h for h in hs if h in blocks and blocks[h].get('verdict') in ('ok', 'ok_sc')}
+    own_pay = sum(int(blocks[h].get('sc_payout', 0)) for h in exact)
+    seed = J('raw/r36/seed_archive.json')
+    rows = _jl(ds / 'raw/r36/install_rows.jsonl')
+    bal = {r['scid']: r for r in _jl(ds / 'raw/r36/sc_balances_7453290.jsonl')}
+    lo = [r for r in rows if r['carrier_height'] < V6_ARCHIVE[0]]
+    inwin = {r['scid'] for r in lo if r.get('action') == 'install' and r.get('class') == 'installed'}
+    own_lower = 0
+    for s in {r.get('scid') for r in lo if r.get('scid')}:
+        t = [r for r in lo if r.get('scid') == s]
+        if (bal.get(s) or {}).get('present') is True:
+            v = sum(int(r.get('deposit') or 0) for r in t) - int(bal[s]['balance']) - sum(int(r.get('deposit') or 0) for r in t if r.get('class') == 'init_fail')
+            own_lower += v if s in inwin else max(0, v)
+    cl = J('derived/b110_archive_sc_payouts.json')
+    out['b110'] = {'own_archive_payout': own_pay, 'own_txs': len(ina), 'own_blocks_exact': len(exact), 'own_blocks': len(hs),
+                   'claimed_payout': cl['archive'].get('value'), 'claimed_bound': cl['archive'].get('bound_type'),
+                   'own_below_txs': len(lo), 'claimed_below_txs': cl['below_archive']['scope']['txs'],
+                   'own_lower': own_lower, 'claimed_lower': cl['below_archive'].get('lower_bound'),
+                   'claimed_below_bound': cl['below_archive'].get('bound_type'), 'seed_root_equal': seed.get('top_root') == V6_SEED_ROOT}
+    z = out['b110']
+    z['holds'] = (z['seed_root_equal'] and own_pay == z['claimed_payout'] and len(exact) == len(hs) and z['claimed_bound'] == 'exact'
+                  and len(lo) == z['claimed_below_txs'] and own_lower == z['claimed_lower']
+                  and z['claimed_below_bound'] in ('exact', 'lower-bound'))
+    # D2-38 B213 overlay: own regrade from v1 hf3.json + raw/r36/hf3_checks.jsonl and the v1 decode of each body
+    v1 = json.loads((repo / V1 / 'derived/hf3.json').read_text())
+    dec = {json.loads(l)['txid']: json.loads(l) for l in gzip.decompress((repo / V1 / 'derived/extract/txs.jsonl.gz').read_bytes()).decode().splitlines() if l.strip()}
+    ck = {r['txid']: r for r in _jl(ds / 'raw/r36/hf3_checks.jsonl')}
+    grade = {}
+    for r in v1.get('rows') or []:
+        g = r['evidence_grade']
+        if g == 'E2' and dec[r['txid']]['ref_height'] >= V6_ARCHIVE[1] and (ck.get(r['txid']) or {}).get('result') in ('pass', 'fail'):
+            g = 'E1'
+        grade[r['txid'][:8]] = g
+    ov = J('derived/hf3_overlay.json')
+    claimed = {x['txid']: x['grade'] for x in ov.get('rows') or []}
+    same_groups = all(x['group'] == next(r['group'] for r in v1['rows'] if r['txid'][:8] == x['txid'])
+                      and x['carriers'] == next(r['carriers'] for r in v1['rows'] if r['txid'][:8] == x['txid']) for x in ov.get('rows') or [])
+    run_e = J('raw/r36/run_e.json').get('replay') or {}
+    out['hf3'] = {'own_E1': sum(1 for g in grade.values() if g == 'E1'), 'own_E2': sum(1 for g in grade.values() if g == 'E2'),
+                  'claimed': (ov.get('counts') or {}), 'grades_equal': grade == claimed, 'groups_carriers_equal': same_groups,
+                  'run_e_end_state': run_e.get('end_state_match') is True and run_e.get('last_root') == V6_TREEHASH}
+    h = out['hf3']
+    h['holds'] = (h['grades_equal'] and h['own_E1'] + h['own_E2'] == 75 and h['groups_carriers_equal'] and h['run_e_end_state'])
+    # D2-39 B311: own class count of the failed installs and own destroyed sum from the raw rows
+    b3 = J('derived/b311_install_fail_census.json')
+    fail = [r for r in rows if r.get('action') == 'install' and r.get('class') in ('init_fail', 'parse_fail', 'no_code')]
+    out['b311'] = {'own_installs': sum(1 for r in rows if r.get('action') == 'install'), 'own_failed': len(fail),
+                   'own_destroyed': sum(int(r.get('deposit') or 0) for r in fail if r['class'] == 'init_fail'),
+                   'claimed_failed': b3['window'].get('failed_installs'), 'claimed_destroyed': b3['window'].get('destroyed_deposit_init_fail'),
+                   'claimed_installs': b3['window'].get('installs'), 'end_state': b3['window']['state'].get('replay_end_state_match')}
+    w = out['b311']
+    w['holds'] = (w['end_state'] is True and w['own_failed'] == w['claimed_failed'] and w['own_destroyed'] == w['claimed_destroyed']
+                  and w['own_installs'] == w['claimed_installs'])
+    # D2-40 B340 cursor: own last-done prefix of the coverage map + 1 == the stage next_topo == the claimed cursor
+    cp = J('raw/r36/census_progress.json')
+    hi = None
+    for t in tiles:
+        st = {cell.get('state') for k, cell in (t.get('cells') or {}).items() if k not in ('dc2', 'sc_payouts', 'state_root')}
+        if st != {'done'}:
+            break
+        hi = t['hi']
+    cc = J('derived/census_cursor.json')
+    out['cursor'] = {'own_cursor': (hi + 1) if hi is not None else None, 'stage_next': (cp.get('progress') or {}).get('next_topo'),
+                     'claimed': cc.get('cursor'), 'tip': cp.get('tip'), 'claimed_to': cc.get('to')}
+    u = out['cursor']
+    u['holds'] = u['own_cursor'] is not None and u['own_cursor'] > 0 and u['own_cursor'] == u['stage_next'] == u['claimed'] and u['claimed_to'] == u['tip']
+    return out
+
+
+def challenges_v6(V):
+    """r36 D2-35..D2-40 (dataset v6; refute by default: HOLDS only on the auditor's own equal recount)"""
+    if not V:
+        return []
+    out = []
+    b = V['b111']
+    out.append(ch('D2-35', 'the B111 1-key residual is the genesis premine key: the set diff is CONFIRMED at the archive root',
+                  'own arithmetic: keys in registrations + keys not in registrations == balance keys, exactly one key not '
+                  'registered, every record check true, root == the v1 archive root', b['holds'],
+                  [{'class': 'DERIVED', 'what': ', '.join(f'{k} {v}' for k, v in sorted(b.items()) if k != 'holds')}], ['V-DC2']))
+    y = V['coverage']
+    out.append(ch('D2-36', f"the coverage map tiles 0..tip ({y['tiles']} tiles) without gap or overlap; every done cell names a pinned record",
+                  'own sort of the tiles, own contiguity check, own count of the cell states, manifest input pins', y['holds'],
+                  [{'class': 'DERIVED', 'what': ', '.join(f'{k} {v}' for k, v in sorted(y.items()) if k != 'holds')}], ALL_V))
+    z = V['b110']
+    out.append(ch('D2-37', f"B110: SC payouts over the held archive range are {z['claimed_payout']} atomic (exact) and the {z['claimed_below_txs']} txs below have the lower bound {z['claimed_lower']}",
+                  'own join of raw/r36/sc_blocks_archive.jsonl with the own SC tx list; own conservation sum from the raw rows and balances', z['holds'],
+                  [{'class': 'DERIVED', 'what': ', '.join(f'{k} {v}' for k, v in sorted(z.items()) if k != 'holds')}], ['V2-FEES']))
+    h = V['hf3']
+    out.append(ch('D2-38', f"B213: the HF3 overlay grades {h['claimed'].get('E1')} E1 + {h['claimed'].get('E2')} E2 = 75; groups and carriers unchanged",
+                  'own regrade from v1 hf3.json, v1 decode (ref heights) and raw/r36/hf3_checks.jsonl; run E end root == our treehash', h['holds'],
+                  [{'class': 'DERIVED', 'what': ', '.join(f'{k} {v}' for k, v in sorted(h.items()) if k not in ('holds', 'claimed'))}], ['V-DC2']))
+    w = V['b311']
+    out.append(ch('D2-39', f"B311: {w['claimed_failed']} failed installs in the window, destroyed deposit {w['claimed_destroyed']}",
+                  'own class count and own sum over raw/r36/install_rows.jsonl', w['holds'],
+                  [{'class': 'DERIVED', 'what': ', '.join(f'{k} {v}' for k, v in sorted(w.items()) if k != 'holds')}], ['V2-FEES']))
+    u = V['cursor']
+    out.append(ch('D2-40', f"B340: the census cursor is {u['claimed']} (never genesis), equal to the stage's next topo",
+                  'own done-prefix of the coverage tiles + 1 vs the stage progress and the claim', u['holds'],
+                  [{'class': 'DERIVED', 'what': ', '.join(f'{k} {v}' for k, v in sorted(u.items()) if k != 'holds')}], ALL_V))
+    return out
+
+
 def audit_row_classes(ds, chain, table, carriers):
     """R29 B107: the class of every walls.json row, replay_stops and every inclusions.json row, derived from the
     audit's OWN walk (the block's own tx list against the own HF3 parse) and own carrier census, never from the row's
@@ -889,6 +1039,8 @@ def fq_rest_equal(fq, base, q, qb):
     """D2-27's rest-equality: fq.json less FQ2 equals the base's (less the v5 FQ1 additions, fq_rest_v5), and FQ2 is
     the base's plus S-RT and its correction (q, qb: FQ2 with those taken out). v5 builds on r28d, whose FQ2 already
     carries S-RT and the correction, so v5's FQ2 must equal the base's whole. (equal, v5 changes or None). Pure."""
+    if 'schema_r30' in base:   # r36 (v6 on v5): the base already carries the v5 additions; v6 takes fq.json unchanged
+        return fq == base, None
     rest, v5c = fq_rest_v5(fq, base)
     fq2_equal = (fq.get('FQ2') == base.get('FQ2')) if v5c is not None else (q == qb)
     return rest == {k: v for k, v in base.items() if k != 'FQ2'} and fq2_equal, v5c
@@ -1311,6 +1463,7 @@ def build_challenges(R):
                       [{'class': 'DERIVED', 'what': f"walls equal {Y['wall_equal']}/{Y['wall_rows']} (unwalked {Y['wall_unwalked']}, differ {Y['wall_differ'][:5] or 'none'}); replay_stops equal {Y['stops_equal']}; inclusions equal {Y['inclusion_equal']}/{Y['inclusion_rows']} (own multi-block {Y['own_multi']}, rows == own {Y['rows_txids_eq_own_multi']}, own classes {Y['own_classes']}); file class equal {Y['file_class_equal']}; pending {Y['pending']}"}],
                       ALL_V))
     out += challenges_v5(R.get('v5'))
+    out += challenges_v6(R.get('v6'))
     return out
 
 
@@ -1390,6 +1543,7 @@ AFFECTS_ALWAYS = {
     'D2-28': ALL_V,                                       # r29 (B107): walls/inclusions row classes (G32 rows half)
     'D2-29': ['V2-DUP-BODY'], 'D2-30': ['V-DC2'], 'D2-31': ['V2-FEES'], 'D2-32': ['V2-DUP-BODY'],   # r30 (v5)
     'D2-33': ALL_V, 'D2-34': ['V-DC2'],
+    'D2-35': ['V-DC2'], 'D2-36': ALL_V, 'D2-37': ['V2-FEES'], 'D2-38': ['V-DC2'], 'D2-39': ['V2-FEES'], 'D2-40': ALL_V,   # r36 (v6)
 }
 
 

@@ -195,6 +195,7 @@ def stage_paused(state, changed):
 
 INFO_GATES = ('G34', 'G37')   # r30 (B235): gates whose ledger word INFO is a report (kit gate_tally counts it as passed); R35 D-53:
                               # G37 reaches INFO only with every VACUOUS tension carried by a child decision token (run_gates.py)
+INFO_GATES += ('G40',)        # R36 B373: G40 instrument freshness WATCH (one round lapsed) is a report; older FAILS
 
 
 def gate_tally(lines, state):

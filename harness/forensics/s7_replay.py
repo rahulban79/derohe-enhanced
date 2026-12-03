@@ -81,7 +81,14 @@ def main(argv=None):
     missing = [] if store else ['tier B store']
     if not arch:
         missing.append('archive copy')
-    if man.get('replay_tool') == 'harness/forensics/v5.py':  # r30: dataset v5 (v4.derive + the class/S0 files)
+    if man.get('replay_tool') == 'harness/forensics/v6.py':  # R36: dataset v6 (v5.derive + the raw/r36 files); before
+        # this branch a v6 dataset fell through to the v1 replay below, which looks for v1's raw/headerchain (pipeline run 11 S7)
+        import v6
+        s6 = Path(os.environ.get('FORENSICS_R28_STORE', v6.DEFAULT_STORE))
+        missing = ([] if (s6 / 'blobs').is_dir() else ['tier B store']) + ([] if v6.S0.DEFAULT_CHECKPOINT.exists() else ['S0 checkpoint'])
+        rep = v6.replay(ds, s6 if (s6 / 'blobs').is_dir() else None)
+        txt = v6.v2.dumps(rep)
+    elif man.get('replay_tool') == 'harness/forensics/v5.py':  # r30: dataset v5 (v4.derive + the class/S0 files)
         import v5
         s5 = Path(os.environ.get('FORENSICS_R28_STORE', Path.home() / 'derohe-persist/forensics_raw_r26'))
         missing = ([] if (s5 / 'blobs').is_dir() else ['tier B store']) + ([] if v5.S0.DEFAULT_CHECKPOINT.exists() else ['S0 checkpoint'])

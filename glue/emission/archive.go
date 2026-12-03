@@ -295,7 +295,7 @@ func (c *Cumulative) Add(r Report, err error) {
 	c.Blocks++
 	formula := FormulaSupply(r.Height) - SupplyBefore(r.Height) // r27: 0 at the genesis (was a wrap of h-1)
 	switch {
-	case err == nil && (r.Verdict == VerdictOK || r.Verdict == VerdictOKSC):
+	case err == nil && (r.Verdict == VerdictOK || r.Verdict == VerdictOKSC || r.Verdict == VerdictOKSCPartial): // r36 B33
 		c.Verified++
 		c.Observed = sat(c.Observed, r.BaseReward)
 		if r.Paid >= r.Fees {

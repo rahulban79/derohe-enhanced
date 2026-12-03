@@ -269,7 +269,7 @@ MUTATIONS = [  # (KAT, file key, old, new, what)
     ('V2', 'cycle', "(skip and (h, fl) in skip)", "False", 'the skip set is ignored'),
     ('V3', 'audit', "            if f'l{h}_{t}' not in v:", "            if True:", 'a Late mark is ignored'),
     ('V3', 'audit', "        if iv('inF') + iv('inS') != ", "        if False and iv('inF') + iv('inS') != ", 'the global provenance identity is not checked'),
-    ('V3', 'audit', "if prov['Ff'] + prov['Fs'] + prov['Fr'] - prov['Fp'] - claims - prov['Fo'] != iv(f'P{e}'):", "if False:", 'the epoch provenance identity is not checked'),
+    ('V3', 'audit', "if prov['Ff'] + prov['Fs'] + prov['Fr'] - prov['Fp'] - claims - prov['Fo'] - prov['Fz'] != iv(f'P{e}'):", "if False:", 'the epoch provenance identity is not checked'),
     ('V4', 'cycle', "pc = [h for h in pr if h // epochlen in ce]", "pc = pe", 'the census range is the current epoch only (BC-02)'),
     ('V5', 'cycle', "    if len(raw) > CHUNK_MAX:", "    if False:", 'a long block gets chunk arguments'),
     ('V6', 'status', "| {int(k[1:]) for k in sv if k[:1] == 'P' and k[1:].isdigit() and iv(sv[k])}", "", 'pots without a snapshot are left out'),

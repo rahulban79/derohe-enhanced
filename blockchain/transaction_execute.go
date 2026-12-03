@@ -358,7 +358,7 @@ func (chain *Blockchain) process_transaction_sc(cache map[crypto.Hash]*graviton.
 		if found {
 			gascompute, gasstorage, err = dvm.Execute_sc_function(w_sc_tree, w_sc_data_tree, scid, bl_height, bl_topoheight, bl_timestamp, blid, txhash, sc_parsed, entrypoint, 1, balance, signer, incoming_value, tx.SCDATA, tx.Fees(), chain.simulator)
 		} else {
-			logger.V(1).Error(nil, "SC not found", "scid", scid)
+			logger.V(1).Info("SC not found", "scid", scid, "path", "install") // r36 B157: logr Error ignores V; logging only (guard S1)
 			err = fmt.Errorf("SC not found %s", scid)
 		}
 
@@ -394,7 +394,7 @@ func (chain *Blockchain) process_transaction_sc(cache map[crypto.Hash]*graviton.
 		if found {
 			gascompute, gasstorage, err = dvm.Execute_sc_function(w_sc_tree, w_sc_data_tree, scid, bl_height, bl_topoheight, bl_timestamp, blid, txhash, sc_parsed, entrypoint, 1, balance, signer, incoming_value, tx.SCDATA, tx.Fees(), chain.simulator)
 		} else {
-			logger.V(1).Error(nil, "SC not found", "scid", scid)
+			logger.V(1).Info("SC not found", "scid", scid, "path", "call") // r36 B157: logr Error ignores V; logging only (guard S1)
 			err = fmt.Errorf("SC not found %s", scid)
 		}
 

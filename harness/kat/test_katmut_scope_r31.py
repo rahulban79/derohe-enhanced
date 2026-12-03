@@ -20,6 +20,10 @@ coupling check stays valid because a KAT that never enters F runs identical code
   KS7 (B272-W1) Workspace: one clone; restore() undoes a changed, removed and new file and a new / removed directory
   KS8 (B272-W1) end to end on a toy KAT file running a tool as a SUBPROCESS: a correct declaration gives the full run's
       verdicts with fewer KAT runs; a wrong one fails its canary and falls back to full
+  KS9 (R36 GT-B110) Reach: a KAT that only calls gets its trace; importing a traced file is not a data read; reading
+      it as text makes that file unknown (None); starting a process or a thread makes the KAT unknown (always runs);
+      nothing is recorded after exit; mutation_def maps a def / decorator header, module level and non-Python to None;
+      reach_report names both
 
   python3 -I harness/kat/test_katmut_scope_r31.py      # KATs, then the mutations; exit 0 · 3 KAT failed · 4 mutation missed
 """
@@ -272,12 +276,61 @@ def kat_ks8(over):
     return not bad, '; '.join(bad) or f'verdicts equal; KAT runs {ran_good}/{ran_full}; a wrong declaration falls back'
 
 
+def kat_ks9(over):
+    """R36 GT-B110: Reach widens the call trace by the reaches it cannot see; mutation_def; reach_report"""
+    import subprocess, threading
+    K = load(over)
+    bad = []
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / 'toy.py'
+        m = toy_mod(p)
+        with K.Reach({'toy': p}) as r1:                  # calls only
+            m.f(1)
+        p2 = Path(d) / 'toy2.py'                         # never imported: its source (not a .pyc) is opened
+        p2.write_text(TOY)
+        spec = importlib.util.spec_from_file_location(f'toy_{uuid.uuid4().hex[:6]}', str(p2))
+        m2 = importlib.util.module_from_spec(spec)
+        with K.Reach({'toy': p2}) as r2:                 # importing the file is not reading it as data
+            spec.loader.exec_module(m2)
+            m2.h(1)
+        with K.Reach({'toy': p}) as r3:                  # reads the source as data
+            Path(p).read_text()
+            m.g(1)
+        with K.Reach({'toy': p}) as r4:                  # starts a process
+            subprocess.run([sys.executable, '-I', '-c', 'pass'], check=True, timeout=60)
+        with K.Reach({'toy': p}) as r5:                  # starts a thread (sys.setprofile does not follow it)
+            th = threading.Thread(target=m.h, args=(1,))
+            th.start()
+            th.join()
+        subprocess.run([sys.executable, '-I', '-c', 'pass'], check=True, timeout=60)   # after exit: recorded nowhere
+        Path(p).read_text()
+        got = (r1.deps(), r2.deps(), r3.deps(), r4.deps(), r5.deps())
+        want = ({'toy': {'f', 'g'}}, {'toy': {'deco', 'C', 'h'}}, {'toy': None}, None, None)   # import runs deco and C's body
+        if got != want:
+            bad.append(f'deps {got}')
+        if r1.spawned or r1.read or r2.read:
+            bad.append(f'after exit: spawned {r1.spawned} read {r1.read} / {r2.read}')
+    md = (K.mutation_def(TOY, 'def f(x):'), K.mutation_def(TOY, '@deco'), K.mutation_def(TOY, 'return y * 2'),
+          K.mutation_def(TOY, 'LIMIT = 3'), K.mutation_def('if [ -f x ]; then\n  echo "a"\nfi\n', 'echo "a"'), K.mutation_def('x = 1\n', 'zz'))
+    if md != (None, None, 'g', None, None, None):
+        bad.append(f'mutation_def {md}')
+    rep = K.reach_report({'A': None, 'B': {'x': None, 'y': {'f'}}, 'C': {'x': {'g'}}})
+    if rep != "scope reach: always run (process / thread) ['A'] · read as data {'B': ['x']}":
+        bad.append(f'report {rep!r}')
+    return not bad, '; '.join(bad) or 'calls / import / data read / process / thread told apart; headers scope all'
+
+
 KATS = [('KS1', kat_ks1), ('KS2', kat_ks2), ('KS3', kat_ks3), ('KS4', kat_ks4), ('KS5', kat_ks5),
-        ('KS6', kat_ks6), ('KS7', kat_ks7), ('KS8', kat_ks8)]
+        ('KS6', kat_ks6), ('KS7', kat_ks7), ('KS8', kat_ks8), ('KS9', kat_ks9)]
 # KS5 is the end-to-end proof (it uses every helper); def_at is shared by enclosing_def and the Tracer
 OWNERS = {'B252d where': ['KS1', 'KS2', 'KS5'], 'B252d trace': ['KS2', 'KS5'], 'B252d scope': ['KS3', 'KS5'], 'B252d closure': ['KS4'],
           # r31 B272-W1: KS8 is the end-to-end proof of the file-level helpers (it uses each of them)
-          'B272 file-scope': ['KS6', 'KS8'], 'B272 canary': ['KS6', 'KS8'], 'B272 workspace': ['KS7', 'KS8']}
+          'B272 file-scope': ['KS6', 'KS8'], 'B272 canary': ['KS6', 'KS8'], 'B272 workspace': ['KS7', 'KS8'],
+          # R36 GT-B110: Reach (the call trace widened by process / thread starts and data reads), mutation_def;
+          # Reach IS a Tracer (subclass), so KS9 also owns the trace defects and def_at (as KS2 / KS5 do)
+          'R36 reach': ['KS9']}
+OWNERS['B252d where'] = OWNERS['B252d where'] + ['KS9']
+OWNERS['B252d trace'] = OWNERS['B252d trace'] + ['KS9']
 MUTATIONS = [   # (file key, find, replace, why — the first two words name the defect, see OWNERS)
     ('km', "    return next((nm for nm, a, b in defs if a <= line <= b), None)", "    return next((nm for nm, a, b in defs if a < line <= b), None)",
      'B252d where: a find on the def line is module level'),
@@ -308,6 +361,21 @@ MUTATIONS = [   # (file key, find, replace, why — the first two words name the
      'B272 workspace: a new file survives the restore'),
     ('km', "        for rel in sorted(self.dirs - dirs, key=len):\n            _os.makedirs(self.path(rel), exist_ok=True)\n            n += 1\n", "",
      'B272 workspace: a removed directory is not put back'),
+    # R36 GT-B110
+    ('km', "            if k is not None and k not in r.read and not _from_import(_sys._getframe(1)):",
+     "            if k is not None and k not in r.read:", 'R36 reach: importing a file counts as reading it as data'),
+    ('km', "SPAWN_EVENTS = ('subprocess.Popen', '_posixsubprocess.fork_exec', ", "SPAWN_EVENTS = (",
+     'R36 reach: a subprocess is not seen'),
+    ('km', " '_thread.start_new_thread', '_thread.start_joinable_thread')", ")", 'R36 reach: a thread is not seen'),
+    ('km', "        if self.spawned:\n            return None\n", "", 'R36 reach: a KAT that spawned a process is scoped by its trace'),
+    ('km', "        return {k: (None if k in self.read else set(v)) for k, v in self.called.items()}",
+     "        return {k: set(v) for k, v in self.called.items()}", 'R36 reach: a file read as data is scoped by the trace'),
+    ('km', "        if self in _REACH:\n            _REACH.remove(self)\n", "", 'R36 reach: a closed Reach keeps recording'),
+    ('km', "    if _re_header.search(find):\n        return None\n", "", 'R36 reach: a def-header mutation is scoped to its def'),
+    ('km', "    except (SyntaxError, ValueError):                 # not Python (a JSON record, a shell script): every KAT re-runs\n        return None",
+     "    except (SyntaxError, ValueError):                 # not Python (a JSON record, a shell script): every KAT re-runs\n        return ''",
+     'R36 reach: a non-Python mutation is scoped to no def'),
+    ('km', "    data = {k: v for k, v in data.items() if v}", "", 'R36 reach: the report lists KATs that read nothing'),
 ]
 
 

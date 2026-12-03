@@ -1,0 +1,11 @@
+#!/bin/sh
+# R36 B375 (HT-12): block a push whose published files carry a leak (harness/hooks/privacy_scan.py range).
+# stdin: <local ref> <local sha> <remote ref> <remote sha> per ref (githooks(5)).
+top="$(git rev-parse --show-toplevel)"
+zero=0000000000000000000000000000000000000000
+while read -r lref lsha rref rsha; do
+  [ "$lsha" = "$zero" ] && continue
+  if [ "$rsha" = "$zero" ]; then base="$(git hash-object -t tree /dev/null)"; else base="$rsha"; fi
+  python3 -I "$top/harness/hooks/privacy_scan.py" range "$base" "$lsha" || exit 1
+done
+exit 0

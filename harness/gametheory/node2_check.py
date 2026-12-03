@@ -11,6 +11,13 @@ The bootstrap that worked on mainnet (2026-11-20, measured: fastsync start 09:34
   R2 node 1's operator hands over K peers with `ban <ip> 86400` in node 1's console (node 1 drops each within 5 s,
      connection_pool.go); node 1 keeps the rest (measured 37 -> 31 peers, still at the tip)
   R3 node 2 starts with --fastsync and exactly those K peers as exclusive nodes; it connects within seconds
+  R1b node 3 (R36 GT-B105, the user's 2026-11-28 decision): the same recipe on a STOCK UPSTREAM derod (build
+     diversity) with its own hand-over peers; rpc/p2p/getwork ports (50102 / 51011 / 50100), P2P and getwork off;
+     checked with --role node3 (default RPC 127.0.0.1:50102, its own records gt_node3_mainnet[_<ts>].json). A stock
+     derod serves no DERO.GetPeerInfo, so A5 / A8 read node 3's peers from its --add-exclusive-node list (its
+     launchd plist, read-only: a node started with exclusive nodes connects to those only, p2p/controller.go) and its
+     ban count from its own ban_list.json; `independence.source` names which was used. The prepared files and the
+     user's commands live outside the repository (node3/USER_STEPS.md under the persist directory)
   R4 undo (R35 GT-B155, the launchd era: node 2 runs as the LaunchAgent io.dero.derod.node2 with KeepAlive and stdin
      /dev/null, so it has NO console and `exit` cannot be typed; a kill is restarted by launchd):
        stop     launchctl bootout gui/$(id -u)/io.dero.derod.node2        (SIGTERM, ExitTimeOut, saves peers/bans)
@@ -23,6 +30,17 @@ The bootstrap that worked on mainnet (2026-11-20, measured: fastsync start 09:34
      Every launchctl command here is a USER action (tools/launchd-derod/README.md, section "Node 2"); this tool only
      reads RPC and node 1's ban_list.json.
 No address of any kind is written by this tool or its record: counts only (peer IPs never leave the nodes).
+
+  launchd (R36 GT-B155, the round-open check; read-only: `launchctl print gui/<uid>/<label>` and `launchctl
+  print-disabled gui/<uid>` are the only launchctl verbs it runs, it never bootstraps, boots out, kicks or edits):
+    L1 node2_running   the node-2 job io.dero.derod.node2 is loaded and its state is running
+    L2 node2_plist     its plist path lies in ~/Library/LaunchAgents (WARN otherwise: launchd loads LaunchAgents at
+                       login, so a plist bootstrapped from elsewhere is gone after a logout; moving it is a user action)
+    L3 node2_console   stdin path /dev/null (no console under KeepAlive: undo is bootout, never `exit`)
+    L4 miner_disabled  while the current round's miner track is paused (harness/round.json tracks.miner),
+                       io.dero.miner is disabled in launchd's override database (its plist keeps RunAtLoad true)
+  python3 -I harness/gametheory/node2_check.py --launchd    exit 0 PASS (warnings allowed) · 4 a check failed · 2 launchctl
+  unreadable. It prints states and verdicts only (no path, no argv) and a PUSH-NOTIFY line for each user action.
 
   check (read-only RPC on both nodes; JSON-RPC with Content-Type application/json):
     A1 at_tip       node 2's tip block is younger than TIP_AGE_MAX s and its height within 2 of node 1's; R35 GT-B128:
@@ -52,6 +70,12 @@ No address of any kind is written by this tool or its record: counts only (peer 
                     exact-host and CIDR entries); the live GetPeerInfo bans decide A8 and the file decides only when
                     the node served no ban list. A WARN or FAIL prints a PUSH-NOTIFY line naming the renewal file
                     (private/r35_renew_handover_bans.txt under the persist directory; addresses never leave it)
+    A9 own_port     R36 B365 (parent R35-B30): each configured RPC port answers DERO.GetInfo itself, on the expected
+                    network (mainnet), and the two ports are two nodes: their identities (started_at bucket, prunedheight,
+                    version) differ. A derod whose bad --rpc-bind fell back to the default port (fixed in R35 lifecycle,
+                    0fdc3fce) would answer on the other node's port: both identities equal -> FAIL; a port that does not
+                    answer -> FAIL. GetInfo carries no node-tag (rpc/daemon_rpc.go GetInfo_Result; the tag is a p2p
+                    handshake field and private, privkit ARGV_PRIVATE_FLAGS), so the identity is the GetInfo provenance
   R35 GT-B130: the record also carries `nodes` (role, RPC port, version, started_at, prunedheight per node: the node
   provenance of every two-node record) and every RPC read is paced (MIN_INTERVAL_S: <= 16 requests per second)
 
@@ -72,6 +96,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 REC = 'harness/runtime/gt_node2_mainnet.json'
 REC_SERIES = 'harness/runtime/gt_node2_mainnet_{ts}.json'     # R35 GT-B128: one record per run, never overwritten
+# R36 GT-B105: the checked node's role -> default RPC, its ports (rpc, p2p, getwork; P2P and getwork are off on both),
+# its records, and where a stock node's exclusive peers / own bans are read (paths under the home directory, built at
+# run time; never written into a record)
+ROLES = {'node2': {'rpc': '127.0.0.1:20102', 'ports': (20102, 21011, 20100), 'rec': REC, 'series': REC_SERIES,
+                   'dir': ('derohe-persist', 'node2'), 'label': 'io.dero.derod.node2'},
+         'node3': {'rpc': '127.0.0.1:50102', 'ports': (50102, 51011, 50100), 'rec': 'harness/runtime/gt_node3_mainnet.json',
+                   'series': 'harness/runtime/gt_node3_mainnet_{ts}.json', 'dir': ('derohe-persist', 'node3'),
+                   'label': 'io.dero.derod.node3'}}
+STOCK_SOURCE = 'exclusive-list (stock build: no DERO.GetPeerInfo)'
 PINNED_N = 3            # R35 GT-B128 A3: tree hash pinned topoheights
 PINNED_STEP = 50
 HANDOVER_WARN_S = 48 * 3600   # R35 GT-B128 A8
@@ -134,6 +167,52 @@ def independence(peers_1, peers_2, bans_2):
     h2 = {host_of(p) for p in peers_2 or []}
     return {'n2_peers': len(h2), 'main_peers': len(h1), 'overlap': len(h1 & h2),
             'n2_local_peers': sum(1 for h in h2 if is_local(h)), 'n2_bans': int(bans_2 or 0)}
+
+
+def exclusive_hosts(plist_text):
+    """R36 GT-B105: the hosts of a launchd plist's --add-exclusive-node=<host:port> arguments (in memory only). Pure."""
+    return sorted({host_of(m) for m in re.findall(r'--add-exclusive-node=([^<\s"]+)', str(plist_text or ''))})
+
+
+def independence_stock(peers_1, excl_hosts, info_2, bans_2):
+    """R36 GT-B105 A5 for a node that serves no GetPeerInfo (a stock build): its peers are its exclusive list, so the
+    overlap is node 1's live peer hosts against that list; n2_peers is what the node itself reports connected (GetInfo
+    in + out, 0 when it reports none) and never more than the list allows. Counts only. Pure."""
+    h1 = {host_of(p) for p in peers_1 or []}
+    ex = set(excl_hosts or [])
+    i = info_2 or {}
+    conn = int(i.get('incoming_connections_count') or 0) + int(i.get('outgoing_connections_count') or 0)
+    return {'n2_peers': min(conn, len(ex)), 'main_peers': len(h1), 'overlap': len(h1 & ex),
+            'n2_local_peers': sum(1 for h in ex if is_local(h)), 'n2_bans': int(bans_2 or 0),
+            'exclusive': len(ex), 'source': STOCK_SOURCE}
+
+
+def role_files(role, home=None):
+    """R36 GT-B105: (plist candidates, own ban_list.json) of a role, under the home directory. Pure."""
+    home = Path(home or Path.home())
+    r = ROLES[role]
+    d = home.joinpath(*r['dir'])
+    return [home / 'Library' / 'LaunchAgents' / f"{r['label']}.plist", d / f"{r['label']}.plist"], \
+        d / 'data' / 'mainnet' / 'ban_list.json'
+
+
+def stock_peer_view(role, home=None):
+    """R36 GT-B105: (exclusive hosts, own ban count) read from the role's plist (the installed LaunchAgents copy first)
+    and its own ban_list.json; ([], 0) when unreadable (A5 then fails: no evidence is never a pass)."""
+    plists, bans = role_files(role, home)
+    ex = []
+    for pl in plists:
+        try:
+            ex = exclusive_hosts(pl.read_text())
+        except OSError:
+            continue
+        if ex:
+            break
+    try:
+        nb = len(json.loads(bans.read_text()))
+    except (OSError, ValueError, TypeError):
+        nb = 0
+    return ex, nb
 
 
 MAX_TIP_AGE = 180.0      # tools/nodehealth --max-tip-age default (10 block times)
@@ -234,6 +313,11 @@ def verdict(rec, same_node=None):
             c['A7_health'] = c['A7_health'] and hm.get('healthy') is True and not hm.get('problems')
     if 'handover' in rec:                     # R35 GT-B128 A8
         c['A8_handover'] = handover_ok(rec.get('handover'))[0]
+    if 'own_port' in rec:                     # R36 B365 A9 (re-derived from the per-node fields, never its own ok)
+        op = rec.get('own_port') or {}
+        ns = op.get('nodes') or []
+        c['A9_own_port'] = (len(ns) == 2 and all(n.get('answered') is True and n.get('network_ok') is True
+                                                 and n.get('endpoint') == 'own' for n in ns) and op.get('distinct') is True)
     return all(c.values()), c
 
 
@@ -296,6 +380,41 @@ def node_provenance(role, hp, info):
             'prunedheight': int(i.get('prunedheight') or 0), 'topoheight': int(i.get('topoheight') or 0)}
 
 
+EXPECT_NETWORK = 'mainnet'      # R36 B365 A9
+
+
+def i_own(reads, hp):
+    """R36 B365 A9: hp is read by exactly one role (a configuration naming one port twice is 'shared'). Pure."""
+    return sum(1 for _, h, _ in reads if str(h) == str(hp)) == 1
+
+
+def net_matches(info, expect_network=EXPECT_NETWORK):
+    """R36 B365 A9: derod's GetInfo leaves `network` EMPTY on mainnet (cmd/derod/rpc/rpc_dero_getinfo.go sets it only to
+    "Simulator", and `testnet` true off mainnet), so mainnet = testnet not true and network '' or 'mainnet'; any other
+    expectation compares the name. Pure."""
+    name = str(info.get('network') or '').lower()
+    if expect_network.lower() == 'mainnet':
+        return info.get('testnet') is not True and name in ('', 'mainnet')
+    return name == expect_network.lower()
+
+
+def own_ports(reads, expect_network=EXPECT_NETWORK):
+    """R36 B365 A9: reads = [(role, host:port, GetInfo result or None)] -> {nodes: [{role, rpc_port, answered,
+    network_ok}], distinct, ok}. Two roles must answer on their own ports, on expect_network, with different identities
+    (node_provenance started_at / prunedheight / version). Counts and ports only. Pure."""
+    nodes, ids = [], []
+    for role, hp, info in reads:
+        pv = node_provenance(role, hp, info) if isinstance(info, dict) else {'role': role, 'rpc_port': None}
+        ans = isinstance(info, dict) and bool(info.get('version'))
+        net = net_matches(info, expect_network) if ans else False
+        nodes.append({'role': role, 'rpc_port': node_provenance(role, hp, {})['rpc_port'], 'answered': ans, 'network_ok': net,
+                      'endpoint': 'own' if i_own(reads, hp) else 'shared'})
+        ids.append((pv.get('started_at'), pv.get('prunedheight'), pv.get('version')) if ans else None)
+    distinct = (len(ids) == 2 and None not in ids and ids[0] != ids[1] and len({str(hp) for _, hp, _ in reads}) == 2)
+    ok = len(nodes) == 2 and all(n['answered'] and n['network_ok'] for n in nodes) and distinct
+    return {'nodes': nodes, 'distinct': distinct, 'ok': ok}
+
+
 def handover_ok(ho):
     """(ok, warning or None) of A8: FAIL when node 1 holds no ban on node 2's peers (expired), WARN < 48 h. R35
     GT-B130: when node 1 served no live ban list (`live` False), the saved file decides. Pure."""
@@ -312,6 +431,7 @@ def handover_ok(ho):
 # ------------------------------------------------------------------ live, read-only
 _LAST = [0.0]
 BANLIST = [None]              # R35 GT-B130: node 1's saved ban map for live() (main reads --ban-list into it)
+ROLE = ['node2']              # R36 GT-B105: the checked node's role for live() (main sets it from --role)
 
 
 def _pace():
@@ -385,10 +505,13 @@ def fork_ref_of(main, n2):
             'same_block': bool(a.get('hash')) and a.get('hash') == b.get('hash')}
 
 
-def live(main, n2, scids, sample=300, now=None, health_of=None, banlist=None):
+def live(main, n2, scids, sample=300, now=None, health_of=None, banlist=None, role=None, stock_view=None):
     """the record of A1..A6 (A7 too when health_of is given: health_of(now) -> the health() block of node 2); banlist:
-    node 1's saved ban map (read_banlist) for A8's `file` block (R35 GT-B130; default BANLIST[0], which main sets)"""
+    node 1's saved ban map (read_banlist) for A8's `file` block (R35 GT-B130; default BANLIST[0], which main sets).
+    R36 GT-B105: role names the checked node (node2 / node3); a node that serves no GetPeerInfo (stock) is read through
+    stock_view() -> (exclusive hosts, own ban count) (default stock_peer_view(role))"""
     banlist = banlist if banlist is not None else BANLIST[0]
+    role = role or ROLE[0]
     i1, i2 = rpc(main, 'DERO.GetInfo'), rpc(n2, 'DERO.GetInfo')
     now = int(now or time.time())
     tip2 = header(n2, int(i2['topoheight'])) or {}
@@ -404,9 +527,16 @@ def live(main, n2, scids, sample=300, now=None, health_of=None, banlist=None):
     # reads is not a difference
     p = {'code': True, 'variables': True, 'topoheight': int(top)}
     sc = sc_agree([(rpc(main, 'DERO.GetSC', dict(p, scid=s)), rpc(n2, 'DERO.GetSC', dict(p, scid=s))) for s in scids])
-    pi1, pi2 = rpc(main, 'DERO.GetPeerInfo') or {}, rpc(n2, 'DERO.GetPeerInfo') or {}
-    ind = independence([x.get('address') for x in pi1.get('peers') or []],
-                       [x.get('address') for x in pi2.get('peers') or []], pi2.get('ban_count'))
+    pi1, pi2 = rpc(main, 'DERO.GetPeerInfo') or {}, rpc(n2, 'DERO.GetPeerInfo')
+    if isinstance(pi2, dict):
+        peers2 = [x.get('address') for x in pi2.get('peers') or []]
+        ind = dict(independence([x.get('address') for x in pi1.get('peers') or []], peers2, pi2.get('ban_count')),
+                   source='GetPeerInfo')
+    else:                                     # R36 GT-B105: a stock build serves no GetPeerInfo
+        ex, nb = (stock_view or (lambda: stock_peer_view(role)))()
+        peers2 = list(ex)
+        ind = independence_stock([x.get('address') for x in pi1.get('peers') or []], ex, i2, nb)
+        pi2 = {}
     AT = _audit_tasks()
     up = max(0, top - SETTLE)
     fps = {k: AT.node_fingerprint(AT.RI.Rpc(url=f'http://{hp}/json_rpc'), up, now=now) for k, hp in (('main', main), ('n2', n2))}
@@ -418,11 +548,12 @@ def live(main, n2, scids, sample=300, now=None, health_of=None, banlist=None):
            'tree': tree,
            'sc': dict(sc, read_at_topoheight=int(top), list_sha256_12=__import__('hashlib').sha256('\n'.join(scids).encode()).hexdigest()[:12]),
            'independence': ind,
-           'handover': dict(handover(pi1.get('bans'), [x.get('address') for x in pi2.get('peers') or []]),
+           'handover': dict(handover(pi1.get('bans'), peers2),
                             live=isinstance(pi1.get('bans'), list),
-                            file=(handover_file(banlist, [x.get('address') for x in pi2.get('peers') or []], now)
-                                  if banlist is not None else None)),
-           'nodes': [node_provenance('node1', main, i1), node_provenance('node2', n2, i2)],
+                            file=(handover_file(banlist, peers2, now) if banlist is not None else None)),
+           'role': role,                                                            # R36 GT-B105
+           'nodes': [node_provenance('node1', main, i1), node_provenance(role, n2, i2)],
+           'own_port': own_ports([('node1', main, i1), (role, n2, i2)]),          # R36 B365 A9
            'fingerprints': {k: {'ident': {kk: v['ident'][kk] for kk in ('started_at', 'prunedheight', 'network')},
                                 'chain': {'hash_at_upto': v['chain']['hash_at_upto']}} for k, v in fps.items()}}
     if health_of is not None:                 # R34 GT-B94 A7
@@ -488,10 +619,96 @@ def read_scids(path, root=ROOT):
     return sorted(set(out))
 
 
+NODE2_LABEL = 'io.dero.derod.node2'
+MINER_LABEL = 'io.dero.miner'
+
+
+def _launchd_field(text, key):
+    m = re.search(r'^\t' + re.escape(key) + r' = (.*)$', text or '', re.M)
+    return m.group(1).strip() if m else None
+
+
+def miner_track(root=ROOT):
+    """the current round's miner track ('paused' / 'active' / None) from harness/round.json. Reads one file."""
+    try:
+        reg = json.loads((Path(root) / 'harness/round.json').read_text())
+        cur = reg.get('current')
+        return next((r.get('tracks') or {} for r in reg.get('rounds') or [] if r.get('id') == cur), {}).get('miner')
+    except (OSError, ValueError):
+        return None
+
+
+def launchd_check(print_n2, print_disabled, home, miner='paused'):
+    """R36 GT-B155 L1..L4 over the text of `launchctl print gui/<uid>/io.dero.derod.node2` (None: the service is not
+    loaded) and `launchctl print-disabled gui/<uid>`. Returns {'checks', 'warnings', 'actions', 'ok'}: states and
+    verdicts only, never a path. Pure."""
+    checks, warns, actions = {}, [], []
+    state = _launchd_field(print_n2, 'state') if print_n2 else None
+    checks['node2_running'] = state == 'running'
+    if not checks['node2_running']:
+        actions.append(f'node 2 is not running under launchd ({state or "not loaded"}): the user bootstraps '
+                       f'{NODE2_LABEL} (node2_check R4 start)')
+    path = _launchd_field(print_n2, 'path') if print_n2 else None
+    la = str(Path(home) / 'Library' / 'LaunchAgents') + '/'
+    in_la = bool(path) and path.startswith(la) and '/' not in path[len(la):]
+    checks['node2_plist'] = True                     # a WARN, not a failure
+    if print_n2 and not in_la:
+        warns.append('node2_plist: the loaded plist is outside ~/Library/LaunchAgents (not reloaded after a logout)')
+        actions.append(f'move the {NODE2_LABEL} plist into ~/Library/LaunchAgents, then bootout + bootstrap it from there')
+    stdin = _launchd_field(print_n2, 'stdin path') if print_n2 else None
+    checks['node2_console'] = (stdin == '/dev/null') if print_n2 else False
+    disabled = re.search(r'"' + re.escape(MINER_LABEL) + r'"\s*=>\s*(disabled|enabled|true|false)', print_disabled or '')
+    miner_off = bool(disabled) and disabled.group(1) in ('disabled', 'true')
+    if miner == 'paused':
+        checks['miner_disabled'] = miner_off
+        if not miner_off:
+            actions.append(f'the miner track is paused but {MINER_LABEL} is not disabled in launchd: the user runs '
+                           f'launchctl disable gui/<uid>/{MINER_LABEL}')
+    else:
+        checks['miner_disabled'] = True
+    return {'checks': checks, 'warnings': warns, 'actions': actions, 'ok': all(checks.values()),
+            'miner_track': miner, 'node2_state': state or 'not loaded', 'node2_plist_in_launchagents': in_la}
+
+
+def launchctl_read(argv, run=None):
+    """(rc, text) of one read-only launchctl verb (print / print-disabled only)."""
+    if len(argv) < 2 or argv[0] != 'launchctl' or argv[1] not in ('print', 'print-disabled'):
+        raise ValueError('refused: only launchctl print / print-disabled are run')
+    import subprocess
+    run = run or (lambda a: subprocess.run(a, capture_output=True, text=True, timeout=30))
+    p = run(argv)
+    return p.returncode, (p.stdout or '') + (p.stderr or '')
+
+
+def launchd_main(run=None, home=None, uid=None, root=ROOT):
+    uid = os.getuid() if uid is None else uid
+    home = home or str(Path.home())
+    try:
+        rc_d, dis = launchctl_read(['launchctl', 'print-disabled', f'gui/{uid}'], run)
+        rc_n, n2 = launchctl_read(['launchctl', 'print', f'gui/{uid}/{NODE2_LABEL}'], run)
+    except Exception as e:  # noqa: BLE001 — unreadable is exit 2, never a pass
+        print(f'node2_check --launchd: launchctl unreadable: {type(e).__name__}')
+        return 2
+    if rc_d != 0:
+        print('node2_check --launchd: launchctl print-disabled failed')
+        return 2
+    res = launchd_check(n2 if rc_n == 0 else None, dis, home, miner_track(root))
+    print(json.dumps({k: res[k] for k in ('ok', 'checks', 'warnings', 'miner_track', 'node2_state',
+                                          'node2_plist_in_launchagents')}))
+    for a in res['actions']:
+        print(f'PUSH-NOTIFY: node2_check launchd: {a}')
+    return 0 if res['ok'] else 4
+
+
 def main(argv):
+    if '--launchd' in argv:                  # R36 GT-B155: the read-only round-open launchd check (needs no --scids)
+        return launchd_main()
     ap = argparse.ArgumentParser()
     ap.add_argument('--main', default='127.0.0.1:10102')
+    ap.add_argument('--role', choices=sorted(ROLES), default='node2', help='R36 GT-B105: the node checked against node 1 '
+                    '(node3: the stock-upstream third node, RPC 50102, its own records)')
     ap.add_argument('--n2', default='127.0.0.1:20102')
+    # R36 GT-B105: without an explicit --n2, --role node3 reads node 3's port (ROLES); sync_mirror reads the line above
     ap.add_argument('--scids', required=True, help='file OUTSIDE the repository: one 64-hex SCID per line (# comments); '
                     'written by the caller, e.g. supply_lock.py --live --export-scids FILE')
     ap.add_argument('--write', action='store_true', help=f'write {REC} through the record outbox')
@@ -501,6 +718,9 @@ def main(argv):
     ap.add_argument('--ban-list', default=None, help="R35 GT-B130: node 1's ban_list.json (read-only; default "
                     '<home>/dero-data/mainnet/ban_list.json or env DERO_NODE1_BANLIST)')
     a = ap.parse_args(argv)
+    if not any(x == '--n2' or x.startswith('--n2=') for x in argv):
+        a.n2 = ROLES[a.role]['rpc']
+    ROLE[0] = a.role
     BANLIST[0] = read_banlist(banlist_path(a.ban_list))      # R35 GT-B130: live() reads it for A8's `file` block
     try:
         scids = read_scids(a.scids)
@@ -514,7 +734,7 @@ def main(argv):
         print(f'node2_check: cannot read a node: {type(e).__name__}')
         return 2
     print(json.dumps({k: rec[k] for k in ('ok', 'checks', 'warnings', 'headers', 'tree', 'sc', 'independence', 'handover', 'tip',
-                                          'health', 'health_main', 'nodes') if k in rec}))
+                                          'health', 'health_main', 'nodes', 'own_port', 'role') if k in rec}))
     ok8, w8 = handover_ok(rec.get('handover'))
     if w8 or not ok8:                         # R35 GT-B130: the main session forwards this line (PushNotification)
         print(f"PUSH-NOTIFY: node2_check A8 {'WARN ' + w8 if ok8 else 'FAIL: node 1 holds no hand-over ban (expired)'}; "
@@ -524,8 +744,9 @@ def main(argv):
         import gtlib
         text = json.dumps(rec, indent=1, sort_keys=True) + '\n'
         ts = time.strftime('%Y%m%dT%H%M%S', time.strptime(rec['measured_at'][:19], '%Y-%m-%dT%H:%M:%S'))
-        print('wrote', gtlib.write_record(REC_SERIES.format(ts=ts), text))      # R35 GT-B128: the series G39 reads
-        print('wrote', gtlib.write_record(REC, text))
+        r = ROLES[a.role]                     # R36 GT-B105: node 3 never overwrites node 2's records (G39 reads node 2's)
+        print('wrote', gtlib.write_record(r['series'].format(ts=ts), text))      # R35 GT-B128: the series G39 reads
+        print('wrote', gtlib.write_record(r['rec'], text))
     return 0 if rec['ok'] else 4
 
 

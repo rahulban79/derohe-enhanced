@@ -5,6 +5,7 @@ package main
 
 import (
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -54,8 +55,9 @@ func TestR35DerodExitSignalsSIGHUP(t *testing.T) {
 	if nohup := derod_exit_signals(func(s os.Signal) bool { return s == syscall.SIGHUP }); has(nohup, syscall.SIGHUP) || !has(nohup, syscall.SIGTERM) {
 		t.Fatalf("nohup: %v (a Notify(SIGHUP) would undo nohup's SIG_IGN)", nohup)
 	}
-	if !has(exit_signals, syscall.SIGHUP) { // go test does not ignore SIGHUP
-		t.Fatalf("exit_signals %v: no SIGHUP", exit_signals)
+	// R36 (pipeline_20261128T180445, run under nohup): the rule depends on the start disposition this process inherited
+	if want := !signal.Ignored(syscall.SIGHUP); has(exit_signals, syscall.SIGHUP) != want {
+		t.Fatalf("exit_signals %v: SIGHUP present %v, want %v (SIGHUP ignored at start: %v)", exit_signals, !want, want, !want)
 	}
 	if !strings.Contains(r35_main_src(t), "var exit_signals = derod_exit_signals(signal.Ignored)\n") {
 		t.Fatal("main.go exit_signals is not derod_exit_signals(signal.Ignored)")

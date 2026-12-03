@@ -704,7 +704,35 @@ def build_v2(F):
             F.add(f"dt:{fx['id']}:kind", DT, fx.get('kind', 'pending'), f"fixes[{fx['id']}].kind", 'record')
             F.add(f"dt:{fx['id']}:title", DT, fx.get('title', 'pending'), f"fixes[{fx['id']}].title", 'record')
             F.add(f"dt:{fx['id']}:status", DT, fx.get('status', 'pending'), f"fixes[{fx['id']}].status", 'record')
+    coverage_facts(F)
     return F
+
+
+COV = 'derived/coverage.json'
+
+
+def coverage_facts(F):
+    """r36 (B319): the genesis..tip coverage map of the dataset (derived/coverage.json, coverage.py) as facts, one per
+    tile bound and per cell state; only when the dataset lists the file (v5 and later). Tiles are never summed: the
+    summary facts are the record's own `summary`, not a count made here."""
+    if COV not in F.files:
+        return
+    cv, _ = F.json(COV)
+    F.add('cov_checks', COV, len(cv.get('checks') or []), 'len(checks)')
+    F.add('cov_tiles', COV, len(cv.get('tiles') or []), 'len(tiles)')
+    F.add('cov_verdict', COV, cv.get('verdict', 'pending'), 'verdict')
+    F.add('cov_tip', COV, cv.get('tip', 'pending'), 'tip')
+    for st in cv.get('states') or []:
+        F.add(f'cov_summary:{st}', COV, (cv.get('summary') or {}).get(st, 'pending'), f'summary.{st}')
+    for t in cv.get('tiles') or []:
+        tid = t.get('id')
+        F.add(f'cov:{tid}:lo', COV, t.get('lo', 'pending'), f'tiles[{tid}].lo')
+        F.add(f'cov:{tid}:hi', COV, t.get('hi', 'pending'), f'tiles[{tid}].hi')
+        for c in cv.get('checks') or []:
+            cell = (t.get('cells') or {}).get(c) or {}
+            F.add(f'cov:{tid}:{c}', COV, cell.get('state', 'pending'), f'tiles[{tid}].cells.{c}.state')
+            F.add(f'cov:{tid}:{c}:why', COV, cell.get('why') or cell.get('record') or 'pending',
+                  f'tiles[{tid}].cells.{c}.why|record')
 
 
 def kpis(F):

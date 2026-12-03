@@ -256,7 +256,7 @@ wrong-difficulty bug, no discarded valid shares** `[E:SRC websocket_getwork_serv
 **Inclusion = first-9-by-arrival** `[E:SRC miner_block.go:337-340; miniblockdag.go:98]`: the assembling node
 builds the block from `GetAllMiniBlocks({height,tips})` in **arrival order, truncated to 9**. Orphaned (unpaid)
 = overflow (10th+), wrong-tip bucket, or arriving after someone lands the final. **No reorg** (`flip_top` is dead
-code, blockchain.go:1578), **no back-pay**. Peers reject miniblocks outside `[height-2, height+1]` as stale
+code: it returns at its first statement `[E:SRC blockchain.go:1641]`), **no back-pay**. Peers reject miniblocks outside `[height-2, height+1]` as stale
 `[E:SRC rpc_notifications.go:132-136]`. So the paid fraction is governed by **propagation speed + tip freshness**.
 
 **The verified luck-lever verdict** (workflow + live measurement, 2026-07-04):
@@ -292,6 +292,20 @@ vectors over `bn256` pairing. Balances are never plaintext on-chain.
 `State`, `store`). Loop `interpret_SmartContract` (:512) → `interpret_PRINT/DIM/LET/GOTO/IF`. Builtins are a
 version-gated `func_table` with per-call `ComputeCost`/`StorageCost` gas `[E:SRC dvm/dvm_functions.go:58+]`
 (`load`, `store`, `mapget`, `random`, `send_dero_to_address`, `signer`, `block_height`, `update_sc_code`, …).
+
+**User keys vs asset keys in an SC data tree (R36 B384).** One SC's data tree holds both its stored variables and its
+asset balances, with no prefix between the two. A user key is a marshalled `Variable`: the value bytes followed by one
+type byte `[E:SRC dvm/dvm_store.go:204-219]`, and every type byte is below 0x80 (`None 0x0, Invalid 0x3, Uint64 0x4,
+String 0x5`) `[E:SRC dvm/dvm.go:39-42]`. An asset balance key is the raw 32-byte asset id: `GetBalanceKey` builds a
+String key from the id and its balance branch writes the bytes without a type byte `[E:SRC dvm/dvm_store.go:146-151,
+168-179]`, the same bytes as `SC_Asset_Key` `[E:SRC dvm/sc.go:82-84]`. So a 31-byte String key and a 32-byte asset id
+could hold the same bytes; what keeps them apart on the chain is the install rule that an SCID's first and last byte
+are >= 0x80 `[E:SRC blockchain/blockchain.go:805]`, while a String key always ends in 0x05. The DVM simulator draws
+SCIDs that only avoid 0x3a in the first byte `[E:SRC dvm/simulator.go:97-99]`, so the rule holds on the chain and not
+in the simulator (pinned by `TestR35UserKeyAssetKeyNamespace`). The simulator also feeds TXID() = SCID, BLOCK_TIMESTAMP()
+= now and balance 0 `[E:SRC dvm/simulator.go:177]`; `TestR36SimWrapperMatchesChain` builds the chain's own inputs
+in a test wrapper and gets the chain's gas and stored values exactly. Its `balance_at_start` argument is dead: it is
+stored in `TX_Storage.BalanceAtStart` and never read `[E:SRC dvm/sc.go:198; dvm/dvm_store.go:46,57]`.
 
 ---
 
@@ -2314,6 +2328,21 @@ watches who makes the chain and the peers this node hears it from, built without
   on two addresses (D11) and its two clock offsets disagree by 180 ms, so the D6 reading is a path artefact candidate
   (B72). No grade is an accusation.
 
+**42.11 Miner registration lag (R36 addition; child rft GT-B160).** A newly registered miner key is not accepted at
+once. `NotifyMiniBlock` checks the miniblock's key with `IsAddressHashValid(false, key)` (`p2p/rpc_notifications.go`),
+which reads the balance tree at the node's top minus 25 (`blockchain/miner_block.go` `IsAddressHashValid`, the
+`max_topo -= 25` step; below topo 26 no lag applies). So a key registered at topo R is valid on a node whose top is at
+least R + 25, exactly (pinned by `TestR35RegistrationLagPin`), and its miniblocks are refused as `unregistered miner`
+before that. The parameter is named `skip_cache`, but it is inverted: `true` is the path that USES the positive-answer
+LRU, and `false` always reads the state (the misleading p2p comment was corrected in R36). The rule depends on node
+state, not only on the chain: a peer whose top lags by one block still refuses at R + 25.
+- **Playbooks.** `playbooks/gtlib.miner_wallet_ready(registration_topo, top_topo)` lets a new game miner wallet mine only
+  when top - registration >= 26 (`REGISTRATION_WAIT_TOPO`, the lag plus one for a lagging peer); KAT
+  `harness/kat/test_gt_registration_lag_r36.py`.
+- **Observatory.** In the consensus observatory a burst of `p2p_miniblock_refused_total{reason="unregistered_miner"}` within
+  25 topoheights of a registration is this lag, not a misbehaving miner; a refusal more than 26 topoheights after the
+  key's registration is a real finding. Nothing here changes a consensus rule: the lag is upstream behaviour, recorded.
+
 ## 43. ★ Round 25: a node-only round plus the monetary-forensics engine — typed RPC errors, consensus and peer counters, a sync hold, dataset v1 of the HF3 window with content-pinned replay, an independent audit, a traced frontend, and the tooling track (+22102026.r25, 2026-11-03)
 
 > Filled from the R25 records: the pipeline records (`harness/loop/runs/pipeline_20261103T*.jsonl`), the registry
@@ -2877,4 +2906,27 @@ caught (KAT W4c, W4d).
 decision carries it by an explicit `<id> -> R<n>` token, and every row belongs to an area. R35's close carries 94 parent
 and 31 child rows to R36 by name (D-49, D-GT-89) and puts 184 previously unowned parent rows into area backlogs.
 
-<!-- doc-current-through: r35 -->
+## 56. ★ Round 36: disclosures with node-local mitigations, a closed plan, the timeout ledger (2026-11-27 .. 2026-12-03)
+
+> From the parent rft (`artifacts/dero-rft.md` decisions D-55..D-68, §13 'Round 36 — after measurement'), the child
+> rft (D-GT-89..105) and the pipeline records `harness/loop/runs/pipeline_20261202T*.jsonl`.
+
+**56.1 A disclosure is done by its node-local measure, not by its send.** Each Foundation-disclosure class carries a
+measure that changes no consensus rule (D-59):
+- the mempool guard for SC installs with a 0x3a SCID;
+- the estimate's refusal of transfers to unregistered destinations;
+- strict RPC hash parameters;
+- observe-only peer state-hash agreement, and opt-in K-of-N fastsync tree-hash agreement.
+
+**56.2 No task ends unrecorded.** The timeout ledger joins session tool results, job logs, regen logs and every
+pipeline run into one event list. A failure is open until a later run passes the same stage or a triage names its
+cause, and regen refuses while anything is open. Long jobs run under stallwatch, and the launcher waits by pid.
+
+**56.3 One window, three nodes, two implementations.** The inflation-window tool re-derives reward and supply per height
+in Go and in Python on our own nodes. The public values over 15,832 heights hold; hidden transfer amounts stay
+NOT-DECIDABLE by construction.
+
+**56.4 Close.** The full run passed every stage (go mutations 2,144 / 2,144). Both nodes run `+22102026.r36` at one
+tip. Four rows that need a quiet host or a long read-only job move to R37 by explicit tokens (D-68, D-GT-105).
+
+<!-- doc-current-through: r36 -->

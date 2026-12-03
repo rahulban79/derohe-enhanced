@@ -210,11 +210,15 @@ func (chain *Blockchain) Create_new_miner_block(miner_address rpc.Address) (cbl 
 	{
 		tx_hash_list_sorted := chain.Regpool.Regpool_List_TX() // hash of all tx expected to be included within this block , sorted by fees
 		for i := range tx_hash_list_sorted {
+			if len(tx_hash_list_included) >= TEMPLATE_MAX_REGISTRATIONS { // r36 B382 (template-registration-cap): the comment's 100
+				break
+			}
 			if tx := chain.Regpool.Regpool_Get_TX(tx_hash_list_sorted[i]); tx != nil {
 				if _, err = balance_tree.Get(tx.MinerAddress[:]); err != nil {
 					if xerrors.Is(err, graviton.ErrNotFound) { // address needs registration
 						cbl.Txs = append(cbl.Txs, tx)
 						tx_hash_list_included = append(tx_hash_list_included, tx_hash_list_sorted[i])
+						sizeoftxs += uint64(len(tx.Serialize())) // r36 B382: registrations count toward the template size limit
 					}
 				}
 			}
@@ -387,6 +391,10 @@ func ConvertBlockToMiniblock(bl block.Block, miniblock_miner_address rpc.Address
 // miner tx in hex +
 // 2 bytes ( inhex 4 bytes for number of tx )
 // tx hashes that follow
+// r36 B382 (template-registration-cap, user decision D-58): at most this many registrations in a block TEMPLATE this
+// node builds. Policy only: no validation path reads it (a block with more registrations is still accepted).
+const TEMPLATE_MAX_REGISTRATIONS = 100
+
 var cache_block block.Block
 var cache_block_mutex sync.Mutex
 

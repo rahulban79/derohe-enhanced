@@ -214,6 +214,37 @@ def delta_min(cv, n):
     return 2.0 * cv / math.sqrt(n)
 
 
+# R36 GT-B147 (R35-GT22 item 2): a measured hashrate gain is a TWO-sample statement (the mean of the n windows after a
+# change against the mean of the m windows before it), and consecutive consensus windows are autocorrelated (the
+# difficulty adjusts slowly). 2 CV / sqrt(n) is the one-sample threshold with independent windows: it understates the
+# noise of a difference twice over. The claim gate now uses
+#     delta_min_2s = 2 CV sqrt(1/n + 1/m) sqrt((1 + r1) / (1 - r1)),   m = windows - n (the baseline), r1 = the lag-1
+# autocorrelation of the NW series (clamped to [0, AR1_MAX]: a negative r1 never shrinks the threshold, r1 near 1 means
+# no information). A record without r1 refuses every measured claim (fail closed).
+AR1_MAX = 0.95
+
+
+def ar1(values):
+    """the lag-1 autocorrelation of a series (None below 4 values or with zero variance). Pure."""
+    n = len(values)
+    if n < 4:
+        return None
+    m = statistics.fmean(values)
+    den = sum((v - m) ** 2 for v in values)
+    if den <= 0:
+        return None
+    return sum((values[i] - m) * (values[i + 1] - m) for i in range(n - 1)) / den
+
+
+def delta_min_2s(cv, n, m, r1):
+    """the two-sample, AR(1)-adjusted detection threshold of a relative change over n windows against m baseline
+    windows (see above); None when any input is missing or m < 1. Pure."""
+    if not cv or not n or n <= 0 or m is None or m < 1 or r1 is None:
+        return None
+    r = min(AR1_MAX, max(0.0, float(r1)))
+    return 2.0 * cv * math.sqrt(1.0 / n + 1.0 / m) * math.sqrt((1.0 + r) / (1.0 - r))
+
+
 # ───────────────────────────── pure: the hashrate-claim gate (fail closed) ─────────────────────────────
 # R34 WS2 verifier fix B1: the gate is FAIL CLOSED. A sentence that mentions the hashrate (in any word order) and states
 # a % figure is a hashrate sentence; each sentence is put in exactly one class, and a sentence the gate cannot place in
@@ -249,6 +280,9 @@ CLAIM_RULE = ('claim_ok(figure), fail closed: a hashrate sentence with a % figur
               '>= 2 CV / sqrt(windows) and <= the OMV bound), else a bound or projection (every figure <= fee_bound_max), '
               'else a fee share of the block reward, else no gain figure (a 50/51 % attack threshold or a requirement); '
               'any other hashrate % sentence is refused')
+CLAIM_RULE_2S = ('R36 GT-B147: a measured figure must be >= 2 CV sqrt(1/n + 1/m) sqrt((1 + r1) / (1 - r1)) with n the stated '
+                 'windows, m = record windows - n the baseline (>= 1) and r1 the lag-1 autocorrelation clamped to [0, 0.95]; '
+                 'a record without r1 refuses every measured claim')
 CLAIM_RX = re.compile(r'(?=.*(?:' + HASH_RX.pattern + r'))(?=.*' + PCT_RX.pattern + r')', re.I | re.S)   # kept for callers
 
 
@@ -341,13 +375,19 @@ def claim_ok(figure, rec=None):
         return False, 'measured hashrate claim refused: it states no number of measured windows'
     if not have:
         return False, 'measured hashrate claim refused: the record states no measured windows'
-    if f['windows'] > have:
-        return False, (f'measured hashrate claim refused: it states {f["windows"]} windows but the record has only {have} '
-                       f'(the threshold over {have} is {delta_min(cv, have):.4%})')
-    dmin = delta_min(cv, f['windows'])
+    if f['windows'] >= have:
+        return False, (f'measured hashrate claim refused: it states {f["windows"]} windows but the record has only {have}, '
+                       'and a measured change needs at least one baseline window besides them (two-sample, R36 GT-B147)')
+    r1 = gate.get('ar1')
+    if r1 is None:
+        return False, ('measured hashrate claim refused: the record has no lag-1 autocorrelation (ar1) of the windows, so '
+                       'the two-sample threshold is unknown (fail closed, R36 GT-B147)')
+    dmin = delta_min_2s(cv, f['windows'], have - f['windows'], r1)
+    if dmin is None:
+        return False, 'measured hashrate claim refused: the two-sample threshold cannot be computed (fail closed)'
     if min(figs) < dmin:
-        return False, (f'measured hashrate claim refused: {min(figs):.4%} is below the detection threshold '
-                       f'{dmin:.4%} of {f["windows"]} window(s) (CV {cv:.4f})')
+        return False, (f'measured hashrate claim refused: {min(figs):.4%} is below the two-sample AR(1) detection threshold '
+                       f'{dmin:.4%} of {f["windows"]} window(s) against {have - f["windows"]} baseline (CV {cv:.4f}, r1 {r1:.3f})')
     if bound is None:
         return False, 'measured hashrate claim refused: no OMV bound in the record'
     if max(figs) > bound:
@@ -381,8 +421,28 @@ def claim_gate_of(rounds, detect, base_reward=BASE_REWARD):
     check() can refuse a gate the code would not write). Pure."""
     bounds = [x['per_day']['bound_dH_over_H'] for x in rounds.values() if x.get('per_day')]
     fb = [x['fees'] / max(1, x['blocks']) / base_reward for x in rounds.values()]
-    return {'cv': detect.get('cv'), 'omv_bound': max(bounds) if bounds else None, 'fee_bound_max': round(max(fb), 6) if fb else None,
-            'windows': detect.get('windows'), 'rule': CLAIM_RULE}
+    g = {'cv': detect.get('cv'), 'omv_bound': max(bounds) if bounds else None, 'fee_bound_max': round(max(fb), 6) if fb else None,
+         'windows': detect.get('windows'), 'rule': CLAIM_RULE}
+    if 'ar1' in detect:                     # R36 GT-B147: the two-sample AR(1) threshold's input (absent in older records)
+        g['ar1'] = detect['ar1']
+        g['rule_two_sample'] = CLAIM_RULE_2S
+    return g
+
+
+def detect_ar1(values, delta=None):
+    """R36 GT-B147: {'ar1', 'delta_min_2s_half', 'n_windows_needed_2s'} of the NW series: r1, the two-sample AR(1)
+    threshold of a change over half the windows against the other half (the record's best case), and the windows
+    needed ON EACH SIDE (equal before / after) to detect `delta`: 2 (2 CV / delta)^2 (1 + r) / (1 - r). Pure."""
+    r1 = ar1(values)
+    cv = cv_of(values)
+    n = len(values) // 2
+    half = delta_min_2s(cv, n, len(values) - n, r1) if r1 is not None and n >= 1 else None
+    need = None
+    if r1 is not None and cv and delta and delta > 0:
+        r = min(AR1_MAX, max(0.0, r1))
+        need = math.ceil(2.0 * (2.0 * cv / delta) ** 2 * (1.0 + r) / (1.0 - r))
+    return {'ar1': None if r1 is None else round(r1, 4), 'delta_min_2s_half': None if half is None else round(half, 5),
+            'n_windows_needed_2s': need, 'rule_two_sample': CLAIM_RULE_2S}
 
 
 # ───────────────────────────── pure: H6 per-outsider response ─────────────────────────────
@@ -419,20 +479,119 @@ def min_detectable_ratio(k_b, n_b, n_a, alpha=ALPHA):
     return None
 
 
+# R36 GT-B147 (R35-GT22 item 1): min_detectable_ratio is the ratio whose EXPECTED after-count the test rejects: about
+# 50 % power, and only upwards. The power statement is now rho_80 in BOTH directions: the smallest rho > 1 and the
+# largest rho < 1 at which the exact conditional test rejects with probability >= POWER (0.8), the after-count drawn
+# Poisson(rho x k_b x n_a / n_b) with k_b the observed before-count (conditional on it). And the H6 rows are a FAMILY
+# (one per outside label): significance is judged on Holm-adjusted p (p_holm), never on a row's raw p.
+POWER = 0.8
+
+
+def _rejects(k_b, n_b, n_a, alpha, memo):
+    def f(k_a):
+        if k_a not in memo:
+            memo[k_a] = poisson_ratio_test(k_b, n_b, k_a, n_a) < alpha
+        return memo[k_a]
+    return f
+
+
+def power_at(k_b, n_b, n_a, rho, alpha=ALPHA, memo=None):
+    """P(the exact conditional test rejects) when the after rate is rho x the before rate: k_a ~ Poisson(rho k_b n_a /
+    n_b), summed over mu +/- (12 sqrt(mu) + 30) in log space (no underflow at large mu). Pure."""
+    rej = _rejects(k_b, n_b, n_a, alpha, {} if memo is None else memo)
+    mu = rho * k_b * n_a / n_b
+    if mu <= 0:
+        return 1.0 if rej(0) else 0.0
+    w = 12 * math.sqrt(mu) + 30
+    tot = 0.0
+    for k in range(max(0, int(mu - w)), int(mu + w) + 1):
+        if rej(k):
+            tot += math.exp(k * math.log(mu) - mu - math.lgamma(k + 1))
+    return min(1.0, tot)
+
+
+def rho_80(k_b, n_b, n_a, alpha=ALPHA, power=POWER):
+    """{'up': the smallest rho in (1, 100] with power >= `power`, 'down': the largest rho in [0, 1) with it} (None when
+    none; 2-decimal grid by bisection, power monotone in |log rho| here). Pure."""
+    if not k_b or not n_b or not n_a:
+        return {'up': None, 'down': None}
+    memo = {}
+    pw = lambda r: power_at(k_b, n_b, n_a, r, alpha, memo)       # noqa: E731
+    up = None
+    if pw(100.0) >= power:
+        lo, hi = 1.0, 100.0
+        while hi - lo > 0.005:
+            mid = (lo + hi) / 2
+            (hi, lo) = (mid, lo) if pw(mid) >= power else (hi, mid)
+        up = math.ceil(hi * 100 - 1e-9) / 100
+    down = None
+    if pw(0.0) >= power:
+        lo, hi = 0.0, 1.0
+        while hi - lo > 0.005:
+            mid = (lo + hi) / 2
+            (lo, hi) = (mid, hi) if pw(mid) >= power else (lo, mid)
+        down = math.floor(lo * 100 + 1e-9) / 100
+    return {'up': up, 'down': down}
+
+
+def holm_rows(rows, alpha=ALPHA):
+    """Holm step-down over the H6 family: sets p_holm and significant (= p_holm < alpha) on every row with a p_value.
+    Pure (edits the rows)."""
+    idx = [i for i, r in enumerate(rows) if r.get('p_value') is not None]
+    order = sorted(idx, key=lambda i: rows[i]['p_value'])
+    run = 0.0
+    for rank, i in enumerate(order):
+        run = max(run, min(1.0, (len(idx) - rank) * rows[i]['p_value']))
+        rows[i]['p_holm'] = round(run, 4)
+        rows[i]['significant'] = run < alpha
+    return rows
+
+
 def response(label, first_h, before, after):
-    """H6 row: before/after = {'blocks', 'k' (the label's miniblocks), 'all' (every key's miniblocks)}. Pure."""
+    """H6 row: before/after = {'blocks', 'k' (the label's miniblocks), 'all' (every key's miniblocks)}. Pure.
+    R36 GT-B147: rho_80 both ways; 'significant' is set from the family's Holm p by holm_rows (a lone row: p_holm = p)."""
     rb = 1000.0 * before['k'] / before['blocks'] if before['blocks'] else None
     ra = 1000.0 * after['k'] / after['blocks'] if after['blocks'] else None
     p = poisson_ratio_test(before['k'], before['all'], after['k'], after['all'])
     mdr = min_detectable_ratio(before['k'], before['all'], after['all'])
+    r80 = rho_80(before['k'], before['all'], after['all'])
     sb = before['k'] / before['all'] if before['all'] else None
     sa = after['k'] / after['all'] if after['all'] else None
+    if r80['up'] or r80['down'] is not None:
+        note = (f'with {before["k"]}/{after["k"]} miniblocks a change inside x{r80["down"]}..x{r80["up"]} is not detectable '
+                f'with {POWER:.0%} power at alpha {ALPHA} (x{mdr} is the ~50 % power ratio)')
+    else:
+        note = f'with {before["k"]}/{after["k"]} miniblocks no change up to x100 is detectable with {POWER:.0%} power'
     return {'label': label, 'first_action_h': first_h, 'before': before, 'after': after,
             'mb_per_1000_blocks': {'before': None if rb is None else round(rb, 2), 'after': None if ra is None else round(ra, 2)},
             'share_of_all_keys': {'before': None if sb is None else round(sb, 5), 'after': None if sa is None else round(sa, 5)},
-            'p_value': round(p, 4), 'significant': p < ALPHA, 'min_detectable_ratio': mdr,
-            'power_note': (f'with {before["k"]}/{after["k"]} miniblocks a change under x{mdr} is not detectable at alpha {ALPHA}'
-                           if mdr else f'with {before["k"]}/{after["k"]} miniblocks no change up to x100 is detectable')}
+            'p_value': round(p, 4), 'p_holm': round(p, 4), 'significant': p < ALPHA, 'min_detectable_ratio': mdr,
+            'rho_80': r80, 'power': POWER, 'power_note': note}
+
+
+def restat(prev, series_rows):
+    """R36 GT-B147: the statistics of a committed OMV record re-derived OFFLINE (no RPC): detect from the consensus
+    series (CV, windows, ar1), the claim gate from the record's own rounds, every H6 row from its stored counts (rho_80,
+    Holm). Calls, blocks and splits are kept as read. Pure."""
+    rec = json.loads(json.dumps(prev))
+    win = nw_windows(series_rows)
+    cv = cv_of([w[1] for w in win])
+    det = dict(rec.get('detect') or {})
+    det.update(windows=len(win), cv=None if cv is None else round(cv, 5),
+               delta_min_over_all_windows=None if cv is None else round(delta_min(cv, len(win)), 5))
+    if det.get('delta') and cv:
+        old_n, old_days = det.get('n_windows_needed'), det.get('days_needed')
+        det['n_windows_needed'] = round(detect_n(cv, det['delta']))
+        if old_n and old_days:                      # days scale with n at the record's own window length and block rate
+            det['days_needed'] = round(old_days * det['n_windows_needed'] / old_n, 1)
+    det.update(detect_ar1([w[1] for w in win], det.get('delta')))
+    rec['detect'] = det
+    rec['claim_gate'] = claim_gate_of(rec.get('rounds') or {}, det)
+    rows = [response(r['label'], r['first_action_h'], r['before'], r['after']) for r in rec.get('response') or []]
+    rec['response'] = holm_rows(rows)
+    rec['restat'] = {'at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'by': 'miner_value.restat (offline, R36 GT-B147)',
+                     'series_rows': len(series_rows)}
+    return rec
 
 
 # ───────────────────────────── pure: GT-B60 rule (delegated to gt_external) ─────────────────────────────
@@ -802,6 +961,7 @@ def build(a, prev):
               'days_needed': None if nneed is None else round(nneed * wb / bpd, 1),
               'delta_min_over_all_windows': None if cv is None else round(delta_min(cv, len(win)), 5),
               'rule': 'n = (2 CV / delta)^2; a measured hashrate gain below 2 CV / sqrt(n) is refused (claim_ok)'}
+    detect.update(detect_ar1([w[1] for w in win], omv_bound))
     # the fee bound of rft §4 goal 5, from this record: the largest per-round share of the block reward the games' fees were
     # (as if every fee reached a responding outside miner); a stated bound above it is refused (claim_gate_of)
     gate = claim_gate_of(rounds, detect)
@@ -840,7 +1000,7 @@ def build(a, prev):
            'pool_bh': pool_bh, 'payout': {'by_label': pay, 'omv_payout_total': sum(p['dero_beyond_deposits'] for p in pay.values()),
                                           'mat_external': sum(p['mat'] for p in pay.values()), 'mat_dero_value': 0,
                                           'h9': 'MAT carries no DERO value until the GT-B60 watcher coverage c is measured near 1'},
-           'detect': detect, 'claim_gate': gate, 'response': resp, 'b60': b60_rows(ext), 'dose_response': sponsor_dose(dirs),
+           'detect': detect, 'claim_gate': gate, 'response': holm_rows(resp), 'b60': b60_rows(ext), 'dose_response': sponsor_dose(dirs),
            'read_floor': chain.lo(), 'response_below_floor': below,       # R34 GT-B88: the node floor and what it kept out
            'note': 'OMV is real DERO paid to outside miner keys by the consensus split of our calls\' fees; prizes and bounties '
                    'between our own wallets are not OMV. ΔH/H <= OMV/R_day is a free-entry BOUND, not a measured gain.'}
@@ -889,6 +1049,8 @@ def main(argv=None):
     ap.add_argument('--out', default=str(OUT))
     ap.add_argument('--check', action='store_true')
     ap.add_argument('--claim', default=None, help='test one hashrate sentence against the claim gate')
+    ap.add_argument('--restat', action='store_true', help='R36 GT-B147: re-derive the statistics of the committed record '
+                    'offline (consensus series + stored counts; no RPC) and write --out')
     a = ap.parse_args(argv)
     out = Path(a.out)
     a.cache = a.cache or str(Path(a.gt_home).parent / 'gt-private' / 'omv_cache.json')
@@ -897,6 +1059,21 @@ def main(argv=None):
         ok, why = claim_ok(a.claim, prev or {})
         print(('allowed: ' if ok else 'REFUSED: ') + why)
         return 0 if ok else 3
+    if a.restat:
+        src = OUT if prev is None else out
+        base = prev if prev is not None else (json.loads(OUT.read_text()) if OUT.exists() else None)
+        if base is None:
+            print('no record to re-derive'); return 3
+        rows = [json.loads(l) for l in SERIES.read_text().splitlines() if l.strip()] if SERIES.exists() else []
+        rec = restat(base, rows)
+        bad = check(rec)
+        if bad:
+            print('FAIL ' + '; '.join(bad)); return 3
+        out.write_text(json.dumps(rec, indent=1) + '\n')
+        d = rec['detect']
+        print(f"restat {src.name} -> {out.name}: windows {d['windows']}, cv {d['cv']}, ar1 {d.get('ar1')}, "
+              f"two-sample half-split threshold {d.get('delta_min_2s_half')}, H6 rows {len(rec['response'])}")
+        return 0
     if a.check:
         if prev is None:
             print('no record'); return 3

@@ -230,7 +230,7 @@ func init() {
 // `return c.refuse_miniblock(MBL_REFUSED_STALE, height, fmt.Errorf("Stale Miniblock"))`.
 func (c *Connection) refuse_miniblock(reason string, height uint64, err error) error {
 	if log_it, held := miniblock_refused.add(reason, time.Now()); log_it {
-		// the package logger, never c.logger: a connection's logger is named after the peer's ip:port, and these lines
+		// the package logger, never c.logger: a connection's logger was named after the peer's ip:port (until r36 B303), and these lines
 		// name the sender only by its self-chosen peer_id (a pseudonym)
 		// r26 (B103): with the error text, so an insert_failed that is not a duplicate says what refused it
 		logger.V(1).Info("Miniblock refused", "reason", reason, "height", height, "peer_id", peer_label(conn_peer(c)), "suppressed", held,

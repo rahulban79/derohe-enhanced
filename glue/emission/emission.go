@@ -9,7 +9,7 @@
 
 // Package emission is an independent, read-only auditor of what each block did to the plaintext side of the DERO
 // money supply (Round 23). It never takes part in consensus: it reads a block, the balance state its execution
-// started from (the snapshot of Tips[0], blockchain.go:963) and the state it produced, and checks that the
+// started from (the snapshot of Tips[0], blockchain.go:989) and the state it produced, and checks that the
 // difference is exactly what the block's public data and the emission formula allow.
 //
 // What is checkable. Every change the protocol makes to an account is a homomorphic addition of a PUBLIC delta:
@@ -137,9 +137,14 @@ const (
 	VerdictOK            = "ok"             // every plaintext movement explained exactly
 	VerdictOKSC          = "ok_sc"          // explained exactly, using the SC payout candidate set
 	VerdictSCUnexplained = "sc_unexplained" // block with SC calls whose Left residual matched no candidate (see doc)
-	VerdictSkipped       = "skipped"
-	VerdictError         = "error"
-	VerdictAlert         = "ALERT"
+	// r36 (rft B33): an SC payout that panicked part-way (dvm ProcessExternal at an unregistered destination, after
+	// the SC's writes and its debit were committed): the Left residual is exactly v*G with 0 <= v < P, P the largest
+	// SC outflow the block's deposits and SC delta allow; the P - v the SC was debited for and nobody received is
+	// SCBurned. Plaintext value was destroyed, none created. Matched exactly (a discrete-log solve), never a fallback.
+	VerdictOKSCPartial = "ok_sc_partial"
+	VerdictSkipped     = "skipped"
+	VerdictError       = "error"
+	VerdictAlert       = "ALERT"
 )
 
 type Payee struct {
@@ -166,12 +171,13 @@ type Report struct {
 	Payees        []Payee `json:"payees,omitempty"`
 	Changed       int     `json:"changed_accounts"`
 	Inserted      int     `json:"inserted_accounts"`
-	SCDeposits    uint64  `json:"sc_deposits"` // plaintext DERO offered to SCs by this block's calls
-	SCDelta       string  `json:"sc_delta"`    // change of SC-held DERO (signed, atomic units)
-	SCPayout      uint64  `json:"sc_payout"`   // P: plaintext DERO paid from SCs into accounts (when matched)
-	BurnTxValue   uint64  `json:"burn_value"`  // largest single plaintext burn (a DERO payload's BurnValue outside an SC call)
-	Burns         uint64  `json:"burns"`       // r23b: total plaintext DERO burned by this block's transactions
-	MaxTxFee      uint64  `json:"max_tx_fee"`  // largest single fee: a fee is plaintext value handed to miners
+	SCDeposits    uint64  `json:"sc_deposits"`         // plaintext DERO offered to SCs by this block's calls
+	SCDelta       string  `json:"sc_delta"`            // change of SC-held DERO (signed, atomic units)
+	SCPayout      uint64  `json:"sc_payout"`           // P: plaintext DERO paid from SCs into accounts (when matched)
+	SCBurned      uint64  `json:"sc_burned,omitempty"` // r36 B33: debited from SCs but credited to nobody (ok_sc_partial)
+	BurnTxValue   uint64  `json:"burn_value"`          // largest single plaintext burn (a DERO payload's BurnValue outside an SC call)
+	Burns         uint64  `json:"burns"`               // r23b: total plaintext DERO burned by this block's transactions
+	MaxTxFee      uint64  `json:"max_tx_fee"`          // largest single fee: a fee is plaintext value handed to miners
 	MaxPlainFlow  uint64  `json:"max_plaintext_flow"`
 	// r23c per-account check: "exact" (every changed account's Left and Right explained by its own ring deltas,
 	// coinbase share and registration), "right_only" (a block with SC calls: SC payouts credit Left by amounts the
@@ -595,6 +601,13 @@ func AuditBlock(src Source, blid crypto.Hash, p Params) (r Report, err error) {
 			if P > r.MaxPlainFlow {
 				r.MaxPlainFlow = P
 			}
+		} else if v, P, ok := matchPartialPayout(residual, deposits, scDelta); ok { // r36 B33
+			r.SCPayout, r.SCBurned = v, P-v
+			r.Verdict = VerdictOKSCPartial
+			if v > r.MaxPlainFlow {
+				r.MaxPlainFlow = v
+			}
+			r.note("SC payout stopped part-way: %d of at most %d credited, %d debited from the SC and credited to nobody (dvm ProcessExternal at an unregistered destination)", v, P, P-v)
 		} else {
 			r.Verdict = VerdictSCUnexplained
 			r.note("Left residual matches no SC payout candidate (an SC payout that panicked part-way burns the rest; dvm ProcessExternal)")
@@ -795,4 +808,43 @@ func matchPayout(residual *bn256.G1, deposits []uint64, scDelta *big.Int) (uint6
 			sum.Sub(sum, new(big.Int).SetUint64(deposits[i]))
 		}
 	}
+}
+
+// matchPartialPayout (r36 B33) solves residual as v*G (valueBase) with 0 <= v < P, P = sum(deposits) - scDelta (the
+// largest plaintext outflow the block's SC calls can have made: every deposit kept, the SC balance dropped by
+// -scDelta), by baby-step giant-step. ok only for an exact solve with P in (0, splitPayoutMax]. Pure.
+func matchPartialPayout(residual *bn256.G1, deposits []uint64, scDelta *big.Int) (v, P uint64, ok bool) {
+	max := new(big.Int).Neg(scDelta)
+	for _, d := range deposits {
+		max.Add(max, new(big.Int).SetUint64(d))
+	}
+	if max.Sign() <= 0 || !max.IsUint64() || max.Uint64() > splitPayoutMax {
+		return 0, 0, false
+	}
+	P = max.Uint64()
+	if samePoint(residual, zeroPoint()) {
+		return 0, P, true
+	}
+	m := uint64(1)
+	for m*m <= P {
+		m++
+	}
+	baby := make(map[string]uint64, m)
+	cur := zeroPoint()
+	for j := uint64(0); j < m; j++ {
+		baby[string(cur.Marshal())] = j
+		cur = new(bn256.G1).Add(cur, valueBase)
+	}
+	step := new(bn256.G1).Neg(mulBaseU(m))
+	g := new(bn256.G1).Set(residual)
+	for i := uint64(0); i <= P/m; i++ {
+		if j, hit := baby[string(g.Marshal())]; hit {
+			if x := i*m + j; x < P {
+				return x, P, true
+			}
+			return 0, 0, false
+		}
+		g.Add(g, step)
+	}
+	return 0, 0, false
 }

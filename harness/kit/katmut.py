@@ -46,9 +46,35 @@ def classify(failed, owners):
     return 'proved', sorted(failed - owners)
 
 
-def summary(label, n_kats, n_mut, missed, coupled):
-    """the file's last line; 'mutations proved X/Y' and 'mutations coupled C' are parsed by tooling_intel. Pure."""
-    return (f'{label}: {n_kats}/{n_kats} ok · mutations proved {n_mut - missed}/{n_mut} · mutations coupled {coupled}')
+def summary(label, n_kats, n_mut, missed, coupled, by_design=0):
+    """the file's last line; 'mutations proved X/Y' and 'mutations coupled C' are parsed by tooling_intel. Pure.
+    R36 B372: `by_design` of the coupled mutations are NAMED couplings (by_design() below): C counts only the others,
+    and the line states the named ones ('coupled by design D'), so the KPI target 'coupled 0' is met by a split or by
+    a reason, never by silence."""
+    tail = f' · coupled by design {by_design}' if by_design else ''
+    return (f'{label}: {n_kats}/{n_kats} ok · mutations proved {n_mut - missed}/{n_mut} · mutations coupled '
+            f'{coupled - by_design}{tail}')
+
+
+# ───────────────────────────── R36 B372: named couplings ─────────────────────────────
+# 37 coupled mutations sat in six KAT files (R35 certifying run). Most are SHARED-OUTPUT couplings: every KAT of the file
+# reads the one page / record the mutated generator writes, so a generator mutant fails the owner AND every reader. That
+# is not a weak owner (classify() still requires the owner to fail), but a count of 37 hid which couplings were known.
+# A KAT file may declare COUPLED_BY_DESIGN = [{'kats': [...], 'reason': '...'}]: a coupled mutation whose coupled KATs
+# all lie inside one declared group (with a reason of >= 40 characters) is named; any other coupling still counts.
+DESIGN_MIN_REASON = 40
+
+
+def by_design(coupled_kats, groups):
+    """True when the non-empty `coupled_kats` all lie inside one declared group whose reason is >= DESIGN_MIN_REASON
+    characters. Pure."""
+    c = set(coupled_kats or ())
+    if not c:
+        return False
+    for g in groups or ():
+        if isinstance(g, dict) and len(str(g.get('reason') or '').strip()) >= DESIGN_MIN_REASON and c <= set(g.get('kats') or ()):
+            return True
+    return False
 
 
 # ───────────────────────────── r31 (B252d / B272): mutation scoping ─────────────────────────────
@@ -123,6 +149,98 @@ class Tracer:
     def __exit__(self, *exc):
         _sys.setprofile(self._old)
         return False
+
+
+# ───────────────────────────── R36 GT-B110: Reach = the Tracer plus what a call trace cannot see ─────────────────────
+# Tracer sees only calls in THIS interpreter's CURRENT thread. Three reaches escape it: a KAT that starts a process
+# (the tool runs elsewhere), a KAT that starts a thread (sys.setprofile is per thread), and a KAT that opens a traced
+# file other than to import it (reads its source as data: ast, text, copy). Reach records them through an audit hook
+# (sys.addaudithook: 'subprocess.Popen', '_posixsubprocess.fork_exec', 'os.system', 'os.posix_spawn', 'os.exec',
+# 'os.fork', '_thread.start_*', and 'open' outside importlib's frames) and deps() widens the trace for them: a KAT that
+# spawned a process or a thread gets None (always runs), a file it read as data gets None for that file (every
+# mutation of the file re-runs it). An audit hook cannot be removed: one is installed once and serves the live Reach.
+SPAWN_EVENTS = ('subprocess.Popen', '_posixsubprocess.fork_exec', 'os.system', 'os.posix_spawn', 'os.posix_spawnp',
+                'os.spawn', 'os.exec', 'os.fork', 'os.forkpty', '_thread.start_new_thread', '_thread.start_joinable_thread')
+_REACH = []
+_REACH_HOOKED = []
+
+
+def _from_import(frame):
+    """True when an 'open' audit event comes from the import system (a module being loaded, not read as data)"""
+    while frame is not None:
+        if frame.f_code.co_filename.startswith('<frozen importlib'):
+            return True
+        frame = frame.f_back
+    return False
+
+
+def _reach_hook(ev, args):
+    if not _REACH:
+        return
+    if ev in SPAWN_EVENTS:
+        for r in _REACH:
+            r.spawned.append(ev)
+    elif ev == 'open' and args and isinstance(args[0], (str, bytes)):
+        p = args[0].decode(errors='replace') if isinstance(args[0], bytes) else args[0]
+        for r in _REACH:
+            real = r._open_real.get(p)
+            if real is None:
+                real = r._open_real[p] = _os.path.realpath(_os.path.join(_os.getcwd(), p))
+            k = r.files.get(real)
+            if k is not None and k not in r.read and not _from_import(_sys._getframe(1)):
+                r.read.add(k)
+
+
+class Reach(Tracer):
+    """with Reach({key: path}) as r: ... -> r.called (as Tracer), r.spawned (process / thread start events),
+    r.read (file keys opened as data); r.deps() -> None when anything was spawned, else {key: defs, or None for a
+    file read as data}: the deps scope() takes."""
+
+    def __init__(self, files):
+        super().__init__(files)
+        self.spawned, self.read, self._open_real = [], set(), {}
+
+    def __enter__(self):
+        if not _REACH_HOOKED:
+            _sys.addaudithook(_reach_hook)
+            _REACH_HOOKED.append(True)
+        _REACH.append(self)
+        return super().__enter__()
+
+    def __exit__(self, *exc):
+        super().__exit__(*exc)
+        if self in _REACH:
+            _REACH.remove(self)
+        return False
+
+    def deps(self):
+        if self.spawned:
+            return None
+        return {k: (None if k in self.read else set(v)) for k, v in self.called.items()}
+
+
+def reach_report(trace):
+    """one line naming, from a Reach trace {kat: deps}, the KATs that always run (spawned a process or a thread) and the
+    files each other KAT read as data (re-run for every mutation of that file). Pure."""
+    always = sorted(k for k, d in trace.items() if d is None)
+    data = {k: sorted(f for f, v in d.items() if v is None) for k, d in sorted(trace.items()) if d is not None}
+    data = {k: v for k, v in data.items() if v}
+    return f'scope reach: always run (process / thread) {always or "none"} · read as data {data or "none"}'
+
+
+def mutation_def(source, find):
+    """the top-level def a mutation's find text lies in, for scope(): None (re-run every KAT) when it is at module level,
+    or when it touches a def / class header or decorator line (a renamed or re-signatured def changes the module namespace and its
+    defaults run at import, so a KAT that never enters the def can still see it). Pure."""
+    if _re_header.search(find):
+        return None
+    try:
+        return enclosing_def(source, find)
+    except (SyntaxError, ValueError):                 # not Python (a JSON record, a shell script): every KAT re-runs
+        return None
+
+
+_re_header = re.compile(r'^\s*(?:@|async\s+def\s|def\s|class\s)', re.M)
 
 
 def _resolve(p):

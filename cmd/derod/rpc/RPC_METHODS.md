@@ -34,7 +34,7 @@ original methods live in `rpc/daemon_rpc.go` (consensus-listed, frozen); types f
 | DERO.GetSyncInfo | r12 | - | O(peers) | synced/syncing/stalled/isolated, tip age, lag, counters; r19: `chain_fingerprint` (HF3 fork-block side: `v3 ...`, `v2-remnant ...`, `not reached`, `n/a`), `v2_chain_peers_seen_7d`; r35: `p2p_nat.gateway`, `external_ip`, `external_port` and `probe` are answered to this machine's own programs only (loopback, no foreign Origin); remote and cross-site callers get `mode`, `active`, `protocol`, `renewals`, `failures`, `verdict` and address-free `error`/`warning` (`rpc_syncinfo_nat_redacted_total`) |
 | DERO.GetMiningOutcome | r13 | - | bounded ring | paid / orphaned / pending miniblocks this node submitted |
 | DERO.GetSupplyAudit | r18 | - | one walker (waiters honour their ctx); answer cached per chain tip (topoheight + block id), so it always audits the tip read when the call started (r19) | plaintext SC-held DERO vs formula supply; r19 fields `cached`, `compute_ms` |
-| DERO.GetEmissionAudit | r23 | - | O(1): a copy of the background auditor's state; the audit itself runs once per block (glue/emission, ~5 ms CPU/block measured offline); `DERO_EMISSION_AUDIT=0` disables it | per-block verdicts (`ok`, `ok_sc`, `sc_unexplained`, `skipped`, `error`, `ALERT`), the emission segment (`segment_from/to`, `verified_heights`, `observed_emission` vs `formula_emission`, `emission_consistent`), fees redistributed, SC deposits/payouts, payees verified, cpu, last alerts, notable plaintext flows (>= 100 ppm of formula supply), recent reports. Proves only that no plaintext value moved outside the published (C, D) deltas, the emission formula, registrations and SC accounting; value inside encrypted amounts is invisible |
+| DERO.GetEmissionAudit | r23 | - | O(1): a copy of the background auditor's state; the audit itself runs once per block (glue/emission, ~5 ms CPU/block measured offline); `DERO_EMISSION_AUDIT=0` disables it | per-block verdicts (`ok`, `ok_sc`, `ok_sc_partial` (r36 B33: an SC payout stopped part-way, the rest burned), `sc_unexplained`, `skipped`, `error`, `ALERT`), the emission segment (`segment_from/to`, `verified_heights`, `observed_emission` vs `formula_emission`, `emission_consistent`), fees redistributed, SC deposits/payouts, payees verified, cpu, last alerts, notable plaintext flows (>= 100 ppm of formula supply), recent reports. Proves only that no plaintext value moved outside the published (C, D) deltas, the emission formula, registrations and SC accounting; value inside encrypted amounts is invisible |
 | DERO.GetBlockHeadersRange | r19 | `{start_topoheight, end_topoheight}` inclusive | <= 100 headers; end clipped to top; 2 range calls node-wide | `headers[]` (same objects as GetBlockHeaderByTopoHeight); r25: plus `fees` (sum of the txs' fee fields, null if a tx is unreadable), `first_seen_ms` (this node's clock at the first chunk/offer; 0 = not seen live) and `first_seen_local`; `miners[]` keeps an unresolved key "unknown" in its own slot (CO24-C7) |
 | DERO.GetMiniBlocks | r19 | `{hash}` or `{topoheight}` | one block (<= 10 miniblocks) | per miniblock: hash, final, highdiff, past, `timestamp16`, `time_ms_estimate`, `ms_before_block`, keyhash, miner address (resolved against the block's own topoheight state), integrator flag; r25: `first_seen_ms` (first accepted notification; finals are never propagated alone, so 0 unless mined here) |
 | DERO.GetConsensusStats | r25 | `{block_hashes, miniblock_hashes}` (optional, hex) | <= 100 hashes of each kind; foreign-socket cost 4 | `counters` (miniblock refusals and block rejections by reason since start, duplicate offers), `alt_blocks` (settled alt blocks: count = GetInfo `alt_blocks_count`, unsettled, tracked, newest 256 listed with height and first-seen), `reorg` (the reorg monitor incl. `lifetime`, persisted in `<datadir>/reorg_monitor.json` across restarts), `first_seen[]` per requested hash. No peer is named; the log lines name the sender by its peer_id. Read-only, not consensus-visible |
@@ -282,7 +282,21 @@ an absolute path in its text becomes `<path>`, an IP address `<addr>`, and a rec
 callers get the full text. A SendRawTransaction refusal that carries a verifier stack ("Stack Trace ...") ends where
 the stack begins, for every caller (`rpc_reply_stack_cut_total`; the stack is logged on the node at V(1)).
 
-<!-- doc-current-through: r35 -->
+R36 (no new methods; registry r36 `new_rpc_methods` {}):
+- **Strict parameters** (`strict_hash_r36.go`, B298 / B154). Before the decode, a request is refused with `-32602`
+  naming the field (`rpc_strict_param_refused_total`) when it has:
+  - a hash that is not exactly 64 hex digits;
+  - a malformed string hash on GetBlock, GetBlockHeaderByHash or GetTransaction (it used to map to the zero hash);
+  - an unknown rpc.Argument datatype letter.
+
+  A well-formed request is served as before (TestR36StrictHashParamsRefused).
+- **DERO.GetGasEstimate** (`r36_estimate_unregistered.go`) first runs the call once on a read-only snapshot and reads
+  the transfers it would make. A transfer to an unregistered destination, or own-asset transfers whose sum wraps, is
+  refused (`rpc_input_refused_total{method="GetGasEstimate",kind="transfer"}`). It used to answer a recovered panic.
+  On chain the same transaction behaves as before (TestR36EstimateRefusesUnregisteredDest).
+- **GetEmissionAudit** also accepts the partial-SC verdict as consistent (B33).
+
+<!-- doc-current-through: r36 -->
 
 Example:
 

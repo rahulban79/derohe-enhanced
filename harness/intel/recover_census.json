@@ -20,6 +20,7 @@
   "cmd/derod/rpc/node_metrics.go::collect_node_snapshot#1": "probe: a panicking chain read writes dero_node_up 0 on /metrics, which is the visible signal of this recovery",
   "cmd/derod/rpc/r34_estimate_guard.go::screen_installed_scid#1": "probe: the r34 installed-SCID screen returns no error on a read panic, so the estimate proceeds unscreened (the pre-r34 behaviour)",
   "cmd/derod/rpc/r34_gas_revert.go::locate_revert_line#1": "probe: the revert line number is a diagnostic field; 0 means unknown, the gas estimate itself is unaffected",
+  "cmd/derod/rpc/r36_estimate_unregistered.go::probe_external_transfers#1": "probe: the r36 B397 external-transfer probe (DERO.GetGasEstimate only, its own snapshot, nothing written) answers no error on a panic, so the regular estimate simulation answers as before r36 (the documented fail-open of a nil probe)",
   "cmd/derod/rpc/reorg_events.go::log_reorg#1": "probe: guards only the logger call (unset in unit tests that never start the RPC server); the reorg event itself is already counted",
   "cmd/derod/rpc/reorg_events.go::observe_chain_reorg#1": "error-return: a topo read that panics becomes the error 'topo N: ...' returned to the reorg monitor's blid_at",
   "cmd/derod/rpc/reorg_events.go::observe_chain_reorg#2": "probe: a height read that panics returns -1 (not found) to the reorg monitor's height_of",
@@ -45,6 +46,7 @@
   "p2p/consensus_obs_r25.go::safe_main_at#1": "probe: an unreadable main-chain entry is 'unknown' (ok false) to the consensus observatory, which then does not judge that block",
   "p2p/controller.go::handle_connection_panic#1": "logged-peer: a peer connection that panics is logged at V(2) and closed (c.exit), the peer may reconnect",
   "p2p/object_errors.go::deserialize_tx#1": "error-return: a tx from a peer that panics the decoder is returned as the error 'transaction could not be decoded'",
+  "p2p/r36_state_agreement.go::state_agreement_check#1": "probe: the observe-only 60 s state-hash agreement job (r36 CL-STATEROOT); a read panic while the chain is mid-bootstrap (the fill_common caveat) leaves the p2p_state_hash_* gauges at their last values and the next tick re-reads; no state is written",
   "p2p/sync_pipeline.go::fetch_pipelined_peek#1": "error-return: a pipelined fetch that panics is sent on the result channel as the batch's error 'fetch panic'",
   "p2p/sync_pipeline.go::prewarm_pow_with#1": "probe: the PoW prewarm only fills a cache; on a panic there is no entry and each VerifyMiniblockPoW computes it as before (source comment)",
   "p2p/sync_pipeline.go::prewarm_pow_with#2": "probe: a prewarm verify that panics only leaves no cache entry; the chain re-verifies the PoW itself (source comment)",
@@ -69,6 +71,7 @@
   "walletapi/daemon_communication.go::GetEncryptedBalanceAtTopoHeight#1": "error-return: the wallet balance call returns the recovery as its error (r34 INF-G7, no stack in the answer)",
   "walletapi/daemon_communication.go::GetSelfEncryptedBalanceAtTopoHeight#1": "error-return: the wallet balance call returns the recovery as its error (r34 INF-G7, no stack in the answer)",
   "walletapi/daemon_communication.go::SyncHistory#1": "logged-local: a wallet history sync pass that panics is logged at V(1) ('Recovered while syncing connecting') and returns",
+  "walletapi/r36_wallet_decode.go::decode_tx#1": "error-return: a transaction that panics in Deserialize (an unknown type, r36 B309) becomes the error 'transaction could not be decoded: ...' that the sync loop skips and the payment-proof verifier returns",
   "walletapi/ring_fetch.go::ring_member_balance#1": "error-return: a ring-member balance fetch that panics is logged at V(1) and returned as an error to the transfer builder",
   "walletapi/rpcserver/rpc_get_transfer_by_txid.go::GetTransferbyTXID#1": "error-return: wallet RPC handler_panic answers an internal error with a log id and logs the stack (r34 INF-G7)",
   "walletapi/rpcserver/rpc_getaddress.go::GetAddress#1": "error-return: wallet RPC handler_panic answers an internal error with a log id and logs the stack (r34 INF-G7)",
@@ -84,6 +87,8 @@
   "walletapi/rpcserver/rpc_verify_payment_proof.go::VerifyPaymentProof#1": "logged-local: handler_panic logs the stack under a random id on the wallet host and answers the caller an error without it (r34 INF-G7)",
   "walletapi/rpcserver/rpc_websocket_server.go::Run#1": "logged-peer: a wallet websocket connection that panics is logged at V(1) and closed; per-method panics are answered by handler_panic",
   "walletapi/sync_prefetch.go::safe_unmarshal_nonce_balance#1": "error-return: an undecodable nonce balance is returned as errBadNonceBalance to the prefetch caller",
-  "walletapi/xswd/xswd.go::dispatch#1": "logged-local: rpcserver.HandlerPanic logs the stack on the wallet host and the XSWD client gets InternalError without it (R35 B358)"
+  "walletapi/xswd/xswd.go::dispatch#1": "logged-local: rpcserver.HandlerPanic logs the stack on the wallet host and the XSWD client gets InternalError without it (R35 B358)",
+  "tools/forensics/scpaths/main.go::alias#1": "offline-tool: R36 pre-HF3 forensics helper (D10/D13/D14) reading a cloned, read-only store snapshot; a panic becomes OK false + Error in the JSON record, so the caller states the row PENDING, never a verdict",
+  "tools/forensics/scpaths/main.go::scbal#1": "offline-tool: R36 pre-HF3 forensics helper (D10/D13/D14) reading a cloned, read-only store snapshot; a panic becomes OK false + Error in the JSON record, so the caller states the row PENDING, never a verdict"
  }
 }

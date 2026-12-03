@@ -22,6 +22,7 @@ import (
 
 	"github.com/deroproject/derohe/block"
 	"github.com/deroproject/derohe/blockchain"
+	"github.com/deroproject/derohe/config"
 	"github.com/deroproject/derohe/cryptography/crypto"
 	"github.com/deroproject/derohe/errormsg"
 	"github.com/deroproject/derohe/transaction"
@@ -191,14 +192,19 @@ func TestR35RegistrationLagPin(t *testing.T) {
 	}
 }
 
-// R35 B382 (finding BC-11): the block template takes EVERY pending registration, although the comment says "add upto
-// 100", and their size is not added to sizeoftxs (normal txs then fill up to the block limit independently). Pinned
-// as it is: blockchain/ is guarded; the cap at 100 counted toward sizeoftxs is a guard proposal.
-func TestR35TemplateRegistrationsUncapped(t *testing.T) {
+// R35 B382 (finding BC-11): the block template took EVERY pending registration, although the comment says "add upto
+// 100", and their size was not added to sizeoftxs. R36 B382 (guard class template-registration-cap, user decision
+// D-58): a TEMPLATE takes at most 100 and counts their bytes toward the size limit. Policy only: a block carrying
+// more than 100 registrations (another miner's) is still accepted, which this test also checks. (Was
+// TestR35TemplateRegistrationsUncapped.)
+func TestR35TemplateRegistrationsCapped(t *testing.T) {
 	e := r28_start(t)
 	const n = 150
+	var regs_all []*transaction.Transaction
 	for i := 0; i < n; i++ {
-		if err := e.chain.Add_TX_To_Pool(r35_wire(t, r28_wallet(t).GetRegistrationTX())); err != nil {
+		tx := r35_wire(t, r28_wallet(t).GetRegistrationTX())
+		regs_all = append(regs_all, tx)
+		if err := e.chain.Add_TX_To_Pool(r35_wire(t, tx)); err != nil {
 			t.Fatalf("registration %d refused: %s", i, err)
 		}
 	}
@@ -207,14 +213,42 @@ func TestR35TemplateRegistrationsUncapped(t *testing.T) {
 		t.Fatal(err)
 	}
 	regs, size := 0, 0
+	in := map[crypto.Hash]bool{}
 	for _, tx := range cbl.Txs {
 		if tx.TransactionType == transaction.REGISTRATION {
 			regs++
 			size += len(tx.Serialize())
+			in[tx.GetHash()] = true
 		}
 	}
-	if regs != n {
-		t.Fatalf("template carries %d of %d pending registrations; today it takes all (no 100 cap)", regs, n)
+	if regs != blockchain.TEMPLATE_MAX_REGISTRATIONS {
+		t.Fatalf("template carries %d of %d pending registrations, want the cap %d", regs, n, blockchain.TEMPLATE_MAX_REGISTRATIONS)
 	}
-	t.Logf("BC-11: %d registrations, %d bytes, in one template (comment says up to 100)", regs, size)
+	t.Logf("BC-11: %d of %d registrations (%d bytes) in one template", regs, n, size)
+
+	// validity is unchanged: the same template plus the other 50 registrations (a block another node could build) is
+	// accepted, and all 150 keys are registered after it
+	for _, tx := range regs_all {
+		if !in[tx.GetHash()] {
+			cbl.Bl.Tx_hashes = append(cbl.Bl.Tx_hashes, tx.GetHash())
+			cbl.Txs = append(cbl.Txs, tx)
+		}
+	}
+	cbl.Bl.MiniBlocks = append(cbl.Bl.MiniBlocks[:0], blockchain.ConvertBlockToMiniblock(*cbl.Bl, e.miner))
+	if e2, ok := e.chain.Add_Complete_Block(cbl); e2 != nil || !ok {
+		t.Fatalf("a block with %d registrations must still be accepted: %v", len(cbl.Txs), e2)
+	}
+	ss, err := e.chain.Store.Balance_store.LoadSnapshot(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bt, err := ss.GetTree(config.BALANCE_TREE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, tx := range regs_all {
+		if _, err := bt.Get(tx.MinerAddress[:]); err != nil {
+			t.Fatalf("registration %d not applied: %v", i, err)
+		}
+	}
 }

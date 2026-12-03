@@ -142,7 +142,7 @@ func (w *Wallet_Memory) VerifyReceivedPaymentProof(proof_str, tx_hex string, rin
 		return 0, err
 	}
 	var tx transaction.Transaction
-	if err = tx.Deserialize(raw); err != nil {
+	if err = decode_tx(&tx, raw); err != nil { // r36 B309: an unknown type answers an error, not a panic
 		return 0, err
 	}
 	keys := make([][]*bn256.G1, len(ring))

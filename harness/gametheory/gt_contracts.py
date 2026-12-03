@@ -50,8 +50,10 @@ EXT = RT / 'gt_external_mainnet.json'
 CDIR = ROOT / 'gametheory' / 'contracts'
 # R34e: two live generations side by side (outside players still use v3). A run without a state.json, or whose state
 # has no SCID yet (the pool install in progress), is simply absent from gx.inventory: nothing to show, nothing breaks.
-LIVE_RUNS = ('r34-mainnet-v3', 'r34-pool-mainnet-1', 'r34e-mainnet-v4', 'r34e-pool-mainnet-v4')
-RETIRED_RUN = 'r33-pool-mainnet-1'
+# R36 GT-B141 (2026-11-29): the v5 pool is live and v4 retired (GT-B141:retire-v4); before this the v5 pool had no card,
+# so supply_lock read its stk / lkb as None and failed the regen. Retired pools keep a card (status 'retired').
+LIVE_RUNS = ('r34-mainnet-v3', 'r34-pool-mainnet-1', 'r34e-mainnet-v4', 'r36-pool-mainnet-v5')
+RETIRED_RUNS = ('r33-pool-mainnet-1', 'r34e-pool-mainnet-v4')
 
 # what each stored parameter does, as the contract source uses it (documentation; the VALUES come from storage)
 MEANING = {
@@ -350,7 +352,7 @@ def build(a, prev):
             if c.get('entry') == 'install':
                 inst[c.get('txid_prefix', '')[:12]] = {'fee': c.get('fee'), 'who': c.get('who')}
     for f in Path(a.gt_home).glob('runs/*/events.jsonl'):
-        if f.parent.name not in LIVE_RUNS + (RETIRED_RUN,):
+        if f.parent.name not in LIVE_RUNS + RETIRED_RUNS:
             continue
         for l in f.read_text().splitlines():
             try:
@@ -359,7 +361,7 @@ def build(a, prev):
                 continue
             if e.get('kind') == 'installed' and e.get('network') == 'mainnet' and not e.get('dry_run'):
                 inst.setdefault(str(e.get('scid_prefix', ''))[:12], {'fee': e.get('fee'), 'who': None})
-    sel = [c for c in inv if c['run'] in LIVE_RUNS] + [c for c in inv if c['run'] == RETIRED_RUN and c['name'] == 'pool']
+    sel = [c for c in inv if c['run'] in LIVE_RUNS] + [c for c in inv if c['run'] in RETIRED_RUNS and c['name'] == 'pool']
     raw = []
     for c in sel:
         r = gx.rpc(a.rpc, 'DERO.GetSC', {'scid': c['scid'], 'code': True, 'variables': True})

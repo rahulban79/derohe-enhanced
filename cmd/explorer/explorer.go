@@ -39,7 +39,7 @@ var command_line string = `dero_explorer
 DERO HE Explorer: A secure, private blockchain with smart-contracts
 
 Usage:
-  dero_explorer [--help] [--version] [--debug] [--daemon-address=<127.0.0.1:18091>] [--http-address=<0.0.0.0:8080>] 
+  dero_explorer [--help] [--version] [--debug] [--daemon-address=<127.0.0.1:10102>] [--http-address=<0.0.0.0:8080>] 
   dero_explorer -h | --help
   dero_explorer --version
 
@@ -78,12 +78,14 @@ func main() {
 
 	logger.V(1).Info("", "Arguments", globals.Arguments)
 
-	endpoint := "127.0.0.1:8080"
+	// r36 (B366, CMD-07): the defaults are the ones the help text states (daemon RPC 10102, explorer 8080); they were
+	// 127.0.0.1:8080 and 0.0.0.0:8081, so an explorer started without flags dialled its own port as the daemon
+	endpoint := "127.0.0.1:10102"
 	if globals.Arguments["--daemon-address"] != nil {
 		endpoint = globals.Arguments["--daemon-address"].(string)
 	}
 
-	listen_address := "0.0.0.0:8081"
+	listen_address := "0.0.0.0:8080"
 	if globals.Arguments["--http-address"] != nil {
 		listen_address = globals.Arguments["--http-address"].(string)
 	}

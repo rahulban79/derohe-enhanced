@@ -1385,6 +1385,7 @@ def run(root, mdir, opt_det=False, opt_scrub=False, opt_scripts=False, opt_pages
     k['tools_without_kat_count'] = len(cov['tools_without_kat'])
     k['defect_classes'] = len(DEFECT_CLASSES)
     k['defect_classes_without_kat'] = classes_without_kat(root)
+    k['hooks_installed'] = hooks_installed(root)                 # R36 B375 (HT-12): report-only; installing is a user action
     k['determinism'] = determinism(root) if opt_det else {}
     if opt_scrub:
         k.update(scrub_control())
@@ -1404,6 +1405,24 @@ def run(root, mdir, opt_det=False, opt_scrub=False, opt_scripts=False, opt_pages
             k[key + '_count'] = len(k[key])
     k['violations'] = targets(k)
     return k
+
+
+def hooks_installed(root):
+    """R36 B375 (HT-12): {'pre-commit': bool, 'pre-push': bool, 'all': bool} — the privacy hooks
+    (harness/hooks/privacy_scan.py) are installed in this checkout's git hooks dir; 'pending' when the scan tool is
+    missing. Installing them changes the local .git, so it is a user action (privacy_scan.py install prints it)."""
+    import importlib.util
+    p = Path(root) / 'harness/hooks/privacy_scan.py'
+    if not p.exists():
+        return PENDING
+    try:
+        spec = importlib.util.spec_from_file_location(f'privacy_scan_for_tooling_{id(root)}', p)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        st = m.installed(Path(root))
+    except Exception as e:                                           # noqa: BLE001 — report, never crash the KPI run
+        return f'pending ({type(e).__name__})'
+    return {**st, 'all': all(st.values())}
 
 
 def write(root, k):

@@ -289,7 +289,25 @@ def build_two(a, call=None, settle=None):
             'diff': d[:200], 'status': recs[0], 'checks': [check(r) for r in recs]}
 
 
-def check(rec):
+def proofs_gate(rec):
+    """R36 GT-B141 (R35-GT16): (ok, why) of the proofs-freshness gate: while the earn job runs (it tag-mines for the
+    pool), the pool must hold proofs of the current or the previous epoch (last_epoch_with_proofs >= current_epoch - 1);
+    a tagged miner with no prover following earns nothing (idle since epoch 19,855 in R35). Not judged (ok) while the
+    earn job is not running. A pool without a current_epoch fails closed. Pure."""
+    p = (rec.get('contracts') or {}).get('pool') or {}
+    running = bool((rec.get('mining') or {}).get('earn_job_running'))
+    if not running:
+        return True, 'earn job not running: the gate is not judged'
+    cur, last = p.get('current_epoch'), p.get('last_epoch_with_proofs')
+    if cur is None:
+        return False, 'proofs gate: no current_epoch in the pool status'
+    if last is None or int(last) < int(cur) - 1:
+        return False, (f'proofs gate: the earn job tag-mines but the last epoch with proofs is {last} at current epoch '
+                       f'{cur} (needs >= {int(cur) - 1}): start the proof follower (harness/gametheory/follower.py)')
+    return True, f'proofs gate: last epoch with proofs {last} >= {int(cur) - 1}'
+
+
+def check(rec, proofs=False):
     p = rec.get('contracts', {}).get('pool', {})
     bad = []
     if not p.get('decomposition_ok'):
@@ -310,6 +328,10 @@ def check(rec):
     import re
     if re.search(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])', blob) or re.search(r'\bdero1[0-9a-z]{50,}', blob) or '/Users/' in blob:
         bad.append('a full id, an address or a local path in the record')
+    if proofs:                                          # R36 GT-B141: --proofs-gate (the follower's gate)
+        ok, why = proofs_gate(rec)
+        if not ok:
+            bad.append(why)
     return bad
 
 
@@ -320,6 +342,8 @@ def main(argv=None):
     ap.add_argument('--earn-run', default='r32-mainnet-earn')
     ap.add_argument('--out', default=str(OUT))
     ap.add_argument('--check', action='store_true')
+    ap.add_argument('--proofs-gate', action='store_true', help='R36 GT-B141: with --check, also FAIL while the earn job runs '
+                    'and the pool has no proofs of the current or previous epoch (last_epoch_with_proofs >= current - 1)')
     ap.add_argument('--attach-supply-lock', action='store_true')
     ap.add_argument('--second-rpc', default=None, help='R34 GT-B90: node 2 (http://127.0.0.1:20102/json_rpc): both nodes at '
                     'one pinned topoheight; the two-node record goes to --out (required, never the status record); exit 3 on a difference')
@@ -355,7 +379,7 @@ def main(argv=None):
     if a.check:
         if not out.exists():
             print('no record'); return 3
-        bad = check(json.loads(out.read_text()))
+        bad = check(json.loads(out.read_text()), proofs=a.proofs_gate)
         print('ok' if not bad else 'FAIL ' + '; '.join(bad)); return 3 if bad else 0
     try:
         rec = build(a)

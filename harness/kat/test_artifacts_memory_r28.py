@@ -23,8 +23,9 @@
        missing section is still reported. Real: the tree has a node skill that declares a track the registry does not
        pause, under the size budget, and the miner skill declares the miner track.
   AM13 r28 N28-11 harness/pipeline/fix_build_verify.py: the S7 ledger re-render is the only step that runs gen_ledger.py
-       and it runs only when the current round's page already exists, so no step writes dero-r1-r<N>.html before Part D
-       adds the round's section; the gen_ledger docstring states the same.
+       and it runs only when the current round's page already exists or (R36 B401) gen_ledger.py's LAST_CHOICES holds the
+       round, so no step writes dero-r1-r<N>.html before Part D adds the round's section; the gen_ledger docstring states
+       the same.
   AM14 B131 the agent-tool path shape: tooling_intel's record names the memory dir '<memory>' (pubscrub's placeholder,
        not the tool's project directory) and the sources of tooling_intel.py, sync_mirror.py, test_harness_tooling_r26.py
        and this file carry no 'b131-tool-path' shape (the split-literal placeholders were the residual of the R27
@@ -254,15 +255,19 @@ def am12(M, bad, real):
 
 
 # ───────────────────────────── AM13 r28 N28-11 ─────────────────────────────
-GUARD_RX = re.compile(r"if _lm and \(ROOT / f'artifacts/dero-r1-r\{_lm\.group\(1\)\}\.html'\)\.exists\(\):\n"
+# R36 B401: the guard is "the page exists OR gen_ledger.py supports the round" (LAST_CHOICES holds a round only once
+# Part D added its section, so no step still writes dero-r1-r<N>.html before that section exists)
+GUARD_RX = re.compile(r"if _lm and \(\(ROOT / f'artifacts/dero-r1-r\{_lm\.group\(1\)\}\.html'\)\.exists\(\) or _supp\):\n"
                       r"\s+steps \+= \[\[sys\.executable, 'artifacts/src/gen_ledger\.py', '--last', _lm\.group\(1\)")
+SUPP_RX = re.compile(r"_supp = bool\(_lm and _lc\) and int\(_lm\.group\(1\)\) in \{int\(x\) for x in _lc\.group\(1\)")
 
 
 def am13(M, bad):
     src, gl = M['FBV'], M['GL']
-    calls = len(re.findall(r"'artifacts/src/gen_ledger\.py'", src))
-    if calls != 1 or not GUARD_RX.search(src):
-        bad.append(f'AM13 fix_build_verify: gen_ledger steps {calls}, existence guard {bool(GUARD_RX.search(src))}')
+    calls = len(re.findall(r"\[sys\.executable, 'artifacts/src/gen_ledger\.py'", src))
+    if calls != 1 or not GUARD_RX.search(src) or not SUPP_RX.search(src):
+        bad.append(f'AM13 fix_build_verify: gen_ledger steps {calls}, existence guard {bool(GUARD_RX.search(src))}, '
+                   f'supported-round test {bool(SUPP_RX.search(src))}')
     doc = gl.split('"""')[1]
     if 'no step writes dero-r1-r' not in doc or 'only when the current round' not in doc:
         bad.append('AM13 the gen_ledger docstring no longer states that S7 writes the page only once it exists')
@@ -333,8 +338,10 @@ MUTATIONS = [   # (file key, find, replace, why: the reason starts with the defe
      'B140: an rft lesson range mismatch is no target violation'),
     ('CO', "        if not (m and m.group(1) in paused):", "        if True:", 'B92: a paused-track skill must carry the round'),
     ('CO', "    return out or [MINER_SKILL]", "    return out", 'B92: every skill paused reports nothing'),
-    ('FBV', "    if _lm and (ROOT / f'artifacts/dero-r1-r{_lm.group(1)}.html').exists():", "    if _lm:",
+    ('FBV', "    if _lm and ((ROOT / f'artifacts/dero-r1-r{_lm.group(1)}.html').exists() or _supp):", "    if _lm:",
      'r28 N28-11: S7 writes the round page before it exists'),
+    ('FBV', "    _supp = bool(_lm and _lc) and int(_lm.group(1)) in {", "    _supp = bool(_lm) or int(_lm.group(1)) in {",
+     'r28 N28-11: S7 writes the round page for a round gen_ledger.py does not support'),
     ('TI', "MEMORY_SHOWN = '<memory>'", "MEMORY_SHOWN = '~/.' + 'claude/' + 'projects/<project>/memory'",
      'B131: the record names the tool project directory again'),
     ('TI', "'~/.' + 'claude/' + 'projects/x/memory/'", "'~/." + "claude/" + "projects/x/memory/'",

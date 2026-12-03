@@ -28,7 +28,14 @@ the progress file, so harness/kit/stallwatch.py can judge liveness by work.
                   'g37' in the record and judged by gt_gate.py --g37; R35: 'g_fresh' (G-FRESH, with the read-only refresh
                   plan of every STALE feed) and 'g_attain' (the attainment gate) are recorded with it
 
-  python3 -I harness/gametheory/gt_pipeline.py [--sim] [--run-id ID] [--stages a,b,...]   exit 0 PASS · 4 a stage FAILED
+  refresh         R36 GT-B144, the regen tail: the read-only live feeders of step G (FEEDER_TAIL: gt_watch --once,
+                  pool_census --generations on both nodes, retired_audit --live, miner_value, k5b_census --live, then
+                  the offline h9_gate --write and gt_gate --gfresh as the record). Opt-in: --refresh-live runs it (a live
+                  probe of our own nodes, announced first; nothing is sent); without the flag the stage lists the
+                  commands only (dry, no node contact). Never a default stage.
+
+  python3 -I harness/gametheory/gt_pipeline.py [--sim] [--run-id ID] [--stages a,b,...] [--refresh-live]
+                                                                                       exit 0 PASS · 4 a stage FAILED
 """
 import argparse, datetime, json, os, re, subprocess, sys, time
 from pathlib import Path
@@ -64,6 +71,45 @@ class P:
         if self.progress:
             self.progress.write_text(json.dumps({'work': self.work, 'stage': stage, 'status': status, 'ts': rec['ts']}))
         print(f"{rec['ts']} {stage:<14} {status:<5} " + ' '.join(f'{k}={v}' for k, v in kw.items())[:240])
+
+
+# R36 GT-B144: the regen tail of read-only feeders, in order (name, argv, the record it refreshes). Every argv is a
+# read (RPC GetInfo / GetSC / GetBlock to our own nodes) or offline; READ_ONLY_FORBIDDEN never appears in one.
+FEEDER_TAIL = [
+    ('watch', ['playbooks/gt_watch.py', '--once'], 'harness/runtime/gt_watch_mainnet.json (via the record outbox)'),
+    ('pool_census', ['harness/gametheory/pool_census.py', '--generations', '--second-rpc', '127.0.0.1:20102'],
+     'harness/runtime/gt_pool_census_mainnet.json'),
+    ('retired', ['harness/gametheory/retired_audit.py', '--live'], 'harness/runtime/gt_retired_mainnet.json'),
+    ('omv', ['harness/gametheory/miner_value.py'], 'harness/runtime/gt_omv_mainnet.json'),
+    ('k5b', ['harness/gametheory/k5b_census.py', '--live'], 'harness/runtime/gt_k5b_mainnet.json'),
+    ('h9', ['harness/gametheory/h9_gate.py', '--write'], 'harness/runtime/gt_h9_gate_mainnet.json (offline)'),
+    ('gfresh', ['harness/gametheory/gt_gate.py', '--gfresh'], 'the G-FRESH verdict (offline)'),
+]
+READ_ONLY_FORBIDDEN = ('--mainnet-confirm', '--follow', '--send', '--confirm', '--install')
+# h9_gate exits 3 on NO-GO and pool_census 3 on 'sample too small': both are verdicts, not failures of the read
+FEEDER_OK_RC = {'h9': (0, 3), 'pool_census': (0, 3, 4)}
+
+
+def st_refresh(p, live=False, run=None):
+    """R36 GT-B144: the regen tail. live False: the plan only (no node contact). live True: every FEEDER_TAIL argv
+    under nice 15, in order; a read that fails is recorded and the tail goes on (one unreadable feed must not hide the
+    others); the stage PASSES when every read returned an accepted rc. run(argv, timeout) replaces sh (KAT)."""
+    run = run or (lambda argv, timeout: sh(['nice', '-n', '15', sys.executable, '-I'] + argv, timeout=timeout))
+    plan = [{'feed': n, 'argv': ' '.join(['python3', '-I'] + a), 'record': r} for n, a, r in FEEDER_TAIL]
+    if any(x in a for _, a, _ in FEEDER_TAIL for x in READ_ONLY_FORBIDDEN):
+        p.event('refresh', 'FAIL', why='a feeder argv is not read-only')
+        return False, {'plan': plan, 'error': 'not read-only'}
+    if not live:
+        p.event('refresh', 'PASS', mode='plan', feeds=len(plan))
+        return True, {'mode': 'plan', 'plan': plan}
+    out, ok = [], True
+    for n, a, _ in FEEDER_TAIL:
+        rc, txt = run(a, 1800)
+        good = rc in FEEDER_OK_RC.get(n, (0,))
+        ok &= good
+        out.append({'feed': n, 'rc': rc, 'ok': good, 'tail': (txt.strip().splitlines() or [''])[-1][:200]})
+    p.event('refresh', 'PASS' if ok else 'FAIL', mode='live', feeds=len(out), failed=[x['feed'] for x in out if not x['ok']])
+    return ok, {'mode': 'live', 'plan': plan, 'reads': out}
 
 
 EARN_LOG = Path.home() / 'derohe-persist/gt-sim/runs/r32-mainnet-earn/events.jsonl'   # r34 GT-B11: the live earn events
@@ -318,6 +364,17 @@ def st_coherence(p):
                 'g_attain': {'ok': oka, 'detail': deta}}
 
 
+CORE_STAGES = ('research', 'discovery', 'implementation', 'debug', 'enhancement', 'playbook')
+
+
+def record_name(want):
+    """R36 (pipeline_20261128T181013 KAT stage, test_gt_econsim_r34 E13): the record a run writes. Only a run with a core
+    stage writes gt_pipeline_last.json (the record the page, econsim and G35 read); a partial run of none of them (the
+    GT-B144 `--stages refresh` regen tail) writes gt_pipeline_refresh_last.json, so it can never replace the full record
+    with one that lists no stages. Pure."""
+    return 'gt_pipeline_last.json' if any(s in CORE_STAGES for s in want) else 'gt_pipeline_refresh_last.json'
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--sim', action='store_true')
@@ -325,6 +382,8 @@ def main(argv):
     ap.add_argument('--stages', default=','.join(STAGES))
     ap.add_argument('--progress', default=None)
     ap.add_argument('--done', default=None, help='marker file written at the end (the monitor waits for it)')
+    ap.add_argument('--refresh-live', action='store_true', help='R36 GT-B144: run the regen tail of read-only live feeders '
+                    'before step G (announce the live probe first); without it the tail is listed only')
     a = ap.parse_args(argv)
     ts = datetime.datetime.now().strftime('%Y%m%dT%H%M%S')
     run_id = a.run_id or f'gtp-{ts}'
@@ -367,8 +426,17 @@ def main(argv):
     text = json.dumps(summary, indent=1, sort_keys=True, default=str)
     if banguard.scan_text(text):
         raise banguard.BannedAddress('the pipeline summary would carry a banned address')
-    (RUNTIME / 'gt_pipeline_last.json').write_text(text)
+    last = RUNTIME / record_name(want)
+    last.write_text(text)
     p.event('report', 'PASS' if summary['pass'] else 'FAIL', verdict=verdict, wall_s=summary['wall_s'])
+    if a.refresh_live or 'refresh' in want:     # R36 GT-B144: the regen tail before step G (plan only without the flag)
+        try:
+            ok_r, r_r = st_refresh(p, live=a.refresh_live)
+        except Exception as e:  # noqa: BLE001 — a crashed stage is a FAIL with its reason
+            ok_r, r_r = False, {'error': f'{type(e).__name__}: {e}'}
+        verdict['refresh'] = ok_r
+        summary['results']['refresh'] = r_r
+        summary['pass'] = all(verdict.values())
     if 'coherence' in want:                     # r34 WS1: step G after the report; the record is rewritten with it
         try:
             ok_c, r_c = st_coherence(p)
@@ -384,7 +452,7 @@ def main(argv):
         text = json.dumps(summary, indent=1, sort_keys=True, default=str)
         if banguard.scan_text(text):
             raise banguard.BannedAddress('the pipeline summary would carry a banned address')
-        (RUNTIME / 'gt_pipeline_last.json').write_text(text)
+        last.write_text(text)
     if a.done:
         Path(a.done).write_text(('PASS' if summary['pass'] else 'FAIL') + f' {run_id}\n')
     return 0 if summary['pass'] else 4

@@ -1,0 +1,11 @@
+{
+ "progress": {
+  "from": 0,
+  "next_topo": 7876001,
+  "t": "2026-11-09T12:26:40Z",
+  "to": 7876000,
+  "verified_blocks": 7876001
+ },
+ "tip": 7965870,
+ "tip_source": "harness/runtime/gt_contracts_mainnet.json height (the mainnet height a coordinator read recorded at 2026-11-28T01:44:52-0800; EXT)"
+}

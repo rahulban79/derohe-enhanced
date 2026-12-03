@@ -92,6 +92,7 @@ def main(argv):
             pf = gtlib.write_record('harness/runtime/gt_plan_mainnet.json', json.dumps(plan, indent=1, sort_keys=True) + '\n')   # r34 INF-H4
             run.event('viability', viable=plan['viable'], plan=plan.get('plan'), min_budget=plan.get('min_budget_each_atomic'))
             if plan['viable']:
+                gtlib.preflight_equivalent('cycle', 'mainnet', code_versions={'attest': gtlib.attest_src(3), 'service': 'gt_service.bas', 'prize': 'gt_prize.bas', 'audit': gtlib.AUDIT_SRC['3.3']})   # R36 GT-B136: gt_cycle's default contracts
                 r = subprocess.run(['nice', '-n', '15', sys.executable, '-I', str(ROOT / 'playbooks/gt_cycle.py'), '--network',
                                     'mainnet', '--wallets', 'm1,m2', '--mainnet-confirm', '--rebuild', '--plan', str(pf)],
                                    cwd=ROOT, capture_output=True, text=True)

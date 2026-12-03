@@ -483,11 +483,24 @@ func (connection *Connection) process_object_response_run(response Objects, sent
 		// check if we can add ourselves to chain
 		// r23c (verify): finish() is deferred so a panic out of the add path can never leave the overlap polling
 		note_block_seen(connection, cbl.Bl.GetHash(), int64(cbl.Bl.Height)) // r25 (CO24-C5)
+		pow_before := pow_recovered_panics()                                // r36 B363 (r36_pow_local_recovery.go)
 		err, ok := func() (error, bool) { defer overlap.finish(); return Add_Complete_Block_HF3(chain, &cbl) }()
 		if ok {
 			run.keep(overlap) // r24: the next block (maybe in the next response) may skip its own prewarm
 		}
-		note_block_result(connection, &cbl, err, ok) // r25 (CO24-C3/C4): attributed verdict (consensus_obs_r25.go)
+		// r36 B363: an invalid-PoW refusal under a local AstroBWTv3 recovery is verified once more, locally
+		local_pow := pow_recheck(pow_before, !ok && err == errormsg.ErrInvalidPoW, func() bool {
+			err, ok = block_add_hf3(chain, &cbl)
+			return !ok && err == errormsg.ErrInvalidPoW
+		})
+		note_block_result(connection, &cbl, err, ok)           // r25 (CO24-C3/C4): attributed verdict (consensus_obs_r25.go)
+		if !ok && err == errormsg.ErrInvalidPoW && local_pow { // r36 B363: our hasher, not the peer: no penalty, no exit
+			connection.logger.V(1).Info("PoW refusal under a local AstroBWTv3 panic recovery; peer not penalised", "blid", cbl.Bl.GetHash())
+			if syncing {
+				return nil
+			}
+			return err
+		}
 		if !ok && err == errormsg.ErrInvalidPoW {
 			connection.logger.V(2).Error(err, "This peer should be banned")
 			connection.penalize("invalid_pow")

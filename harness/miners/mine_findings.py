@@ -38,6 +38,57 @@ def val(f, needle, cast=int):
     return cast(m.group(1).replace('_', '')) if m else None
 
 
+# R36 B385: (function, source, declaration line, test file, test declaration, the test line that exercises it, claim)
+RISK_PINS = [
+    ('ConvertDifficultyToBig', 'blockchain/difficulty.go', 'func ConvertDifficultyToBig(difficultyi uint64) *big.Int {',
+     'blockchain/r36_risk_pins_test.go', 'func TestR36ConvertDifficultyToBigIsTwoTo256OverD(t *testing.T) {',
+     'if got := ConvertDifficultyToBig(d); got.Cmp(want) != 0 {',
+     'The PoW target is 2^256 divided by the difficulty, and a zero difficulty panics instead of yielding a target; '
+     'the test checks six difficulties from 1 to 2^64-1 and the panic.'),
+    ('ConvertIntegerDifficultyToBig', 'blockchain/difficulty.go', 'func ConvertIntegerDifficultyToBig(difficultyi *big.Int) *big.Int {',
+     'blockchain/r36_risk_pins_test.go', 'func TestR36ConvertDifficultyToBigIsTwoTo256OverD(t *testing.T) {',
+     'if got := ConvertIntegerDifficultyToBig(new(big.Int).SetUint64(d)); got.Cmp(want) != 0 {',
+     'The big-integer form gives the same 2^256 / difficulty target as the uint64 form for the same six difficulties, '
+     'and also panics on zero.'),
+    ('CheckPowHash', 'blockchain/difficulty.go', 'func CheckPowHash(pow_hash crypto.Hash, difficulty uint64) bool {',
+     'blockchain/r36_risk_pins_test.go', 'func TestR36CheckPowHashBoundary(t *testing.T) {',
+     'if !CheckPowHash(at, d) || !CheckPowHashBig(at, bd) {',
+     'A hash passes exactly when its little-endian value is at most the target: equal and one below pass, one above '
+     'fails, at three difficulties; the all-zero hash passes any difficulty and the all-ones hash fails difficulty 2.'),
+    ('CheckPowHashBig', 'blockchain/difficulty.go', 'func CheckPowHashBig(pow_hash crypto.Hash, big_difficulty_integer *big.Int) bool {',
+     'blockchain/r36_risk_pins_test.go', 'func TestR36CheckPowHashBoundary(t *testing.T) {',
+     'if CheckPowHash(above, d) || CheckPowHashBig(above, bd) {',
+     'The big-integer check has the same boundary as CheckPowHash at every tested difficulty.'),
+    ('Calculate_TX_fee', 'blockchain/tx_fees.go',
+     'func (chain *Blockchain) Calculate_TX_fee(hard_fork_version int64, tx_size uint64) uint64 {',
+     'blockchain/r32_reward_split_test.go', 'func TestR32_FeeFloor(t *testing.T) {',
+     'if got := chain.Calculate_TX_fee(hf, c.size); got != c.want {',
+     'The minimum fee per transaction size is pinned case by case for the hard-fork versions the chain runs.'),
+    ('Rewind_Chain', 'blockchain/blockchain.go', 'func (chain *Blockchain) Rewind_Chain(rewind_count int) (result bool) {',
+     'blockchain/r35_storage_pins_test.go', 'func TestR35RewindAtFloorIsNoop(t *testing.T) {',
+     'if e.chain.Rewind_Chain(int(topo) + 5) {',
+     'A rewind past the stored floor is refused (it returns false and changes nothing).'),
+    ('Prune_Blockchain', 'blockchain/prune_history.go', 'func Prune_Blockchain(prune_topo int64) (err error) {',
+     'blockchain/r28_sc_flow_test.go', 'func TestR28PruneHistoryPreservesStateKAT(t *testing.T) {',
+     'if err := blockchain.Prune_Blockchain(prune_topo); err != nil {',
+     'Pruning the history keeps the balance and smart-contract state the chain computes (a known-answer test).'),
+    ('IsAddressHashValid', 'blockchain/miner_block.go',
+     'func (chain *Blockchain) IsAddressHashValid(skip_cache bool, hashes ...crypto.Hash) (found bool) {',
+     'blockchain/r35_storage_pins_test.go', 'func TestR35RegistrationLagPin(t *testing.T) {',
+     'state := e.chain.IsAddressHashValid(false, keyhash) // false: always the state at top-25',
+     'An address registered at the tip is not yet valid for a miner key: the check reads the state 25 blocks below.'),
+    ('LocatePruneTopo', 'blockchain/storetopo.go', 'func (s *storetopofs) LocatePruneTopo() int64 {',
+     'blockchain/r31_d3_topo_pin_test.go', 'func TestR31TopoSearchPinsDiscardedReads(t *testing.T) {',
+     'if got := p.LocatePruneTopo(); got != 119 {',
+     'The prune-floor search returns the pinned topoheight on a fixture store whose discarded reads are counted.'),
+    ('ConvertBlockToMiniblock', 'blockchain/miner_block.go',
+     'func ConvertBlockToMiniblock(bl block.Block, miniblock_miner_address rpc.Address) (mbl block.MiniBlock) {',
+     'blockchain/r35_storage_pins_test.go', 'func TestR35TornTxReincludeRejected(t *testing.T) {',
+     'mbl := blockchain.ConvertBlockToMiniblock(*cbl.Bl, e.miner)',
+     'A block template sealed with the miniblock this function derives is the block the test drives through the chain.'),
+]
+
+
 def main():
     rows, unv = [], []
 
@@ -242,6 +293,12 @@ def main():
       impact='A SIGKILL or power loss costs at most five minutes of peer knowledge instead of all of it.',
       action='Shipped in commit 9612278.')
 
+    # ---------- R36 B385: the blockchain risk functions the page was silent about (coverage 10/35), each with the test
+    # that pins it. A row cites the function's declaration line and its test (declaration + the line that calls it), so
+    # the coverage miner counts the function covered only while both anchors resolve (no anchor, no row).
+    for fn, src, decl, test, tdecl, call, what in RISK_PINS:
+        F(f'pin-{fn.lower()}', 'findings', f'Risk function {fn} is pinned by {tdecl.split("(")[0].replace("func ", "")}',
+          'analysis', what, [(src, decl), (test, tdecl), (test, call)])
     M.emit('findings', rows, unv, 'mine_findings.py')
 
 

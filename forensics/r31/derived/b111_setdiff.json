@@ -1,0 +1,49 @@
+{
+ "checks": {
+  "key_count_equals_recorded": true,
+  "keydiff_ok": true,
+  "one_key_not_registered": true,
+  "registered_keys_equal_registrations_through_archive": true,
+  "root_equals_recorded": true,
+  "that_key_is_the_genesis_key": true
+ },
+ "class": "DC3",
+ "counts": {
+  "balance_key_lens": {
+   "33": 2141530
+  },
+  "balance_keys": 2141530,
+  "keys_in_regs": 2141529,
+  "keys_not_in_regs": 1,
+  "reg_digests": 2141954,
+  "reg_distinct": 2141954,
+  "regs_not_in_keys": 425
+ },
+ "genesis_key": {
+  "anchor": "config/config.go:118",
+  "note": "the key itself is not written (rule 13)",
+  "sha256_of_hex (r30 record)": "5be1772344eb081340e60b4f0bca01bee0ce0b311345f07091e331dc36900611",
+  "sha256_of_key_bytes": "a7b04bf54f5d7ec39faa678e9350e688f56df615bd49286e8493f2ff6766405b"
+ },
+ "inputs": {
+  "archive version_root.bin": "c7e3fcd759413294f2e77cd720cfeaf39ae7b24fc9cd7d8738efae5251ec346b",
+  "harness/runtime/r30_b111_premine.json": "2ea0801b17b9b9869865838374798986e79fd111bf44183a79ebce2468f97256",
+  "harness/runtime/r30_genesis_b111_keys.json": "b4b9af76a6d9788df4e8f7a4707b7075c8133bc45efc4e2e8a1507354eeb8b1f",
+  "regkeys.bin": "4458218936353de17fcea87e3c4ce066fd617e1ee88ff6ecd5715fb2d78174f3",
+  "regkeys.bin (r30_genesis_b111_keys.json)": "4458218936353de17fcea87e3c4ce066fd617e1ee88ff6ecd5715fb2d78174f3",
+  "tools/forensics/keydiff/main.go": "0da64caac4ecdafdeb7374a98dacda98ae4f162612eab6896c714075eb9947a8"
+ },
+ "key_digest_set_sha256": "26b08d524c33e166178f4d9287560c92426833ccca066b2887207694711c6cf9",
+ "question": "is the one balance-tree key without a registration the genesis premine key (blockchain/transaction_execute.go:73-81 Puts it with no REGISTRATION tx)?",
+ "regs_not_in_keys_note": "registration keys first registered above topo 7,467,515 (the census runs to 7,876,000)",
+ "root": "d3345594b8bb324b60940c0bea625c57567f09ac889704dba57935de407bd324",
+ "row": "B111",
+ "schema": "r31 b111 set diff v1 (rft \u00a77 B111 residual)",
+ "scope": {
+  "state_version": 18960,
+  "store": "APFS clone of the held replaywall archive balances (removed after the run; never the live store)",
+  "topo": 7467515
+ },
+ "status": "CONFIRMED",
+ "supersedes_hypothesis": "harness/runtime/r30_b111_premine.json"
+}

@@ -435,7 +435,7 @@ func handle_prompt_command(l *readline.Instance, line string) {
 		*/
 
 	case "q", "bye", "exit", "quit":
-		globals.Exit_In_Progress = true
+		set_exit_in_progress()
 		if wallet != nil {
 			wallet.Close_Encrypted_Wallet() // overwrite previous instance
 		}

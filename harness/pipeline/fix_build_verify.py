@@ -1162,6 +1162,7 @@ KEY_ENV = ('GOFLAGS', 'GOOS', 'GOARCH', 'CGO_ENABLED', 'GOEXPERIMENT', 'GOWORK',
 KEY_EXCLUDE = ('harness/loop/runs', 'harness/loop/PIPELINE_LAST.json', 'harness/loop/PIPELINE_FULL_LAST.json',
                'harness/loop/.PIPELINE_LAST.json.tmp')
 S1_ARGV = [sys.executable, 'harness/consensus_guard.py', '--json', 'harness/loop/CONSENSUS_GUARD.json']
+GOLINT_ARGV = [sys.executable, '-I', 'harness/kit/golint_extra.py', 'check']   # R36 B354: S2 shadow + SA4006 (offline)
 VET_PKGS = ['./p2p/', './blockchain/', './astrobwt/astrobwtv3/', './cmd/dero-miner/', './cmd/dero-miner/dsa/',
             './cmd/dero-miner/gsplit/', './glue/rwc/', './walletapi/rpcserver/', './metrics/', './cmd/derod/', './cmd/derod/rpc/',
             './p2p/nat/', './cmd/explorer/...', './walletapi/...', './cmd/dero-wallet-cli/', './cmd/simulator/',
@@ -1294,7 +1295,7 @@ def s1_guard():
 
 def s2_format():
     event('format', 'START')
-    key, parts, prior = cached_pass('format', ['gofmt', '-l', *OWNED] + ['go', 'vet', *VET_PKGS])   # r31 (B252c)
+    key, parts, prior = cached_pass('format', ['gofmt', '-l', *OWNED] + ['go', 'vet', *VET_PKGS] + GOLINT_ARGV)   # r31 (B252c)
     if prior:
         return
     rc, out, err = sh(['gofmt', '-l', *OWNED])
@@ -1312,8 +1313,19 @@ def s2_format():
     if unformatted or new:
         event('format', 'FAIL', unformatted=unformatted, vet_new=new)
         finish(6)
-    event('format', 'PASS', gofmt='clean', vet='only the 3 pre-existing "unreachable code" findings')
-    remember_pass('format', key, parts, {'gofmt': 'clean', 'vet': 'only the 3 pre-existing "unreachable code" findings'})
+    # ── R36 B354 (lane L4) begin: shadow + staticcheck SA4006 against their upstream baseline (kit/golint_extra.py) ──
+    rc, lint_out, lint_err = sh([*GOLINT_ARGV, *VET_PKGS], timeout=900)
+    try:
+        lint = json.loads(lint_out.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        lint = {'refused': f'unreadable output rc {rc}: {(lint_out + lint_err)[-300:]}'}
+    if rc != 0 or lint.get('refused'):
+        event('format', 'FAIL', golint_rc=rc, golint=lint)
+        finish(6)
+    # ── R36 B354 end ──
+    event('format', 'PASS', gofmt='clean', vet='only the 3 pre-existing "unreachable code" findings', golint=lint)
+    remember_pass('format', key, parts, {'gofmt': 'clean', 'vet': 'only the 3 pre-existing "unreachable code" findings',
+                                         'golint': lint})
 
 
 # R35 B378 (HK-03): the whole upstream suites S3 runs (no -race, no -run filter). Before R35 only p2p/ and blockchain/
@@ -2180,7 +2192,7 @@ VET_PKGS += [p for p in ('./glue/dvmscreen/', './tools/forensics/dvmcensus/') if
 # census found unregistered, and the new Go files this fork owns (gofmt)
 for _pkg, _pat in {
     './astrobwt/astrobwtv3/': 'TestR35AstroBWTv3BigEndianStride',
-    './blockchain/': 'TestR35ProofBoundCoversCalcSupplyLimit|TestR35RegistrationLagPin|TestR35RewindAtFloorIsNoop|TestR35RewindAtPruneFloorIsNoop|TestR35SimVsChainTXIDBranch|TestR35TemplateRegistrationsUncapped|TestR35TopoWriteFailureIgnored|TestR35TornTxReincludeRejected|TestR35UserKeyAssetKeyNamespace',
+    './blockchain/': 'TestR35ProofBoundCoversCalcSupplyLimit|TestR35RegistrationLagPin|TestR35RewindAtFloorIsNoop|TestR35RewindAtPruneFloorIsNoop|TestR35SimVsChainTXIDBranch|TestR35TemplateRegistrationsCapped|TestR35TopoWriteFailureRefused|TestR35TornTxReincludeRejected|TestR35UserKeyAssetKeyNamespace',
         './cmd/dero-wallet-cli/': 'TestR35EnvSecretsPrecedence|TestR35SignalSavesAndClosesWallet|TestR35VerifyPaymentProofCommand',
     './cmd/derod/': 'TestR35BinarySIGHUPOrderedShutdown|TestR35BinaryStartupFailuresExitNonZero|TestR35CheckBindFlags|TestR35ConsensusEnvRefusalPerNetwork|TestR35ConsoleFilesUnderDatadir|TestR35CtrlCRequestsExit|TestR35DerodExitSignalsSIGHUP|TestR35EndianRefusal|TestR35EndianRefusalFirstInMain|TestR35PopRequest|TestR35StartupFailuresExitNonZero',
     './cmd/derod/rpc/': 'TestR35BindAddressesFailClosed|TestR35DebitFloorAndCountOnce|TestR35EstimateNonlocalBusy|TestR35EstimateRunawayCapAtomic|TestR35ForeignAnswerBytesDebited|TestR35GetSCCursorCacheSameAnswer|TestR35GetSCScanCharged|TestR35GetworkDefaultBindLoopbackOffMainnet|TestR35OneWeightTable|TestR35OverBucketDebit|TestR35PowRecoveredPanicsExported|TestR35RemoteErrorSanitized|TestR35RemoteLargeAnswerDebited|TestR35RemoteWSObserved|TestR35SanitizeRemoteText|TestR35SendRawStackCut|TestR35SumRecoveredEveryLevel|TestR35SyncInfoCallerClass',
@@ -2841,7 +2853,11 @@ def s3s_soundness():
 # PASS event. KAT_SERIAL lists the KATs that must run alone, after the pool (shared runtime state, MK3->MK7 class);
 # DERO_KAT_JOBS=1 restores the pre-R35 serial order exactly.
 KAT_JOBS_MAX = 6
-KAT_SERIAL = ()
+# R36 B430 (full run 14): KATs that write their planted copies BESIDE the real module (the module computes ROOT from
+# __file__, so the copy must sit in the same directory) create and delete harness/gametheory/_kat_*.py while they run;
+# test_gt_floor_callers_r34h copies harness/gametheory in the pool and hit a vanished _kat_follower_*.py (shutil.Error).
+# They run alone, after the pool. test_kat_serial_writers_r36 finds every KAT with that pattern and requires it here.
+KAT_SERIAL = ('test_b112_verdict_r36.py', 'test_gt_follower_r36.py', 'test_gt_pool_keeper_r36.py')
 
 
 def kat_jobs(census, env=None, preflight=None):
@@ -2928,6 +2944,13 @@ def s3k_kats():
     jobs = kat_jobs(_census)                           # R35 B370: the bounded pool (1 = the serial pre-R35 loop)
     event('kats', 'INFO', jobs=jobs, n_kats=len(kats), serial=[q.name for q in kats if q.name in KAT_SERIAL])
     abort, seen = {}, set()
+    _KT = _katrace() if globals().get('S7_SKIP', [False])[0] else None   # R36 GT-B109 (--s7-skip): S3k records its PASS digests
+    _rs = _KT.newest_readsets(ROOT) if _KT else None
+    try:
+        _s3k_traces = _KT.load_readsets(_rs) if _rs else {}
+    except (OSError, ValueError):
+        _s3k_traces = {}
+    _s3k_cache = _KT.cache_load(ROOT) if _KT else None
 
     def one(p):
         limit = step_timeout(str(p.relative_to(ROOT)), _budgets, _HK, _cf)
@@ -2952,6 +2975,9 @@ def s3k_kats():
         # r31 (B250): one INFO event per KAT, so the record shows the stage's work while it runs (a watchdog judging
         # liveness by the log / record saw nothing for 40-76 min and declared closed-loop run 4 STALLED in S3k)
         event('kats', 'INFO', kat=p.name, rc=rc, secs=round(time.monotonic() - t0, 1), last=done[p.name])
+        if _s3k_cache is not None:                     # R36 GT-B109: S3k's PASS seeds the S7 skip (same input digest)
+            _KT.cache_put(_s3k_cache, p.name, _KT.skip_digest(str(p.relative_to(ROOT)), _s3k_traces.get(p.name), ROOT),
+                          rc, f'pipeline-{TS} S3k', done[p.name])
         if rc != 0:
             # r34 close (GT-B118, D-GT-82): a failing KAT no longer ends the stage: every KAT runs and the stage FAILs
             # once naming all of them (run 4 hid 7 failures behind the first; each hidden one cost a ~2 h full run).
@@ -2961,6 +2987,11 @@ def s3k_kats():
         ext = fence_check('kats', p.name)                  # r34 (INF-H4)
         if ext and not abort:
             abort.update(kat=p.name, why='external_write', files=ext[:20])
+    if _s3k_cache is not None:
+        try:
+            _KT.cache_write(_s3k_cache, ROOT)
+        except OSError as e:
+            event('kats', 'INFO', kat_cache_unwritten=f'{type(e).__name__}: {e}')
     rank = {q.name: i for i, q in enumerate(kats)}
     failed.sort(key=rank.get)                          # R35 B370: the serial order, so a pool run names what a serial run names
     if abort:
@@ -4089,6 +4120,100 @@ def paused_skip(step, track, root):
     return f'{key}: miner track paused and {need} absent (rft §0.3): skipped, its gates report PAUSED'
 
 
+# ── R36 B370 / GT-B111 / GT-B109 (lane L4) begin: the S7 KAT block ──
+# The KAT block was 6,476 s of the 7,363 s project stage (pipeline_20261127T015925: 278 KAT files one at a time).
+#   pool  (GT-B111) the TREE-PURE KATs of the newest harness/runtime/kat_readsets_<ts>.json (kit/katrace.py: traced
+#         rc 0, no write in the tree, no read of a file another KAT writes) run in a bounded pool of at most
+#         S7_POOL_MAX, longest budget first; every other KAT, and every KAT without a trace, runs alone after the pool in
+#         sorted order (as before). No readsets file: all serial, the pre-R36 loop. DERO_S7_JOBS=1: serial.
+#   skip  (GT-B109 / B370; opt-in --s7-skip) a KAT whose whole input is known (katrace.skip_digest: pure, no
+#         subprocess, no non-repo read) and whose input digest equals a PASS cached within 24 h (S3k or an earlier S7:
+#         harness/runtime/kat_pass_cache.json) is booked as an INFO event with rc 0, its cached last line and
+#         skipped='cached PASS ...' naming the run; a certifying round-close run never passes --s7-skip.
+# The events are the loop's own (step, rc, last, secs), so stepbudget, kat_file_fields and the gates read them unchanged.
+S7_KATS_MARK = '__s7_kat_block__'
+S7_POOL_MAX = 4
+S7_SKIP = [False]
+
+
+def _katrace():
+    try:
+        spec = importlib.util.spec_from_file_location(f'katrace_for_pipeline_{id(HARNESS)}', HARNESS / 'kit/katrace.py')
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+    except (OSError, ImportError, SyntaxError):
+        return None
+
+
+def s7_kat_plan(names, traces, census, env=None):
+    """(pool, serial, jobs) of the S7 KAT block. Pure but for kat_jobs' preflight (only when a pool exists)."""
+    env = os.environ if env is None else env
+    KT = _katrace()
+    if KT is None or not traces:
+        return [], list(names), 1
+    pool, serial = KT.pool_plan(list(names), traces)
+    v = str(env.get('DERO_S7_JOBS') or '').strip()
+    jobs = 1 if not pool else min(S7_POOL_MAX, max(1, int(v)) if v.isdigit() else kat_jobs(census, env))
+    if jobs <= 1:
+        return [], list(names), 1
+    return pool, serial, jobs
+
+
+def s7_kat_block(kat_steps, budgets, hk, cf, census):
+    KT = _katrace()
+    rs = KT.newest_readsets(ROOT) if KT else None
+    try:
+        traces = KT.load_readsets(rs) if rs else {}
+    except (OSError, ValueError):
+        traces = {}
+    by_name = {Path(st[1]).name: st for st in kat_steps}
+    pool, serial, jobs = s7_kat_plan(list(by_name), traces, census)
+    skip_on = bool(S7_SKIP[0]) and KT is not None and str(os.environ.get('DERO_S7_ALL') or '') != '1'
+    cache = KT.cache_load(ROOT) if skip_on else {}
+    event('project', 'INFO', s7_kats={'kats': len(by_name), 'pool': len(pool), 'serial': len(serial), 'jobs': jobs,
+                                      'readsets': rs.name if rs else None, 'skip': skip_on})
+
+    def one(p):
+        st = by_name[p.name]
+        dig = KT.skip_digest(st[1], traces.get(p.name), ROOT) if skip_on else None
+        hit = KT.cache_hit(cache, p.name, dig) if skip_on else None
+        if hit:
+            return st, None, hit, dig
+        limit = step_timeout(' '.join(st[1:3]), budgets, hk, cf)
+        t0 = time.monotonic()
+        rc, out, err, hung = run_step(st, limit, sh, hk)
+        return st, (rc, out, err, hung, round(time.monotonic() - t0, 1)), None, dig
+
+    items = [ROOT / by_name[n][1] for n in pool] + [ROOT / by_name[n][1] for n in serial]
+    weight = lambda q: step_timeout(str(q.relative_to(ROOT)), budgets, hk)
+    for st, res, hit, dig in kat_pool(items, one, jobs, lambda: False, set(serial), weight):
+        step = ' '.join(st[1:3])
+        if hit:
+            event('project', 'INFO', step=step, rc=0, last=hit.get('last') or [], secs=0.0,
+                  skipped=f"cached PASS: input digest unchanged since {hit.get('run')}", cached_from=hit.get('run'))
+            continue
+        rc, out, err, hung, secs = res
+        if hung:
+            s7_failed(step, why='HUNG' if hung.pop('bound', 'HUNG') == 'HUNG' else 'RSS', secs=secs, **hung)
+            continue
+        last = (out + err).strip().splitlines()[-1:] if (out + err).strip() else []
+        event('project', 'INFO', step=step, rc=rc, last=last, secs=secs)
+        if skip_on:
+            KT.cache_put(cache, Path(st[1]).name, dig, rc, f'pipeline-{TS} S7', last)
+        if rc != 0:
+            s7_failed(step, why=f'exit {rc}', tail=(out + err)[-800:])
+        ext = fence_check('project', step)
+        if ext:
+            s7_failed(step, why='external_write', files=ext[:20])
+    if skip_on:
+        try:
+            KT.cache_write(cache, ROOT)
+        except OSError as e:
+            event('project', 'INFO', kat_cache_unwritten=f'{type(e).__name__}: {e}')
+# ── R36 B370 / GT-B111 / GT-B109 end ──
+
+
 def s7_project():
     event('project', 'START')
     steps = [[sys.executable, 'harness/intel/log_intel.py', '--json-only'],
@@ -4161,6 +4286,14 @@ def s7_project():
              # then fails a round without them or without this round's positive-control record (GT-B133)
              [sys.executable, 'harness/gametheory/twonode_round.py', 's7'],
              [sys.executable, 'harness/kit/twonode_gate.py'],
+             # R36 GT-B105 (D-GT-98): node 3 (stock upstream build, RPC 50102) against node 1 every round: node2_check --role
+             # node3 --write (A1..A9) and the two-node round (consensus / bootstrap tree, peer overlap, diversity); read-only
+             [sys.executable, 'harness/gametheory/twonode_round.py', 's7', '--role', 'node3'],
+             # R36 GT-B156 (D-GT-96): the live emission-auditor read FAIL-CLOSED per GT epoch (disclosure_s7: no reading,
+             # a failed cross-check or a round GT record outside the audited segment exit 3), then the observatory's
+             # cadence gate G26k (>= 2 consecutive in-round tip captures <= 12 h apart, 0-gap union; exit 3)
+             [sys.executable, 'harness/intel/disclosure_s7.py'],
+             [sys.executable, 'harness/intel/consensus_cadence.py', 'gate'],
              # WS4 supply / lock ledger from the committed records (no RPC), its summary on the status record, the
              # realized boost transfer of every committed epoch audit, then the ledger's own identities
              [sys.executable, 'harness/gametheory/supply_lock.py', '--from-records'],
@@ -4180,8 +4313,9 @@ def s7_project():
     # r33 (project-only pipeline_20261118T080213, SA1/SA8): test_src_arch_page_r33 checks dero-src-arch.html against the
     # live area scorecard and the consensus/peer captures, which this stage rewrites above, while the page is rebuilt
     # only below (gen_deroarch build after the miners): it runs after that build (AFTER_BUILD_KATS), not in the glob
-    steps += [[sys.executable, str(p.relative_to(ROOT))] for p in sorted((HARNESS / 'kat').glob('test_*.py'))
-              if p.name not in AFTER_BUILD_KATS]
+    kat_steps = [[sys.executable, str(p.relative_to(ROOT))] for p in sorted((HARNESS / 'kat').glob('test_*.py'))
+                 if p.name not in AFTER_BUILD_KATS]
+    steps += [[sys.executable, S7_KATS_MARK]]          # R36 B370 / GT-B111 / GT-B109: the KAT block (s7_kat_block)
     steps += [[sys.executable, 'harness/prep_corpus.py']]
     steps += [[sys.executable, f'harness/miners/mine_{m}.py'] for m in
               ('inventory', 'consts', 'flows', 'logbridge', 'localdiff', 'evolution', 'findings', 'press', 'forensics', 'intel', 'areas', 'consensus', 'peers')]   # r23c: evolution (git); r24: consensus observatory rows; r24: peers (mine_peers.py)
@@ -4198,7 +4332,14 @@ def s7_project():
     # re-rendering after run_gates still failed G25, which runs inside run_gates).
     # r28d: a sub-round (r28d, like r23b/r23c) has no ledger page of its own and re-renders its parent's page (dero-r1-r28.html)
     _lm = re.fullmatch(r'r(\d+)[a-z]?', str(CUR_ROUND.get('id') or ''))
-    if _lm and (ROOT / f'artifacts/dero-r1-r{_lm.group(1)}.html').exists():
+    # R36 B401: also when gen_ledger.py supports the round (its LAST_CHOICES, read as text, as regen_round.ledger_supports
+    # does) but the page does not exist yet: it is created here instead of being skipped every run
+    try:
+        _lc = re.search(r'^LAST_CHOICES = \(([0-9, ]+)\)', (ROOT / 'artifacts/src/gen_ledger.py').read_text(), re.M)
+    except OSError:
+        _lc = None
+    _supp = bool(_lm and _lc) and int(_lm.group(1)) in {int(x) for x in _lc.group(1).replace(' ', '').split(',') if x}
+    if _lm and ((ROOT / f'artifacts/dero-r1-r{_lm.group(1)}.html').exists() or _supp):
         steps += [[sys.executable, 'artifacts/src/gen_ledger.py', '--last', _lm.group(1), f'artifacts/dero-r1-r{_lm.group(1)}.html']]
     # r30 (B225): the soundness page's generated record blocks must be current before G22 judges the page (exit 3 =
     # stale: run soundpage.py --write-gen, as regen_round does)
@@ -4238,6 +4379,9 @@ def s7_project():
         skip = paused_skip(st[1], MINER_TRACK[0], ROOT)                    # r26 B101
         if skip:
             event('project', 'INFO', step=' '.join(st[1:3]), skipped=skip)   # INFO: SKIP would overwrite the stage status
+            continue
+        if st[1] == S7_KATS_MARK:                                          # R36 B370: the KAT block (pool / skip)
+            s7_kat_block(kat_steps, _budgets, _HK, _cf, _census)
             continue
         key = next((k for k in JUDGED if Path(st[1]).stem == k), None)   # r24: the script's own name (see judged_step)
         pat = JUDGED[key][1] if key else None
@@ -4373,6 +4517,8 @@ def main():
     ap.add_argument('--project-only', action='store_true', help='only S7: re-project and gate the installed state')
     ap.add_argument('--keep-going', action='store_true', help='r34 (INF-H6; --project-only only): S7 runs every step and '
                     'fails at the end naming every failed step')
+    ap.add_argument('--s7-skip', action='store_true', help='R36 (B370 / GT-B109): S7 books a pure KAT whose input digest '
+                    'equals a PASS cached within 24 h as a cached PASS instead of re-running it (never on a certifying run)')
     ap.add_argument('--no-regen', action='store_true', help='r34 (INF-H16; --project-only): skip the closing regen_round '
                     '--apply + tree check (recorded SKIP)')
     ap.add_argument('--new-tests-base', default=None,
@@ -4426,6 +4572,7 @@ def main():
             event('round', 'FAIL', errors=rerr, warnings=rwarn)
             finish(2)
         event('round', 'INFO', warnings=rwarn)
+    S7_SKIP[0] = bool(getattr(a, 's7_skip', False))                       # R36 B370 / GT-B109 (recorded in s7_kats)
     if a.project_only:
         SUMMARY['mode'] = 'project-only'
         pages_preflight()                     # r30 post-close (B271a): stale committed pages fail in seconds, not at S7
@@ -4475,6 +4622,71 @@ def main():
     s7_project()
     finish(0)
 
+
+
+# r36 close (D-58): tests, owned files of lanes L2..L7 (registered by the coordinator from each lane manifest)
+NEW_TESTS['./glue/strictparams/'] = (NEW_TESTS.get('./glue/strictparams/', '') + '|' if NEW_TESTS.get('./glue/strictparams/') else '') + 'TestR36StrictHashTypedFields|TestR36StrictHashExtraStrings|TestR36StrictArgumentDatatypeNamesLetter'   # r36 L2
+NEW_TESTS['./cmd/derod/rpc/'] = (NEW_TESTS.get('./cmd/derod/rpc/', '') + '|' if NEW_TESTS.get('./cmd/derod/rpc/') else '') + 'TestR36StrictHashParamsRefused'   # r36 L2
+NEW_TESTS['./walletapi/rpcserver/'] = (NEW_TESTS.get('./walletapi/rpcserver/', '') + '|' if NEW_TESTS.get('./walletapi/rpcserver/') else '') + 'TestR36WalletStrictHashParams'   # r36 L2
+NEW_TESTS['./walletapi/'] = (NEW_TESTS.get('./walletapi/', '') + '|' if NEW_TESTS.get('./walletapi/') else '') + 'TestR36CtScalarMultEqualsBn256|TestR36CtSharedSecretEqualsCrypto|TestR36CtScalarMultWiredAndScanned|TestR36CtScalarMultTimingSmoke'   # r36 L2
+NEW_TESTS['./p2p/'] = (NEW_TESTS.get('./p2p/', '') + '|' if NEW_TESTS.get('./p2p/') else '') + 'TestR36ConnLoggerPseudonym|TestR36NoAddressNamedLoggers|TestR36PowRecheckUnit|TestR36PowLocalRecoveryBlockNotScored|TestR36PowLocalRecoveryMiniblockNotScored|TestR36PowGuardWiredOnSyncPath|TestR36InvChunkBudget|TestR36NotifyINVChunksThrottled|TestR36GreyCounterRunning'   # r36 L2
+# R36 L2 B301: cmd/webwallet is js/wasm-only (no host go test); its tests run in harness/kat/test_webwallet_wasm_r36.py, never as NEW_TESTS (pipeline_20261128T165723 flaky stage: 'build constraints exclude all Go files')
+NEW_TESTS['./blockchain/'] = (NEW_TESTS.get('./blockchain/', '') + '|' if NEW_TESTS.get('./blockchain/') else '') + 'TestR36SCNotFoundLogIsVerbosityGated|TestR36StorageDifferentialSameBlocks|TestR36StoreBlockFailedWriteKeepsCopy|TestR36MigrateOneTxWriteFirst|TestR36StorefsWritesInPlacePinned|TestR36TopoSyncPinned|TestR36TemplateCacheIgnoresPoolFor100ms|TestR36HF4SplitRehearsal|TestR36DVMScenarios|TestR36SimWrapperMatchesChain|TestR36TemplateRegistrationSizeCounted'   # r36 L3
+NEW_TESTS['./blockchain/mempool/'] = (NEW_TESTS.get('./blockchain/mempool/', '') + '|' if NEW_TESTS.get('./blockchain/mempool/') else '') + 'TestR35HouseKeepingHeightRace'   # r36 L3
+NEW_TESTS['./dvm/'] = (NEW_TESTS.get('./dvm/', '') + '|' if NEW_TESTS.get('./dvm/') else '') + 'TestR36RecursionStopsAtLineBudget|TestR36RecursionCounterHasNoCap|TestR36ParseCacheHitMiss'   # r36 L3
+NEW_TESTS['./cmd/dero-wallet-cli/'] = (NEW_TESTS.get('./cmd/dero-wallet-cli/', '') + '|' if NEW_TESTS.get('./cmd/dero-wallet-cli/') else '') + 'TestR36ExitFlagWrittenUnderPromptMutex'   # r36 L3
+NEW_TESTS['./cmd/derod/'] = (NEW_TESTS.get('./cmd/derod/', '') + '|' if NEW_TESTS.get('./cmd/derod/') else '') + 'TestR36RedactedArgumentsHidePlacesAndIdentities|TestR36StartupLogsRedactedArguments'   # r36 L4
+NEW_TESTS['./walletapi/'] = (NEW_TESTS.get('./walletapi/', '') + '|' if NEW_TESTS.get('./walletapi/') else '') + 'TestR36WalletLogsAddressLengthOnly'   # r36 L4
+NEW_TESTS['./blockchain/'] = (NEW_TESTS.get('./blockchain/', '') + '|' if NEW_TESTS.get('./blockchain/') else '') + 'TestR36ConvertDifficultyToBigIsTwoTo256OverD|TestR36CheckPowHashBoundary'   # r36 L4
+NEW_TESTS['./glue/txprecheck/'] = (NEW_TESTS.get('./glue/txprecheck/', '') + '|' if NEW_TESTS.get('./glue/txprecheck/') else '') + 'TestR36PeekRingRefusesOutOfRangeRingByte|TestR36PeekRingShortBodiesPass'   # r36 L5
+NEW_TESTS['./glue/txcanon/'] = (NEW_TESTS.get('./glue/txcanon/', '') + '|' if NEW_TESTS.get('./glue/txcanon/') else '') + 'TestR36ObserveClassCensusCounts'   # r36 L5
+NEW_TESTS['./dvm/'] = (NEW_TESTS.get('./dvm/', '') + '|' if NEW_TESTS.get('./dvm/') else '') + 'TestR36JurorMixAttestV4|TestR36ExhaustivePrizeV32|TestR36ExhaustiveServiceV31|TestR36ExhaustiveAuditV34|TestR36ExhaustiveAuditV35|TestR36ExhaustivePoolV4|TestR36ExhaustiveBeaconV3|TestR36AttestV4ExhaustiveDeep|TestR36AttestV4TreasuryNetOfPaid|TestR36HF4ParserMajorVersion4|TestR36SimFidelityInputs|TestR36SimFidelityInertInputs|TestR36SimGasTxidBranch'   # r36 L6
+NEW_TESTS['./p2p/'] = (NEW_TESTS.get('./p2p/', '') + '|' if NEW_TESTS.get('./p2p/') else '') + 'TestR36FastsyncAgreeDefaultOff|TestR36FastsyncAgreeDissentRefused|TestR36FastsyncAgreeAccepted|TestR36FastsyncAgreeOneVotePerHostAndAbstain|TestR36FastsyncAgreeMalformedFailsClosed|TestR36TreeProbeShapeOnly|TestR36AgreePeersServingFirstDistinctHosts|TestR36UnbanSubnetNamesCoveringCIDR'   # r36 L6
+NEW_TESTS['./tools/nodehealth/'] = (NEW_TESTS.get('./tools/nodehealth/', '') + '|' if NEW_TESTS.get('./tools/nodehealth/') else '') + 'TestR36UnknownPrunedTaggedAndStrict|TestR36ForkRefEstablishesV3|TestR36ForkRefRefusals'   # r36 L6
+NEW_TESTS['./tools/launchd-derod/'] = (NEW_TESTS.get('./tools/launchd-derod/', '') + '|' if NEW_TESTS.get('./tools/launchd-derod/') else '') + 'TestR36PreflightInstalledFollowsLabel'   # r36 L6
+NEW_TESTS['./cmd/derod/rpc/'] = (NEW_TESTS.get('./cmd/derod/rpc/', '') + '|' if NEW_TESTS.get('./cmd/derod/rpc/') else '') + 'TestR36EstimateRefusesUnregisteredDest|TestR36CheckExternalTransfersOwnAsset|TestR36EstimateRefusesGasClasses|TestR36EmissionPartialVerified'   # r36 L7
+NEW_TESTS['./glue/dvmscreen/'] = (NEW_TESTS.get('./glue/dvmscreen/', '') + '|' if NEW_TESTS.get('./glue/dvmscreen/') else '') + 'TestR36DvmscreenGasClasses|TestR36DvmscreenGasMempool|TestR36DvmscreenGasRepoCensus'   # r36 L7
+NEW_TESTS['./glue/emission/'] = (NEW_TESTS.get('./glue/emission/', '') + '|' if NEW_TESTS.get('./glue/emission/') else '') + 'TestR36AuditBooksPartialPanicPayout|TestR36MatchPartialPayoutExact'   # r36 L7
+NEW_TESTS['./walletapi/'] = (NEW_TESTS.get('./walletapi/', '') + '|' if NEW_TESTS.get('./walletapi/') else '') + 'TestR36TransferRefusesNonCanonicalDestination|TestR36WalletDecodeUnknownType'   # r36 L7
+NEW_TESTS['./p2p/'] = (NEW_TESTS.get('./p2p/', '') + '|' if NEW_TESTS.get('./p2p/') else '') + 'TestR36StateAgreement'   # r36 L7
+NEW_TESTS['./dvm/'] = (NEW_TESTS.get('./dvm/', '') + '|' if NEW_TESTS.get('./dvm/') else '') + 'TestR36HexDoublingHashBound'   # r36 L7
+NEW_TESTS['./cryptography/crypto/'] = (NEW_TESTS.get('./cryptography/crypto/', '') + '|' if NEW_TESTS.get('./cryptography/crypto/') else '') + 'TestR36FXF1IndependentBaseStructural|TestR36FXF1HonestInnerProduct|TestR36FXF2SeedBindsBlinding'   # r36 L7
+NEW_TESTS['./blockchain/'] = (NEW_TESTS.get('./blockchain/', '') + '|' if NEW_TESTS.get('./blockchain/') else '') + 'TestR36ForkGateOldRuleWindow'   # r36 L7
+NEW_TESTS['./walletapi/'] = (NEW_TESTS.get('./walletapi/', '') + '|' if NEW_TESTS.get('./walletapi/') else '') + 'TestR36HistoryUndecodable|TestR37DupEntry'   # r36 B418 (forensics/prehf3-r36 merge)
+NEW_TESTS['./tools/forensics/scpaths/'] = (NEW_TESTS.get('./tools/forensics/scpaths/', '') + '|' if NEW_TESTS.get('./tools/forensics/scpaths/') else '') + 'TestR36SCPathsAlias|TestR36SCPathsSCBal|TestR36SCPathsGuard'   # r36 B423 D10/D13/D14 helper
+OWNED += [f for f in ['blockchain/blockchain.go', 'blockchain/mempool/mempool.go', 'blockchain/mempool/r35_housekeeping_race_test.go', 'blockchain/miner_block.go', 'blockchain/r35_storage_pins_test.go', 'blockchain/r35_topo_write_internal_test.go', 'blockchain/r36_dvm_scenarios_test.go', 'blockchain/r36_hf4_split_rehearsal_test.go', 'blockchain/r36_risk_pins_test.go', 'blockchain/r36_sc_notfound_log_test.go', 'blockchain/r36_sim_wrapper_test.go', 'blockchain/r36_storage_crash_safety_test.go', 'blockchain/r36_storefs_pin_test.go', 'blockchain/r36_template_cache_pin_test.go', 'blockchain/r36_template_reg_cap_test.go', 'blockchain/r36_topo_sync_pin_test.go', 'blockchain/store.go', 'blockchain/storefs.go', 'blockchain/transaction_execute.go', 'cmd/dero-wallet-cli/easymenu_pre_open.go', 'cmd/dero-wallet-cli/main.go', 'cmd/dero-wallet-cli/prompt.go', 'cmd/dero-wallet-cli/r36_exit_flag_race_test.go', 'cmd/derod/argv_redact_r36.go', 'cmd/derod/main.go', 'cmd/derod/r36_argv_redact_test.go', 'cmd/derod/rpc/emission_audit.go', 'cmd/derod/rpc/r34_estimate_guard.go', 'cmd/derod/rpc/r36_estimate_unregistered.go', 'cmd/derod/rpc/rpc_dero_estimategas.go', 'cmd/derod/rpc/strict_hash_r36.go', 'cmd/derod/rpc/strict_hash_r36_test.go', 'cmd/explorer/explorer.go', 'cmd/simulator/simulator.go', 'cmd/webwallet/webwallet_r36_test.go', 'dvm/r36_cache_hitmiss_test.go', 'dvm/r36_exhaustive_test.go', 'dvm/r36_hf4_parser_test.go', 'dvm/r36_juror_mix_test.go', 'dvm/r36_recursion_limit_test.go', 'dvm/r36_sim_fidelity_test.go', 'glue/dvmscreen/dvmscreen.go', 'glue/dvmscreen/r36_gas_screen.go', 'glue/emission/archive.go', 'glue/emission/emission.go', 'glue/strictparams/strictparams.go', 'glue/strictparams/strictparams_r36_test.go', 'glue/txprecheck/window.go', 'p2p/bans.go', 'p2p/chain_bootstrap.go', 'p2p/controller.go', 'p2p/r36_fastsync_agree_test.go', 'p2p/r36_grey_counter.go', 'p2p/r36_inv_budget_test.go', 'p2p/r36_inv_chunk_budget.go', 'p2p/r36_logger_pseudonym.go', 'p2p/r36_logger_pseudonym_test.go', 'p2p/r36_pow_local_recovery.go', 'p2p/r36_pow_local_recovery_test.go', 'p2p/r36_state_agreement.go', 'p2p/r36_unban_cidr_test.go', 'p2p/rpc_treesection.go', 'pow/pow.go', 'tools/launchd-derod/main.go', 'tools/launchd-derod/r36_label_installed_test.go', 'tools/nodehealth/main.go', 'tools/nodehealth/r36_forkref_test.go', 'walletapi/ct_scalarmult_r36.go', 'walletapi/ct_scalarmult_r36_test.go', 'walletapi/daemon_communication.go', 'walletapi/payment_proof_verify.go', 'walletapi/r36_log_privacy_test.go', 'walletapi/r36_wallet_decode.go', 'walletapi/rpcserver/strict_hash_r36.go', 'walletapi/rpcserver/strict_hash_r36_test.go', 'walletapi/wallet_transfer.go'] if f not in OWNED]   # r36 close lanes L2..L7 (Go files only: S2 gofmt_owned)
+
+# r36 close (D-58): lane L1 tests and owned files
+NEW_TESTS['./tools/forensics/'] = (NEW_TESTS.get('./tools/forensics/', '') + '|' if NEW_TESTS.get('./tools/forensics/') else '') + 'TestR36ExtractDecodeEqualsSealedRows|TestR36ExtractTornInputIsAnError'   # r36 L1
+NEW_TESTS['./tools/forensics/b182deep/'] = (NEW_TESTS.get('./tools/forensics/b182deep/', '') + '|' if NEW_TESTS.get('./tools/forensics/b182deep/') else '') + 'TestR36B182DeepDecodeFixtures|TestR36B182DeepTornInput|TestR36B182DeepStreamLoop'   # r36 L1
+NEW_TESTS['./tools/forensics/installcensus/'] = (NEW_TESTS.get('./tools/forensics/installcensus/', '') + '|' if NEW_TESTS.get('./tools/forensics/installcensus/') else '') + 'TestR36InstallCensusFacts|TestR36InstallCensusClassify'   # r36 L1
+OWNED += [f for f in ['tools/forensics/b182deep/r36_b182deep_test.go', 'tools/forensics/installcensus/main.go', 'tools/forensics/installcensus/r36_installcensus_test.go', 'tools/forensics/r36_extract_test.go'] if f not in OWNED]   # r36 close lane L1 (Go files only)
+
+# r36 close (D-58): lane L8 tests and owned files
+NEW_TESTS['./dvm/'] = (NEW_TESTS.get('./dvm/', '') + '|' if NEW_TESTS.get('./dvm/') else '') + 'TestR36PoolV5InstallPFBound|TestR36PoolV5ClaimLineExact|TestR36PoolV5SoloAndConserve|TestR36PoolV5TwoMembers|TestR36PoolV5Sunset'   # r36 L8
+OWNED += [f for f in ['dvm/r36_pool_v5_test.go'] if f not in OWNED]   # r36 close lane L8 (Go files only)
+
+# r36 close (D-58): lane L6 fork T tests and owned files
+NEW_TESTS['./glue/txpolicy/'] = (NEW_TESTS.get('./glue/txpolicy/', '') + '|' if NEW_TESTS.get('./glue/txpolicy/') else '') + 'TestR36ReadmitInactiveWithoutReadmitter|TestR36ReadmitSideBlockOnly|TestR36ReadmitMainChainKeepsRefusal|TestR36ReadmitOtherRefusalsUntouched|TestR36ReadmitRefusedKeepsClass|TestR36ReadmitLimitPerWindow'   # r36 L6 fork T
+OWNED += [f for f in ['glue/txpolicy/readmit_r36.go', 'glue/txpolicy/txpolicy.go', 'glue/txpolicy/r36_readmit_test.go'] if f not in OWNED]   # r36 close lane L6 fork T (Go files only)
+
+# r36 close (D-60): lanes M1 / coordinator tests and owned files
+NEW_TESTS['./blockchain/'] = (NEW_TESTS.get('./blockchain/', '') + '|' if NEW_TESTS.get('./blockchain/') else '') + 'TestR36StartupRewindNoProgressAtHeightOne|TestR36StartupRewindNoProgressAtPruneFloor|TestR36StartupRewindProgresses|TestR36StartupCleanStoreNoRewind'   # r36 M1 B345
+NEW_TESTS['./blockchain/mempool/'] = (NEW_TESTS.get('./blockchain/mempool/', '') + '|' if NEW_TESTS.get('./blockchain/mempool/') else '') + 'TestR36DeleteTXSemantics|TestR36DeleteTXLockedUnderRace|TestR36DeleteTXNoSelfDeadlock'   # r36 M1 B382
+NEW_TESTS['./tools/storecheck/'] = (NEW_TESTS.get('./tools/storecheck/', '') + '|' if NEW_TESTS.get('./tools/storecheck/') else '') + 'TestR36StorecheckTipSlackTxRace'   # r36 B344
+OWNED += [f for f in ['blockchain/mempool/r36_delete_locked_test.go', 'blockchain/r36_startup_rewind_internal_test.go', 'tools/storecheck/main.go', 'tools/storecheck/r36_tipslack_tx_test.go'] if f not in OWNED]   # r36 D-60 (Go files only)
+
+# r36 close (D-58/D-60): lane M4 tests and owned files
+NEW_TESTS['./blockchain/'] = (NEW_TESTS.get('./blockchain/', '') + '|' if NEW_TESTS.get('./blockchain/') else '') + 'TestR36WriteTXIdenticalUntouched|TestR36WriteTXReplacesAtomically|TestR36WriteTXFailedRenameKeepsOld|TestR36WriteTXDifferentialSameFiles'   # r36 M4 B344
+OWNED += [f for f in ['blockchain/r36_writetx_atomic_test.go'] if f not in OWNED]   # r36 M4 (Go files only)
+
+# r36 close (D-GT-96): lane M3 tests and owned files
+NEW_TESTS['./cmd/derod/'] = (NEW_TESTS.get('./cmd/derod/', '') + '|' if NEW_TESTS.get('./cmd/derod/') else '') + 'TestR36MainChainHoldsMainBlockRefuses|TestR36MainChainHoldsSideOnlyReadmits|TestR36MainChainHoldsReadErrorRefuses|TestR36MainChainHoldsRange|TestR36ReadmitTypeRefused|TestR36ReadmitterAttachedInMain'   # r36 M3 GT-B139
+OWNED += [f for f in ['cmd/derod/readmit_r36.go', 'cmd/derod/r36_readmit_test.go'] if f not in OWNED]   # r36 M3 (Go files only)
+
+# r36 close: pipeline_20261128T165723 flaky stage — the ban line's address moved to V(3)
+NEW_TESTS['./p2p/'] = (NEW_TESTS.get('./p2p/', '') + '|' if NEW_TESTS.get('./p2p/') else '') + 'TestR36BanLineNoAddressBelowV3'   # r36 B303 follow-up
+OWNED += [f for f in ['p2p/r36_ban_line_privacy_test.go', 'p2p/penalty.go'] if f not in OWNED]   # r36 (Go files only)
 
 if __name__ == '__main__':
     try:

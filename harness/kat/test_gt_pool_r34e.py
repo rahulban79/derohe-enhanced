@@ -242,7 +242,7 @@ def run_kats(root):
 
 
 MUTANTS = [
-    ('audit', "    return {wb, credit_weight(a, t, h, S, epochlen)}\n", "    return {wb}\n",
+    ('audit', "    return {wb, credit_weight(a, t, h, S, epochlen, base)}\n", "    return {wb}\n",
      'PE1 R3-P1: a Lock in the proof\'s own block ahead of the proof is ignored (the state after H - 1 only)'),
     ('audit', "    return g(f'since_{t}') >= h and g(f'psince_{t}') >= h\n", "    return False\n",
      'PE1/PE2 R3-P1: L8-ambiguous storage weighed as if exact (the pre-fix FAIL)'),

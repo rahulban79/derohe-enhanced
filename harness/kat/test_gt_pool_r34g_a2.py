@@ -188,8 +188,11 @@ def z4(root):
     det['committed'] = [(k, Path(f).name) for k, f in sel_r], probs_r
     newest_sim = max((f.name for f in (Path(root) / 'harness/runtime').glob('gt_pool_lockex_sim_*.json')),
                      key=lambda n: n[len('gt_pool_lockex_sim_'):-len('.json')])   # main tree: a later pre-flight may land
-    ok = ok and det['committed'] == ([('preflight', 'gt_pool_v4_sim_preflight_20261120.json'),
-                                      ('exercise', newest_sim)], [])
+    # R36: committed mainnet exercises (e.g. the 2026-11-28 lockex) are each checked too (case b's rule), before the sim one
+    mains = sorted((f.name for f in (Path(root) / 'harness/runtime').glob('gt_pool_lockex_mainnet_*.json')),
+                   key=lambda n: n[len('gt_pool_lockex_mainnet_'):-len('.json')])
+    ok = ok and det['committed'] == ([('preflight', 'gt_pool_v4_sim_preflight_20261120.json')]
+                                     + [('exercise', m) for m in mains] + [('exercise', newest_sim)], [])
     return bool(ok), det
 
 

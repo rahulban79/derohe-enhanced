@@ -1,0 +1,174 @@
+{
+ "cycles": [
+  {
+   "audit_version": 33,
+   "fee_call": 457.3,
+   "n": 5,
+   "plan_defaults": [],
+   "record": "gt_cycle_mainnet_20261119T191800.json",
+   "rows": [
+    {
+     "diff": -4859.3,
+     "expected": -1686.7,
+     "mined": 0,
+     "realized": -6546,
+     "wallet": "m2"
+    },
+    {
+     "diff": -16221.3,
+     "expected": -1686.7,
+     "mined": 0,
+     "realized": -17908,
+     "wallet": "m3"
+    },
+    {
+     "diff": 5540.7,
+     "expected": -1686.7,
+     "mined": 5927,
+     "realized": 3854,
+     "wallet": "m4"
+    },
+    {
+     "diff": -4859.3,
+     "expected": -1686.7,
+     "mined": 0,
+     "realized": -6546,
+     "wallet": "m5"
+    }
+   ],
+   "run": "r34-mainnet-v3",
+   "sponsor": {
+    "expected": -185907.6,
+    "install_fee_mean": 23644.2,
+    "installs": 4,
+    "mined_in_window": 165835,
+    "realized": -194697,
+    "residual": -21089.4,
+    "sc_kept_external": 12300,
+    "wallet": "m1"
+   },
+   "viable": false
+  },
+  {
+   "audit_version": 34,
+   "fee_call": 439.0,
+   "n": 5,
+   "plan_defaults": [
+    "bounty",
+    "audits",
+    "abond"
+   ],
+   "record": "gt_cycle_mainnet_20261121T010441.json",
+   "rows": [
+    {
+     "diff": -2656.0,
+     "expected": -10752.0,
+     "mined": 6150,
+     "realized": -13408,
+     "wallet": "m2"
+    },
+    {
+     "diff": -2418.0,
+     "expected": -10752.0,
+     "mined": 3075,
+     "realized": -13170,
+     "wallet": "m3"
+    },
+    {
+     "diff": -2418.0,
+     "expected": -10752.0,
+     "mined": 18450,
+     "realized": -13170,
+     "wallet": "m4"
+    },
+    {
+     "diff": -1419.0,
+     "expected": -10752.0,
+     "mined": 0,
+     "realized": -12171,
+     "wallet": "m5"
+    }
+   ],
+   "run": "r34e-mainnet-v4",
+   "sponsor": {
+    "expected": -115170.7,
+    "install_fee_mean": 18898.5,
+    "installs": 4,
+    "mined_in_window": 110882,
+    "realized": -117978,
+    "residual": -2807.3,
+    "sc_kept_external": 0,
+    "wallet": "m1"
+   },
+   "viable": false
+  }
+ ],
+ "limits": "2 full mainnet game cycles (8 participant rows); the prize is a lottery (sd of a participant's prize net ~9,170 a cycle at S 11,000, ~2,900 for the participants' mean), so the mean is not tested at 2 sigma by 2 cycles; attest / service games are not in viability_n (the residual of cycle 2's participants, -1,419..-2,656)",
+ "measured_at": "2026-11-22T23:40:21-08:00",
+ "network": "mainnet",
+ "record": "R34 GT-B13 (D-GT-75): payoff_spread.py over the committed gt_cycle_mainnet records + their cycle_audit (game-only payoffs)",
+ "skipped": [
+  {
+   "record": "gt_cycle_mainnet_20261115T102653.json",
+   "why": "run r32-mainnet-cycle: a contract generation viability_n does not model (pre-v3 audit)"
+  },
+  {
+   "record": "gt_cycle_mainnet_20261116T011609.json",
+   "why": "run r32a-mainnet-ladder: a contract generation viability_n does not model (pre-v3 audit)"
+  },
+  {
+   "record": "gt_cycle_mainnet_20261116T050315.json",
+   "why": "run r32a-mainnet-ladder: a contract generation viability_n does not model (pre-v3 audit)"
+  },
+  {
+   "record": "gt_cycle_mainnet_20261116T090416.json",
+   "why": "run r32a-mainnet-ladder: a contract generation viability_n does not model (pre-v3 audit)"
+  },
+  {
+   "record": "gt_cycle_mainnet_20261118T050346.json",
+   "why": "not a full game cycle"
+  },
+  {
+   "record": "gt_cycle_mainnet_20261120T021810.json",
+   "why": "not a full game cycle: contracts not played ['attest', 'prize', 'service'] (cycle_audit)"
+  },
+  {
+   "record": "gt_cycle_mainnet_20261120T105407.json",
+   "why": "not a full game cycle"
+  },
+  {
+   "record": "gt_cycle_mainnet_20261120T114102.json",
+   "why": "not a full game cycle: contracts not played ['attest', 'prize', 'service'] (cycle_audit)"
+  },
+  {
+   "record": "gt_cycle_mainnet_20261121T021759.json",
+   "why": "not a full game cycle: contracts not played ['attest', 'prize', 'service'] (cycle_audit)"
+  },
+  {
+   "record": "gt_cycle_mainnet_20261121T143611.json",
+   "why": "not a full game cycle: contracts not played ['attest', 'prize', 'service'] (cycle_audit)"
+  },
+  {
+   "record": "gt_cycle_mainnet_20261121T201702.json",
+   "why": "not a full game cycle: contracts not played ['attest', 'prize', 'service'] (cycle_audit)"
+  },
+  {
+   "record": "gt_cycle_mainnet_20261122T213401.json",
+   "why": "not a full game cycle: contracts not played ['attest', 'prize', 'service'] (cycle_audit)"
+  },
+  {
+   "record": "gt_cycle_mainnet_20261122T220227.json",
+   "why": "not a full game cycle: contracts not played ['attest', 'prize', 'service'] (cycle_audit)"
+  }
+ ],
+ "summary": {
+  "cycles_with_such_a_participant": 0,
+  "max_diff": 5540.7,
+  "mean_diff": -3663.8,
+  "min_diff": -16221.3,
+  "participant_cycles": 8,
+  "realized_below_0_while_expected_ge_0": 0,
+  "sd_diff": 6028.9,
+  "share_below_0_while_expected_ge_0": 0.0
+ }
+}

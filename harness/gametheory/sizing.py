@@ -357,10 +357,48 @@ def audit_efee_r(bounty, maxn=AUDIT_MAXN, efee=AUDIT_EFEE, ver=33):
     return max(int(efee), (int(bounty) + int(maxn) - 1) // int(maxn))
 
 
-def ladder_setup(fee_call, fee_install, contracts=4):
-    """the one-off cost of the ladder: installs + SetParams/SetMAT/Freeze + one claim and finalize. Pure."""
-    calls = (contracts) + 2 + contracts + 2             # SetParams per contract, SetMAT x2, Freeze per contract, Claim+Finalize
+def ladder_setup(fee_call, fee_install, contracts=4, finalize=True):
+    """the one-off cost of the ladder: installs + SetParams/SetMAT/Freeze + one claim and finalize. Pure.
+    R36 GT-B113: finalize=False when the attest Finalize is booked on its finalizer (viability_n with plan 'attest')."""
+    calls = (contracts) + 2 + contracts + (2 if finalize else 1)   # SetParams, SetMAT x2, Freeze per contract, Claim (+Finalize)
     return contracts * fee_install + calls * fee_call
+
+
+# R36 GT-B113 (D-GT-79): viability_n modelled the prize and audit games only, while a cycle's participants also play the
+# service game (Commit / Notarize / ClaimRebate: the fee less its rho rebate, three calls) and the attest game (the
+# finalizer's Finalize). 20261121T010441's participants were -1,419..-2,656 off the corrected model; with these two terms
+# the rest is the prize lottery and the per-call fee noise (KAT test_gt_viability_r36.py). The terms are OPT-IN plan keys
+# (an older plan without them is unchanged):
+#   plan['service'] = {'fee', 'rho', 'commits': int or {wallet: n}, 'subsidy_share' (default 0), 'sponsored' (bool)}
+#   plan['attest']  = {'finalizes': {wallet: n}}  (default {names[1]: 1}: the finalizer role)
+def _per_wallet(v, names, default=0):
+    if isinstance(v, dict):
+        return {w: int(v.get(w, default) or 0) for w in names}
+    return {w: int(v if v is not None else default) for w in names}
+
+
+def game_terms(plan, names, fee_call):
+    """{'service': {w: net}, 'attest': {w: net}, 'calls': {w: modelled calls}} of the optional service / attest games
+    (econsim.m2_participant_net, econsim.m1_finalizer_net); sponsor names[0] also pays Sponsor + RefundSponsor when the
+    epoch is sponsored. Pure."""
+    import econsim as _E
+    out = {'service': {w: 0.0 for w in names}, 'attest': {w: 0.0 for w in names}, 'calls': {w: 0 for w in names}}
+    sv = plan.get('service')
+    if sv:
+        com = _per_wallet(sv.get('commits', 1), names, 0)
+        for w in names:
+            out['service'][w] = _E.m2_participant_net(sv['fee'], sv['rho'], fee_call, com[w], sv.get('subsidy_share', 0))
+            out['calls'][w] += com[w] * _E.M2_CALLS_PER_COMMIT
+        if sv.get('sponsored') and names:
+            out['service'][names[0]] -= _E.M2_CALLS_SPONSOR * fee_call
+            out['calls'][names[0]] += _E.M2_CALLS_SPONSOR
+    at = plan.get('attest')
+    if at:
+        fin = _per_wallet(at.get('finalizes', {names[1]: 1} if len(names) > 1 else {}), names, 0)
+        for w in names:
+            out['attest'][w] = _E.m1_finalizer_net(fee_call, fin[w])
+            out['calls'][w] += fin[w]
+    return out
 
 
 def viability_n(plan, n, fee_call, fee_install, budgets, ponzi_shaped=False, amortise_steps=3, deployed=False):
@@ -370,7 +408,8 @@ def viability_n(plan, n, fee_call, fee_install, budgets, ponzi_shaped=False, amo
     B, ab, A = plan['bounty'], plan['abond'], plan['audits']
     er = audit_efee_r(B, plan.get('amaxn', AUDIT_MAXN), plan.get('aefee', AUDIT_EFEE), plan.get('aver', 33))  # entry fee, burned
     names = sorted(budgets, key=lambda w: int(w[1:]) if w[1:].isdigit() else w)[:n]
-    setup = ladder_setup(fee_call, fee_install) / amortise_steps
+    fin_on_finalizer = bool(plan.get('attest'))              # R36 GT-B113: the Finalize is the finalizer's call
+    setup = ladder_setup(fee_call, fee_install, finalize=not fin_on_finalizer) / amortise_steps
     fees = {w: R * (5 if i == 0 else 3) * fee_call + A * (AUDIT_CALLS_SPONSOR if i == 0 else AUDIT_CALLS_AUDITOR) * fee_call
             for i, w in enumerate(names)}
     fees[names[0]] += setup
@@ -382,11 +421,13 @@ def viability_n(plan, n, fee_call, fee_install, budgets, ponzi_shaped=False, amo
     for w in names:                                 # R34 GT-B13: the entry fee of every Enter is burned
         fees[w] += R * pfee
     audit_ev = {w: (0 if i == 0 else A * (B // (n - 1) - er)) for i, w in enumerate(names)}      # v3: floor share - efee_r
-    net = {w: prize_ev[w] + audit_ev[w] - fees[w] - (R * S + A * B if i == 0 else 0) for i, w in enumerate(names)}
+    gt = game_terms(plan, names, fee_call)                  # R36 GT-B113: service + attest (0 when the plan has neither)
+    games = {w: gt['service'][w] + gt['attest'][w] for w in names}
+    net = {w: prize_ev[w] + audit_ev[w] + games[w] - fees[w] - (R * S + A * B if i == 0 else 0) for i, w in enumerate(names)}
     stake = {w: p + rb + (0 if i == 0 else ab) for i, w in enumerate(names)}
     # the budget check pays the WHOLE one-off setup in the step that deploys (deployed=False); the EV amortises it
-    extra = 0 if deployed else ladder_setup(fee_call, fee_install) - setup
-    spend = {w: fees[w] + stake[w] + (R * S + A * B + plan['k'] * plan['bond'] + extra if i == 0 else A * er)
+    extra = 0 if deployed else ladder_setup(fee_call, fee_install, finalize=not fin_on_finalizer) - setup
+    spend = {w: fees[w] + stake[w] + max(0.0, -games[w]) + (R * S + A * B + plan['k'] * plan['bond'] + extra if i == 0 else A * er)
              for i, w in enumerate(names)}
     per_round_frac = max((fees[w] - (setup if i == 0 else 0)) / max(1, R) / stake[w] for i, w in enumerate(names))
     boost_gain = S * (wts[names[0]] / W - p / (p * n))
@@ -403,6 +444,7 @@ def viability_n(plan, n, fee_call, fee_install, budgets, ponzi_shaped=False, amo
             'setup_amortised_atomic': round(setup), 'fees_atomic': {w: round(v) for w, v in fees.items()},
             'net_atomic': {w: round(v, 1) for w, v in net.items()}, 'spend_atomic': {w: round(v) for w, v in spend.items()},
             'boost_gain_atomic': round(boost_gain, 1),
+            'game_terms_atomic': {k: {w: round(v, 1) for w, v in gt[k].items()} for k in ('service', 'attest')},
             'sponsor_price_per_call_atomic': round((R * S + A * B) / max(1, sum(fees.values()) / fee_call), 1)}
 
 

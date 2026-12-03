@@ -457,12 +457,12 @@ def kat_pb12(over):
     pw = t.get('per_wallet', {})
     ok = (m['wallets']['m1']['miniblocks'] == 30 and m['wallets']['m2']['miniblocks'] == 10
           and abs(m['wallets']['m1']['seconds'] - 1800) < 1e-6 and abs(m['wallets']['m2']['seconds'] - 600) < 1e-6
-          and pw.get('m1', {}).get('time_share') == 0.75 and t['verdict'].startswith('split-neutral')
+          and pw.get('m1', {}).get('time_share') == 0.75 and t['verdict'].startswith('not decidable')   # R36 GT-B147: K 40, TOST
           and sk['verdict'].startswith('NOT neutral')
           and dm['unmatched_starts'] == 1 and dm['rejected']['unknown'] >= 1
           and rl['rejected']['relaunch'] == 1
           and abs(rn['wallets']['m2']['seconds'] - 600) < 1e-6 and rn['wallets']['m2']['miniblocks'] == 10
-          and rt['verdict'].startswith('split-neutral'))
+          and rt['verdict'].startswith('not decidable'))   # R36 GT-B147: no rejection is not neutrality (TOST)
     return ok, {'running': (rn['wallets']['m2']['seconds'], rn['wallets']['m2']['miniblocks'], rt.get('verdict')),
                 'm': {w: (o['miniblocks'], o['seconds']) for w, o in m['wallets'].items()}, 'verdict': t.get('verdict'),
                 'skew': sk.get('verdict'), 'drop': (dm['unmatched_starts'], dm['rejected']), 'relaunch': rl['rejected']}
@@ -622,6 +622,8 @@ MUTATIONS = [
      'r34 auditwindow: the DERO the contracts kept is left out of the sum check'),
     ('cycle', "            gtlib.write_record(CYCLE_SIM_REL, text + '\\n')", "            (ROOT / CYCLE_SIM_REL).write_text(text + '\\n')",
      'r34 recordbox: the sim record is written into the tree mid-run (GT-B51c)'),
+    ('cycle', "                    ('service', 'Sponsor')}", "                    }",
+     'r34 census: (R36 run 8) service Sponsor (storage gas 100..122 on mainnet) estimated from the cache'),
     ('cycle', "            cyc = json.loads(gtlib.runtime_record(CYCLE_STEPS_REL).read_text())",
      "            cyc = json.loads((ROOT / CYCLE_STEPS_REL).read_text())", 'r34 recordbox: the step file is read from the tree, not the newest outbox copy (INF-P5)'),
     ('cycle', "            gtlib.write_record(CYCLE_STEPS_REL, json.dumps(cyc, indent=1) + '\\n')",

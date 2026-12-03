@@ -321,7 +321,11 @@ func (w *Wallet_Memory) Sync_Wallet_Memory_With_Daemon_internal(scid crypto.Hash
 
 			//fmt.Printf("data '%s' previous '%s' scid %s\n", w.account.Balance_Result[scid].Data, previous, scid)
 			if w.getEncryptedBalanceresult(scid).Data != previous {
-				b := w.DecodeEncryptedBalance_SCID(scid, e, w.account.Balance[scid]) // try to decode balance
+				// r36 B418 (WX-5): checked decode; an undecodable balance is not published as 0, the last one stays
+				b, derr := w.DecodeEncryptedBalance_Checked(scid, e, w.account.Balance[scid]) // try to decode balance
+				if derr != nil {
+					return w.balance_skip_undecodable(scid, derr)
+				}
 
 				// Call all listeners registered
 				// TODO scid
@@ -591,7 +595,7 @@ func (w *Wallet_Memory) DecodeEncryptedBalance_Checked(scid crypto.Hash, el *cry
 		return v, nil
 	}
 	var balance_point bn256.G1
-	balance_point.Add(el.Left, new(bn256.G1).Neg(new(bn256.G1).ScalarMult(el.Right, w.account.Keys.Secret.BigInt())))
+	balance_point.Add(el.Left, new(bn256.G1).Neg(ct_scalar_mult(el.Right, w.account.Keys.Secret.BigInt()))) // r36 B299: fixed-window secret mult (ct_scalarmult_r36.go)
 	balance, err := Balance_lookup_table.LookupCheckedMax(&balance_point, hint, decode_bound(scid))
 	if err != nil {
 		return 0, err
@@ -853,8 +857,16 @@ func (w *Wallet_Memory) synchistory_block(scid crypto.Hash, topo int64) (err err
 
 	EWData := fmt.Sprintf("%x", current_balance_e.Serialize())
 
-	previous_balance = w.DecodeEncryptedBalance_SCID(scid, previous_balance_e, 0)
-	current_balance = w.DecodeEncryptedBalance_SCID(scid, current_balance_e, 0)
+	// r36 B418 (WX-5): the checked decode. An undecodable point (above the supply bound: a faulty or hostile daemon,
+	// or inflation into this account) used to come back as 0 and be booked as a real balance (a full-balance Incoming,
+	// a phantom spend, a wrapped Coinbase); now nothing of this block is booked (history_skip_undecodable).
+	if previous_balance, err = w.DecodeEncryptedBalance_Checked(scid, previous_balance_e, 0); err != nil {
+		return w.history_skip_undecodable(scid, topo, "previous", err)
+	}
+	if current_balance, err = w.DecodeEncryptedBalance_Checked(scid, current_balance_e, 0); err != nil {
+		return w.history_skip_undecodable(scid, topo, "current", err)
+	}
+	block_previous_balance := previous_balance // r36 B418: the coinbase residual reuses it (was a second, unchecked decode)
 
 	// we can skip some check if both balances are equal ( means we are ring members in this block)
 	// this check will also fail if we total spend == total receivein the block
@@ -890,7 +902,7 @@ func (w *Wallet_Memory) synchistory_block(scid crypto.Hash, topo int64) (err err
 			if err != nil {
 				return err
 			}
-			if err = tx.Deserialize(tx_bin); err != nil {
+			if err = decode_tx(&tx, tx_bin); err != nil { // r36 B309: an unknown type is skipped, not a panic that ends the sync
 				logger.V(1).Error(err, "Error deserialing tx", "txid", bl.Tx_hashes[i].String(), "incoming bytes", tx_result.Txs_as_hex[0])
 				continue
 			}
@@ -926,7 +938,9 @@ func (w *Wallet_Memory) synchistory_block(scid crypto.Hash, topo int64) (err err
 					continue
 				}
 
-				previous_balance = w.DecodeEncryptedBalance_SCID(scid, previous_balance_e_tx, w.account.Balance_Mature)
+				if previous_balance, err = w.DecodeEncryptedBalance_Checked(scid, previous_balance_e_tx, w.account.Balance_Mature); err != nil { // r36 B418
+					return w.history_skip_undecodable(scid, topo, "payload previous", err)
+				}
 
 				for j := 0; j < int(tx.Payloads[t].Statement.RingSize); j++ { // first fill in all the ring members
 
@@ -970,7 +984,10 @@ func (w *Wallet_Memory) synchistory_block(scid crypto.Hash, topo int64) (err err
 
 						previous_balance_e_tx = new(crypto.ElGamal).Deserialize(changed_balance_e.Serialize())
 
-						changed_balance := w.DecodeEncryptedBalance_SCID(scid, changed_balance_e, previous_balance)
+						changed_balance, derr := w.DecodeEncryptedBalance_Checked(scid, changed_balance_e, previous_balance) // r36 B418
+						if derr != nil {
+							return w.history_skip_undecodable(scid, topo, "payload changed", derr)
+						}
 
 						//fmt.Printf("%d changed_balance %d previous_balance %d len payload %d\n", t, changed_balance, previous_balance, len(tx.Payloads[t].RPCPayload))
 
@@ -994,7 +1011,7 @@ func (w *Wallet_Memory) synchistory_block(scid crypto.Hash, topo int64) (err err
 							for l := range tx.Payloads[t].Statement.Publickeylist_compressed {
 								rinputs = append(rinputs, tx.Payloads[t].Statement.Publickeylist_compressed[l][:]...)
 							}
-							rencrypted := new(bn256.G1).ScalarMult(crypto.HashToPoint(crypto.HashtoNumber(append([]byte(crypto.PROTOCOL_CONSTANT), rinputs...))), w.account.Keys.Secret.BigInt())
+							rencrypted := ct_scalar_mult(crypto.HashToPoint(crypto.HashtoNumber(append([]byte(crypto.PROTOCOL_CONSTANT), rinputs...))), w.account.Keys.Secret.BigInt()) // r36 B299
 							r := crypto.ReducedHash(rencrypted.EncodeCompressed())
 
 							//fmt.Printf("t %d r  calculated %s value amount %d burn %d\n", t, r.Text(16), entry.Amount,entry.Burn)
@@ -1139,7 +1156,7 @@ func (w *Wallet_Memory) synchistory_block(scid crypto.Hash, topo int64) (err err
 							switch tx.Payloads[t].RPCType {
 
 							case transaction.ENCRYPTED_DEFAULT_PAYLOAD_CBOR:
-								shared_key := crypto.GenerateSharedSecret(w.account.Keys.Secret.BigInt(), tx.Payloads[t].Statement.D)
+								shared_key := ct_shared_secret(w.account.Keys.Secret.BigInt(), tx.Payloads[t].Statement.D) // r36 B299
 
 								proof.Arguments = rpc.Arguments{{Name: "H", DataType: rpc.DataHash, Value: crypto.Hash(shared_key)}, {Name: rpc.RPC_VALUE_TRANSFER, DataType: rpc.DataUint64, Value: uint64(entry.Amount)}}
 
@@ -1179,7 +1196,7 @@ func (w *Wallet_Memory) synchistory_block(scid crypto.Hash, topo int64) (err err
 									continue
 								}
 
-								shared_key := crypto.GenerateSharedSecret(w.account.Keys.Secret.BigInt(), ephemeral_pub)
+								shared_key := ct_shared_secret(w.account.Keys.Secret.BigInt(), ephemeral_pub) // r36 B299
 
 								proof.Arguments = rpc.Arguments{{Name: "H", DataType: rpc.DataHash, Value: crypto.Hash(shared_key)}, {Name: rpc.RPC_VALUE_TRANSFER, DataType: rpc.DataUint64, Value: uint64(entry.Amount)}}
 
@@ -1232,7 +1249,7 @@ func (w *Wallet_Memory) synchistory_block(scid crypto.Hash, topo int64) (err err
 		}
 	}
 
-	previous_balance = w.DecodeEncryptedBalance_SCID(scid, previous_balance_e, 0)
+	previous_balance = block_previous_balance // r36 B418: decoded (checked) above
 	coinbase_reward := current_balance - (previous_balance - total_sent + total_received)
 
 	//fmt.Printf("ht %d coinbase_reward %d   curent balance %d previous_balance %d sent %d received %d\n", bl.Height, coinbase_reward, current_balance, previous_balance, total_sent, total_received)

@@ -29,4 +29,7 @@ func init() {
 	for _, r := range broadcast_fail_reasons {
 		metrics.Set.GetOrCreateCounter(`miniblock_ours_broadcast_failed_by_reason_total{reason="` + r + `"}`)
 	}
+	for _, v := range []string{"accepted", "refused"} { // R36 GT-B131: the opt-in fastsync agreement (chain_bootstrap.go)
+		metrics.Set.GetOrCreateCounter(`p2p_fastsync_agreement_total{verdict="` + v + `"}`)
+	}
 }

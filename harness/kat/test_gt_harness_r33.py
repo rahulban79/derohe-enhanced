@@ -262,7 +262,7 @@ MUTATIONS = [
     ('census', "        for lst in LISTS:", "        for lst in ('calls',):", 'r33 census: the gt_pool proofs are left out'),
     ('ttc', "    h = float(hs) if hs is not None else H_PER_CPU_S * threads * cpu_max / 100.0", "    h = H_PER_CPU_S * threads * cpu_max / 100.0",
      'r33 ttc: --hs is ignored (the R30 quiet-box rate stays)'),
-    ('ttc', "    return f * H / (1 - f)", "    return f * H", 'r33 ttc: the measured rate is inverted without our own share of the hashrate'),
+    ('ttc', "    return f * H\n", "    return f * H / (1 - f)\n", 'r33 ttc: the measured rate is inverted with h / (H + h) (R36 GT-B147: f = h / H)'),
     ('ttc', "        hs = hs_from_rate(rate, D, H, block_ms, final_ms)", "        hs = None", 'r33 ttc: the earn-log rate never reaches the estimate'),
     ('atask', "    return sorted({str(s).strip().lower() for s in scids or [] if str(s).strip()})",
      "    return [str(s).strip() for s in scids or [] if str(s).strip()]", 'r33 turnstile: the answer depends on the SCID order and case'),

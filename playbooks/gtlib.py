@@ -314,6 +314,21 @@ def audit_commit(answer, salt, address):
     return hashlib.sha256(f'{answer}:{salt}:{mainnet_form(address)}'.encode()).hexdigest()
 
 
+# R36 GT-B160: a newly registered miner wallet's miniblocks are refused ("unregistered miner") until the checking
+# node's top is 25 topoheights past the registration: IsAddressHashValid(false, ...) reads the balance tree at
+# top - 25 (blockchain/miner_block.go:627-633; measured by TestR35RegistrationLagPin: first valid at registration topo
+# + 25, exactly). Peers check at their own top, which may lag ours by one, so a playbook waits one more: >= 26.
+# (The parameter is named skip_cache but true is the path that USES the positive-answer cache.)
+REGISTRATION_LAG_TOPO = 25
+REGISTRATION_WAIT_TOPO = REGISTRATION_LAG_TOPO + 1
+
+
+def miner_wallet_ready(registration_topo, top_topo):
+    """R36 GT-B160: may a wallet registered at registration_topo mine at top_topo (every peer accepts its miniblocks)?
+    True once top_topo - registration_topo >= REGISTRATION_WAIT_TOPO (26). Pure."""
+    return int(top_topo) - int(registration_topo) >= REGISTRATION_WAIT_TOPO
+
+
 def now():
     return datetime.datetime.now().astimezone().isoformat(timespec='seconds')
 
@@ -802,8 +817,36 @@ def runtime_record(rel, root=None, box=None):
 
 
 # ---------------------------------------------------------------- processes (own only)
+def _argval(argv, flag):
+    """the value after flag in an argv list (None when absent). Pure."""
+    return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else None
+
+
+def wallet_holders(argv, ps_text):
+    """R36 GT-B112 (2026-11-29): the pids of OTHER live `gt-wallet serve` processes that hold the same --file or the same
+    --rpc-bind as argv. The B112 cycle started m1..m5 while the GT-B141 follower already served the same wallet files on
+    the same ports: the second serve opened m1.db again and the cycle's calls reached the follower's wallet (login
+    refused, 45 min of retries, nothing sent). ps_text: `ps -axo pid=,command=` output. Pure."""
+    if Path(argv[0]).name != 'gt-wallet' or 'serve' not in argv:
+        return []
+    want = {('--file', _argval(argv, '--file')), ('--rpc-bind', _argval(argv, '--rpc-bind'))} - {('--file', None), ('--rpc-bind', None)}
+    out = []
+    for line in ps_text.splitlines():
+        parts = line.split()
+        if len(parts) < 3 or not parts[0].isdigit():
+            continue
+        cmd = parts[1:]
+        i = next((k for k, x in enumerate(cmd) if Path(x).name == 'gt-wallet'), None)
+        if i is None or 'serve' not in cmd[i:]:
+            continue
+        if any(_argval(cmd[i:], f) == v for f, v in want):
+            out.append(int(parts[0]))
+    return out
+
+
 def start_proc(run, name, argv, cwd=None, env=None):
-    """nohup-style start at nice 15; pid + argv basename recorded; idempotent (a live recorded pid is kept)."""
+    """nohup-style start at nice 15; pid + argv basename recorded; idempotent (a live recorded pid is kept). R36: a
+    gt-wallet serve whose wallet file or RPC port another live gt-wallet serve holds is refused (wallet_holders)."""
     p = run.state['procs'].get(name)
     if p and pid_alive(p['pid'], p['exe']):
         run.event('proc_kept', name=name, pid=p['pid'])
@@ -811,6 +854,12 @@ def start_proc(run, name, argv, cwd=None, env=None):
     exe = Path(argv[0]).name
     if not exe.startswith('gt-'):
         raise SystemExit(f'refusing to start {exe}: playbooks start only gt-* binaries')
+    held = wallet_holders(argv, subprocess.run(['ps', '-axo', 'pid=,command='], capture_output=True, text=True,
+                                               timeout=10).stdout) if exe == 'gt-wallet' else []
+    if held:
+        run.event('wallet_in_use', name=name, pids=held)
+        raise SystemExit(f'refusing to start {name}: its wallet file or RPC port is held by gt-wallet pid(s) {held} '
+                         f'(another playbook serves it; stop that job first, e.g. follower.py stop)')
     log = open(run.dir / f'{name}.out', 'ab')
     pr = subprocess.Popen(['nice', '-n', '15'] + argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                           cwd=cwd or run.dir, env=env, start_new_session=True)
@@ -1375,3 +1424,99 @@ def rebate_claimable(stringkeys, e, key, height):
     if pay <= 0:
         return False, f'the rebate of epoch {ep} would pay 0', 0
     return True, f'pays {pay}', pay
+
+
+def preflight_equivalent(kind, network, code_versions=None, mode=None, source_hash=None, extra=None, max_age_days=7,
+                         root=None, box=None, now=None, env=None, log=None):
+    """R36 GT-B136 (R35-GT11): the pre-flight EQUIVALENCE gate before any mainnet send. A mainnet run of a playbook is
+    refused (SystemExit 2, 'nothing done', before the first send) unless a sim or testnet record of the SAME kind exists
+    that ran the same thing:
+      code_versions  {key: rel file | {'file', 'sha12'}}: every planned contract's sha12 equals the record's
+                     code_versions[key].sha12 (a v3.3 and a v3.4 file with one label differ here)
+      mode           the record's 'mode' (gt_pool_cycle: follow/anchors[+chunks]) equals it (None: not compared)
+      source_hash    the record's 'source_hash' equals it (None: not compared; a record without one does NOT match)
+      extra          {record field: value}: each equal (gt_pool_close source + params, gt_sponsor plan_sha)
+      age            the record's timestamp (name _YYYYMMDDTHHMMSS, else measured_at) is <= max_age_days old; a record
+                     with no readable timestamp, a mainnet record under any name, ok False or a non-empty 'error' never match
+    The only way past a refusal is a LOGGED user override: env GT_PREFLIGHT_OVERRIDE = the user's words (>= 8 chars); the
+    override is appended (fsync) to <GT_HOME>/preflight_overrides.jsonl (or `log`) BEFORE it is honoured, and an override
+    that cannot be logged refuses. sim/testnet runs pass unchecked. Records: runtime_records (tree + outbox). Returns
+    {'kind', 'network', 'checked', 'match', 'why', 'override'}."""
+    out = {'kind': kind, 'network': network, 'checked': False, 'match': None, 'why': [], 'override': False}
+    if network != 'mainnet':
+        return out
+    out['checked'] = True
+    pats = {'cycle': 'gt_cycle_{n}_2*.json', 'pool': 'gt_pool_{n}_2*.json', 'pool_close': 'gt_pool_close_{n}_2*.json',
+            'sponsor': 'gt_sponsor_preflight_{n}*.json'}
+    if kind not in pats:
+        raise ValueError(f'preflight_equivalent: unknown record kind {kind!r}')
+    want = {}
+    for k, v in (code_versions or {}).items():
+        want[k] = (v if isinstance(v, dict) else code_version(v, root))['sha12']
+    tnow = now if now is not None else time.time()
+    best, whys = None, []
+    for net in ('sim', 'testnet'):
+        for p in runtime_records(pats[kind].format(n=net), root=root, box=box):
+            try:
+                rec = json.loads(p.read_text())
+            except (OSError, ValueError):
+                whys.append(f'{p.name}: unreadable'); continue
+            bad = []
+            rn = str(rec.get('network') or '')
+            if not (rn.startswith('sim') or rn.startswith('testnet')):
+                bad.append(f'network {rn or "absent"}')
+            if rec.get('ok') is False or rec.get('error'):
+                bad.append('a failed run')
+            m = re.search(r'_(\d{8}T\d{6})', p.name)
+            ts = None
+            try:
+                if m:
+                    ts = datetime.datetime.strptime(m.group(1), '%Y%m%dT%H%M%S').replace(tzinfo=datetime.timezone.utc).timestamp()
+                elif rec.get('measured_at'):
+                    ts = datetime.datetime.strptime(str(rec['measured_at']), '%Y-%m-%dT%H:%M:%S%z').timestamp()
+            except ValueError:
+                ts = None
+            if ts is None:
+                bad.append('no timestamp')
+            elif tnow - ts > max_age_days * 86400:
+                bad.append(f'{(tnow - ts) / 86400:.1f} d old > {max_age_days} d')
+            rcv = rec.get('code_versions') or {}
+            for k, s in want.items():
+                got = (rcv.get(k) or {}).get('sha12')
+                if got != s:
+                    bad.append(f'{k} sha12 {got} != {s}')
+            if mode is not None and rec.get('mode') != mode:
+                bad.append(f"mode {rec.get('mode')} != {mode}")
+            if source_hash is not None and rec.get('source_hash') != source_hash:
+                bad.append(f"source_hash {rec.get('source_hash')} != {source_hash}")
+            for k, v in (extra or {}).items():
+                if rec.get(k) != v:
+                    bad.append(f'{k} {rec.get(k)!r} != {v!r}')
+            if bad:
+                whys.append(f"{p.name}: {'; '.join(bad)}")
+            elif best is None or ts > best[1]:
+                best = (p.name, ts)
+    if best:
+        out['match'] = best[0]
+        return out
+    out['why'] = whys[-8:] or [f'no {kind} sim/testnet record at all']
+    words = str((env if env is not None else os.environ).get('GT_PREFLIGHT_OVERRIDE') or '').strip()
+    if len(words) >= 8:
+        lp = Path(log) if log else GT_HOME / 'preflight_overrides.jsonl'
+        try:
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            with open(lp, 'a') as fh:
+                fh.write(json.dumps({'at': datetime.datetime.fromtimestamp(tnow, datetime.timezone.utc).isoformat(timespec='seconds'),
+                                     'kind': kind, 'network': network, 'want': want, 'mode': mode, 'extra': extra,
+                                     'override': words, 'why': out['why']}, sort_keys=True) + '\n')
+                fh.flush()
+                os.fsync(fh.fileno())
+            out['override'] = True
+            print(f'preflight_equivalent: {kind}: NO equivalent sim/testnet record; user override logged to {lp.name}')
+            return out
+        except OSError as e:
+            out['why'].append(f'override not logged ({type(e).__name__}): refused')
+    print(f'refused (GT-B136): no sim/testnet {kind} record equivalent to this mainnet run within {max_age_days} d '
+          f'({"; ".join(out["why"][-3:])}); run the same thing on sim/testnet first, or set GT_PREFLIGHT_OVERRIDE to the '
+          'user\'s words (logged); nothing done')
+    raise SystemExit(2)

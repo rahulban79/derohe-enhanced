@@ -409,11 +409,11 @@ CODE_ANCHORS = [
     ('blockchain/transaction_execute.go', 213, 'parity := tx.Payloads[t].Proof.Parity()'),
     ('blockchain/transaction_execute.go', 244, 'if t, ok := HF3_Affected_Txs[tx.GetHash().String()]; ok {'),
     ('blockchain/transaction_execute.go', 245, 'parity = t.Parity'),
-    ('blockchain/blockchain.go', 826, 'Verify_Transaction_NonCoinbase_CheckNonce_Tips(hf_version, cbl.Txs[j], bl.Tips)'),
-    ('blockchain/blockchain.go', 858, 'chain.Verify_Transaction_NonCoinbase(cbl.Txs[j])'),
+    ('blockchain/blockchain.go', 834, 'Verify_Transaction_NonCoinbase_CheckNonce_Tips(hf_version, cbl.Txs[j], bl.Tips)'),
+    ('blockchain/blockchain.go', 866, 'chain.Verify_Transaction_NonCoinbase(cbl.Txs[j])'),
     ('p2p/hf3_parity.go', 74, 'if verify != nil {'),
     ('p2p/hf3_parity.go', 77, 't.Parity = (height > t.Height) == t.Tx_Parity'),
-    ('glue/txprecheck/window.go', 140, 'if _, ok := blockchain.HF3_Affected_Txs[string(key[:])]; ok {'),
+    ('glue/txprecheck/window.go', 184, 'if _, ok := blockchain.HF3_Affected_Txs[string(key[:])]; ok {'),
 ]
 
 
@@ -1195,6 +1195,8 @@ REQUIRED_BY_VERSION = {'r25': ('A1', 'A2', 'A3', 'A4'),
 REQUIRED_BY_VERSION['r28d'] += ('D2-28',)
 # r30 (v5, B202/B203/B209/B210/B111/B107): the audit re-counts every v5 figure with its own code (D2-29..D2-34)
 REQUIRED_BY_VERSION['r30'] = REQUIRED_BY_VERSION['r28d'] + ('D2-29', 'D2-30', 'D2-31', 'D2-32', 'D2-33', 'D2-34')
+# r36 (v6, B111/B249/B110/B213/B311/B340): the audit re-counts every v6 figure from raw/r36 with its own code (D2-35..D2-40)
+REQUIRED_BY_VERSION['r31'] = REQUIRED_BY_VERSION['r30'] + ('D2-35', 'D2-36', 'D2-37', 'D2-38', 'D2-39', 'D2-40')
 
 
 def g29_check(ds, repo=None, private=None):

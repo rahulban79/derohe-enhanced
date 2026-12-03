@@ -157,7 +157,7 @@ func screen_install(code string) error {
 	if h := hex_chain_hazards(sc); len(h) > 0 { // r35 B346
 		return refuse_hexchain("sc_code", h)
 	}
-	return nil
+	return screen_gas("sc_code", sc) // r36 B10/B306/B292
 }
 
 // screen_installed refuses a call estimate of an installed contract that holds a DVM-S1 jump.
@@ -171,7 +171,7 @@ func screen_installed(sc dvm.SmartContract) error {
 	if h := hex_chain_hazards(sc); len(h) > 0 { // r35 B346
 		return refuse_hexchain("scid", h)
 	}
-	return nil
+	return screen_gas("scid", sc) // r36 B10/B306/B292
 }
 
 // screen_installed_scid reads the contract a call estimate names (SC_RPC SCID) from the estimate's own snapshot and

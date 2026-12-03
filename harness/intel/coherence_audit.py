@@ -94,13 +94,19 @@ GO_STD_TAGS = {'race', 'cgo', 'gc', 'gccgo', 'unix', 'ignore', 'darwin', 'linux'
                'loong64'}
 
 
+# R36 (pipeline_20261128T171213 pages FAIL): a file that needs a platform the host `go test` never targets (cmd/webwallet:
+# //go:build js && wasm) is gated the same way: its tests run only in the KAT that cross-runs them
+# (harness/kat/test_webwallet_wasm_r36.py), never from NEW_TESTS
+GO_NONHOST_TAGS = {'js', 'wasm', 'wasip1'}
+
+
 def go_tag_gated(text):
-    """True when the file's //go:build line needs a tag `go test` never sets by itself. Pure."""
+    """True when the file's //go:build line needs a tag `go test` never sets by itself, or a non-host platform. Pure."""
     for l in text.splitlines():
         if l.startswith('package '):
             return False
         if l.startswith('//go:build '):
-            return any(not neg and t not in GO_STD_TAGS and not t.startswith('go1')
+            return any(not neg and ((t not in GO_STD_TAGS and not t.startswith('go1')) or t in GO_NONHOST_TAGS)
                        for neg, t in re.findall(r'(!?)([A-Za-z_][\w.]*)', l[len('//go:build '):]))
     return False
 

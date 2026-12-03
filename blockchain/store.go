@@ -90,13 +90,24 @@ func (chain *Blockchain) StoreBlock(bl *block.Block, snapshot_version uint64) {
 		difficulty_of_current_block = chain.Get_Difficulty_At_Tips(bl.Tips)
 	}
 
-	chain.Store.Block_tx_store.DeleteBlock(hash) // what should we do on error
+	if r36_legacy_storage { // test-only switch (never set outside tests): the pre-r36 delete-then-write order
+		chain.Store.Block_tx_store.DeleteBlock(hash) // what should we do on error
+	}
 
 	err := chain.Store.Block_tx_store.WriteBlock(hash, serialized_bytes, difficulty_of_current_block, snapshot_version, bl.Height)
 	if err != nil {
 		panic(fmt.Sprintf("error while writing block"))
 	}
+	// r36 B345 (storage-crash-safety, user decision D-58): write first, then delete the older copies. A crash between
+	// the two leaves two files of the same block (same bytes, difficulty and height; readers take the highest
+	// snapshot version) instead of none; once the delete runs the directory is exactly what delete-then-write left.
+	if !r36_legacy_storage {
+		chain.Store.Block_tx_store.delete_block_except(hash, block_filename(hash, difficulty_of_current_block, snapshot_version, bl.Height))
+	}
 }
+
+// r36 B345: the pre-r36 storage order, for the differential tests only (blockchain/r36_storage_crash_safety_test.go)
+var r36_legacy_storage bool
 
 // loads a block from disk, deserializes it
 func (chain *Blockchain) Load_BL_FROM_ID(hash [32]byte) (*block.Block, error) {

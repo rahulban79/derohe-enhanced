@@ -536,5 +536,32 @@ python3 -I kat/test_live_window_compare_r34i.py     # W4c finality.last node-loc
 go test ./tools/internal/storeguard/ -run TestR35StoreguardGoTestBinaryIsNotANode   # D-45
 ```
 
-<!-- doc-current-through: r35 -->
+## Round 36: the close plan, the timeout ledger, inflation-window forensics (r36, measured 2026-12-03; artifacts/dero-rft.md D-55..D-68, child D-GT-89..105)
+
+R36 adds the ledger of tasks that end early (D-62).
+
+- `kit/timeoutledger.py --scan --write` collects events from session tool results, job logs, regen logs and, since
+  R36d, every `loop/runs/pipeline_*.jsonl`. Events are timeouts, launch failures, unmarked ends and failed gates or
+  stages.
+- `--triage <id> --as fixed|mitigated|false_alarm|external|carried` closes an event by hand. `--check [--strict]`
+  gates regen.
+- A failed pipeline stage closes only when the last later run that reports it passes it.
+- `kit/launchjob.py start|wait` launches and waits on a job by its pid. `wait` prints heartbeats; exit 5 means the
+  end marker is missing.
+- `forensics/inflation_window_r36.py` reads a height window on our own nodes, read-only. It uses two implementations
+  per formula (D-64).
+- S7 runs the tree-pure KATs in a bounded pool. `--s7-skip` is opt-in (B370 and GT-B109 carry the wall A/B to R37).
+
+```
+python3 -I kat/test_timeoutledger_r36.py            # the ledger: sources, triage, --check (D-62)
+python3 -I kat/test_timeouts_r36b.py                # job logs, launch failures, risk rows
+python3 -I kat/test_timeouts_r36c.py                # launcher exit codes
+python3 -I kat/test_timeouts_r36d.py                # pipeline runs as ledger events (B431)
+python3 -I kat/test_gomut_race_retry_r36.py         # a missed -race mutation retried in its own process (B429)
+python3 -I kat/test_kat_serial_writers_r36.py       # in-tree planted-copy writers stay serial (B430)
+python3 -I kat/test_s7_katblock_r36a.py             # the S7 KAT pool and the opt-in skip cache
+python3 -I kat/test_inflation_window_r36.py         # the window tool (D-64)
+```
+
+<!-- doc-current-through: r36 -->
 

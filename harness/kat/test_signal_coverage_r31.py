@@ -384,7 +384,7 @@ MUTATIONS = [
     ('ec', "NON_EVENT_CLASSES = ('operator-input', 'local-io', 'network-env', 'audit-alert')",
      "NON_EVENT_CLASSES = ('operator-input',)", 'r31 sgevent: a local-io literal is an event'),
     ('lw', "    ('B285-rpc-defence', 'an RPC refusal", "    ('X285-rpc-defence', 'an RPC refusal", 'r31 sgrows: the RPC defence row is gone'),
-    ('lw', "     ('tx_pool_refused_total', 'mempool_discarded_total'), None),", "     ('mempool_discarded_total',), None),",
+    ('lw', "     ('tx_pool_refused_total', 'mempool_discarded_total',\n", "     ('mempool_discarded_total',\n",   # R36: the row gained the readmit counters
      'r31 sgrows: the pool row does not read tx_pool_refused_total'),
 ]
 

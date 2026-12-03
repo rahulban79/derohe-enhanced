@@ -83,6 +83,7 @@ func load_peer_list() {
 		defer file.Close()
 		decoder := json.NewDecoder(file)
 		err = decoder.Decode(&peer_map)
+		grey_invalidate_locked() // r36 B351: decoded straight into the map
 		if err != nil {
 			logger.Error(err, "Error unmarshalling peer data")
 		} else { // successfully unmarshalled data
@@ -122,16 +123,16 @@ func clean_up() {
 			continue
 		}
 		if v.FailCount >= 8 && !v.Whitelist { // roughly 8 tries before we discard a grey peer; proven peers age out by retention_seconds
-			delete(peer_map, k)
+			peer_map_del_locked(k)         // r36 B351: keeps the grey counter
 			quarantine_grey(k, time.Now()) // r21: gossip may not re-admit it at FailCount 0 (grey_quarantine.go)
 			continue
 		}
 		if v.LastConnected == 0 { // if never connected, purge the peer
-			delete(peer_map, k)
+			peer_map_del_locked(k) // r36 B351: keeps the grey counter
 		}
 
 		if uint64(time.Now().UTC().Unix()) > (v.LastConnected + retention_seconds(v)) { // purge peers not connected recently
-			delete(peer_map, k)
+			peer_map_del_locked(k) // r36 B351: keeps the grey counter
 		}
 	}
 }
@@ -175,7 +176,7 @@ func Peer_Add(p *Peer) {
 		v.Unlock()
 	} else {
 		// logger.Infof("Peer adding to list")
-		peer_map[ParseIPNoError(p.Address)] = p
+		peer_map_put_locked(ParseIPNoError(p.Address), p) // r36 B351
 	}
 }
 
@@ -215,7 +216,7 @@ func Peer_SetSuccess(address string) {
 	defer peer_mutex.Unlock()
 	p.FailCount = 0 //  fail count is zero again
 	p.ConnectAfter = 0
-	p.Whitelist = true
+	peer_set_white_locked(p)                          // r36 B351: leaves the grey count
 	p.LastConnected = uint64(time.Now().UTC().Unix()) // set time when last connected
 	grey_quarantine_clear(ParseIPNoError(address))
 
@@ -249,7 +250,7 @@ func Peer_EnableBan(address string) (err error){
 func Peer_Delete(p *Peer) {
 	peer_mutex.Lock()
 	defer peer_mutex.Unlock()
-	delete(peer_map, ParseIPNoError(p.Address))
+	peer_map_del_locked(ParseIPNoError(p.Address)) // r36 B351
 }
 
 // prints all the connection info to screen

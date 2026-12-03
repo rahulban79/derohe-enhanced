@@ -102,7 +102,7 @@ func (w *Wallet_Memory) TransferPayload0(transfers []rpc.Transfer, ringsize uint
 		for _, k := range w.Random_ring_members(zeroscid) {
 			if k != w.GetAddress().String() { /// make sure random member is not equal to ourself
 				transfers = append(transfers, rpc.Transfer{Destination: k, Amount: 0})
-				logger.V(3).Info("Doing 0 transfer to", "random_address", k)
+				logger.V(3).Info("Doing 0 transfer to", "random_address_len", len(k)) // r36 B375: length only (SC call)
 				break
 			}
 		}
@@ -122,7 +122,7 @@ func (w *Wallet_Memory) TransferPayload0(transfers []rpc.Transfer, ringsize uint
 			for _, k := range w.Random_ring_members(zeroscid) {
 				if k != w.GetAddress().String() { /// make sure random member is not equal to ourself
 					transfers = append(transfers, rpc.Transfer{Destination: k, Amount: 0})
-					logger.V(3).Info("Doing 0 transfer to", "random_address", k)
+					logger.V(3).Info("Doing 0 transfer to", "random_address_len", len(k)) // r36 B375: length only (fee base)
 					break
 				}
 			}
@@ -151,6 +151,9 @@ func (w *Wallet_Memory) TransferPayload0(transfers []rpc.Transfer, ringsize uint
 		//transfers[0].Amount = w.account.Balance_Mature - fees
 	}
 
+	if err = check_destination_keys(transfers); err != nil { // r36 B297: a non-canonical destination key, before any ring or proof work
+		return
+	}
 	if err = burns_distinct(transfers); err != nil { // r34c GT-B55 I12: refused before any ring or proof work
 		return
 	}
@@ -208,6 +211,9 @@ func (w *Wallet_Memory) TransferPayload0(transfers []rpc.Transfer, ringsize uint
 				return
 			}
 		}
+	}
+	if err = check_destination_keys(transfers); err != nil { // r36 B297: a name resolved to a non-canonical address
+		return
 	}
 
 	//fmt.Printf("transfers %+v\n", transfers)

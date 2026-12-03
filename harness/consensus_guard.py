@@ -32,6 +32,23 @@ DEP_FILES = ('go.mod', 'go.sum', 'go.work', 'go.work.sum')
 BUILD_INPUTS = ('*.go', '*.s', '*.S', '*.h', '*.c', '*.cc', '*.cpp', '*.m', '*.syso', 'vendor', *DEP_FILES)
 CONSENSUS = ('blockchain/', 'dvm/', 'transaction/', 'cryptography/', 'block/', 'astrobwt/', 'pow/', 'premine/',
              'config/', 'proof/', 'rpc/', 'globals/')  # globals/: INF-H11 (r34), blockchain reads globals.Time()
+# r36 B420 (code review OC-3): code outside the CONSENSUS prefixes that writes a value consensus reads. S1 used to
+# skip these files; now each is in scope: a change (vs the base) must match its reviewed normalised text (sha256
+# prefix of norm_sha, 32 hex), and the write itself may sit only in that file (FEEDER_WRITES, grepped over the tree
+# outside the CONSENSUS prefixes). The review that pinned each text is named.
+VALUE_FEEDERS = {
+    'p2p/hf3_parity.go': {'sha': '7935300e3453a1f341eaeba5590bd4ae',
+                          'feeds': 'blockchain.HF3_Affected_Txs[..].Parity (hf3_parity.go:77), read by transaction_execute',
+                          'review': 'R36 inflation review OC-2/OC-3 (REFUTED value effect)'},
+    'p2p/compact_block.go': {'sha': 'e3fa4f59a0d2101461ad8df0c805d6a5',
+                             'feeds': 'the tx bytes stored for a txid (compact_block.go:56-69), read by the HF3 byte rule',
+                             'review': 'R36 inflation review OC-3/OC-4 (PLAUSIBLE, node-local)'},
+    'cmd/derod/readmit_r36.go': {'sha': '51d675d12e8ecf983ac44667a377ce02',
+                                 'feeds': 'chain.Mempool.Mempool_Add_TX(tx, 0) (readmit_r36.go:162), past Add_TX_To_Pool',
+                                 'review': 'R36 inflation review OC-3/OC-5 (REFUTED value effect)'},
+}
+FEEDER_WRITES = {r'\.Parity\s*=[^=]': ['p2p/hf3_parity.go'],
+                 r'\.Mempool_Add_TX\(': ['cmd/derod/readmit_r36.go']}
 # config/version.go's build metadata (after '+') identifies a binary; semver ignores it and the
 # handshake compares only Major/Minor/Patch/Pre (p2p/rpc_handshake.go Verify_Handshake)
 # r34: every non-test write into a parsed SmartContract / Function / side table (the values the dvm-r34 caches share)
@@ -373,6 +390,165 @@ ALLOWED = {
         'identity': ['globals:TestR27ParseAmountExact', 'globals:TestR27FormatMoneyExact',
                      'globals:TestR28ParseAmountAgreementAndRoundTrip', 'globals:TestR28FormatMoneyDefectRegion'],
     },
+    # ---- r36 (B345, user decision D-58 2026-11-28: guarded NON-CONSENSUS storage changes). Each is scoped to its file.
+    # Proof: TestR36StorageDifferentialSameBlocks replays one block sequence (main chain, same-height siblings,
+    # duplicates, an unknown tip) on fresh simulator chains with the pre-r36 order (the test-only switch
+    # r36_legacy_storage) and the r36 order; every verdict, the top, topo height, state merkle root, topo.map and every
+    # bltx_store file (name + bytes) are identical after every step. `--prove` runs it.
+    'storage-write-first-block': {
+        'files': ['blockchain/store.go'],
+        'lines': ['if r36_legacy_storage {', '}', 'if !r36_legacy_storage {',
+                  'chain.Store.Block_tx_store.delete_block_except(hash, block_filename(hash, difficulty_of_current_block, snapshot_version, bl.Height))',
+                  '}', 'var r36_legacy_storage bool'],
+        'minus': [],
+        'moved': ['}'],
+        'why': 'StoreBlock writes the block file first and then deletes the block\'s other copies (was: delete, then write). '
+               'Same bytes, same file name; once the delete has run the directory is what delete-then-write left, so '
+               'every reader (ReadBlock, ReadBlockSnapshotVersion = highest version, difficulty, height) returns the same '
+               'values. Only a failed write or a crash between the two differs: the old copy survives instead of none. '
+               'Validation never reads a file this changes before the write completes (StoreBlock runs after the checks). '
+               'r36_legacy_storage is the test-only switch to the old order (ASSIGNED: never written outside tests)',
+        'assigned': {'r36_legacy_storage': 'blockchain/store.go'},
+        'identity': ['blockchain:TestR36StorageDifferentialSameBlocks', 'blockchain:TestR36StoreBlockFailedWriteKeepsCopy'],
+    },
+    'storage-write-first-block-helpers': {
+        'files': ['blockchain/storefs.go'],
+        'lines': ['func block_filename(h [32]byte, difficulty *big.Int, ss_version uint64, height uint64) string {',
+                  'return fmt.Sprintf("%x.block_%s_%d_%d", h[:], difficulty.String(), ss_version, height)', '}',
+                  'func (s *storefs) delete_block_except(h [32]byte, keep string) {', 'dir := s.getpath(h)',
+                  'fd, err := os.Open(dir)', 'if err != nil {', 'return', '}', 'defer fd.Close()',
+                  'filename_start := fmt.Sprintf("%x.block", h[:])', 'files, _ := fd.Readdirnames(0)',
+                  'for _, file := range files {', 'if strings.HasPrefix(file, filename_start) && file != keep {',
+                  'os.Remove(filepath.Join(dir, file))', '}', '}', '}'],
+        'minus': [],
+        'why': 'the two helpers of storage-write-first-block: WriteBlock\'s file-name format (the same format string) and '
+               'the delete of every copy of a block except the one just written (DeleteBlock\'s prefix match)',
+        'identity': ['blockchain:TestR36StorageDifferentialSameBlocks', 'blockchain:TestR36StoreBlockFailedWriteKeepsCopy'],
+    },
+    'storage-write-first-tx-migrate': {
+        'files': ['blockchain/storefs.go'],
+        'lines': ['s.migrate_one_tx(h, data)', 'func (s *storefs) migrate_one_tx(h [32]byte, data []byte) {',
+                  'if r36_legacy_storage {', 'return', '}',
+                  'if err := s.WriteTX(h, data); err == nil && s.getpath(h) != s.getpathtx(h) {',
+                  'os.Remove(filepath.Join(s.getpath(h), fmt.Sprintf("%x.tx", h[:])))', '}', '}'],
+        'minus': [],
+        'moved': ['migrated++', '}'],
+        'why': 'migrate_old_tx (one-time layout move at start, only with > 99*1024 legacy files) writes the new-layout copy '
+               'first and then removes the legacy copy (was: DeleteTX, then WriteTX). In every layout case (legacy only, '
+               'both, new only, legacy dir == new dir, neither) the final files are those of the old order '
+               '(TestR36MigrateOneTxWriteFirst); a failed write keeps the legacy copy. The old order stays reachable only '
+               'through the test-only r36_legacy_storage switch',
+        'assigned': {'r36_legacy_storage': 'blockchain/store.go'},
+        'identity': ['blockchain:TestR36MigrateOneTxWriteFirst'],
+    },
+    # ---- r36 (B344, user decision D-58 "Approve, guarded" storage write-safety, coordinator D-60 2026-11-28)
+    'storage-write-tx-atomic': {
+        'files': ['blockchain/storefs.go'],
+        'lines': ['"bytes"', 'return write_tx_atomic(file, data)', 'var r36_tx_rename = os.Rename',
+                  'func write_tx_atomic(file string, data []byte) (err error) {',
+                  'if old, rerr := ioutil.ReadFile(file); rerr == nil && bytes.Equal(old, data) {', 'return nil',
+                  'tmp, err := ioutil.TempFile(filepath.Dir(file), filepath.Base(file)+".tmp*")', 'return err',
+                  'defer func() {', 'if err != nil {', 'os.Remove(tmp.Name())', '}()',
+                  'if _, err = tmp.Write(data); err != nil {', 'tmp.Close()', 'return err',
+                  'if err = tmp.Sync(); err != nil {', 'tmp.Close()', 'return err',
+                  'if err = tmp.Close(); err != nil {', 'return err', 'return r36_tx_rename(tmp.Name(), file)',
+                  'if r36_legacy_storage {', '}', '}', '}', '}', 'if err != nil {', '}', '}', '}', '}'],
+        'minus': [],
+        'why': 'WriteTX (storage only, after validation: Add_Complete_Block compares a block\'s tx with the stored bytes '
+               'before it, and writes the tx only for an accepted block) truncated and rewrote an existing tx file in '
+               'place, so a crash mid-write left a torn body that rejects every later block re-including the txid '
+               '(TestR35TornTxReincludeRejected). Now a file that already holds the same bytes is left untouched, and '
+               'other bytes go to a temp file in the same directory (name <txid>.tx.tmp<n>: never ends in ".tx", so '
+               'ReadTX, migrate_old_tx and the storecheck census ignore it), fsync, rename over the target; a failure '
+               'removes the temp and keeps the old file. On a working disk the final file name and bytes are exactly '
+               'what ioutil.WriteFile left (TestR36WriteTXDifferentialSameFiles, and the block-level '
+               'TestR36StorageDifferentialSameBlocks with r36_legacy_storage = the old in-place write), so no block '
+               'or tx changes verdict. r36_tx_rename is a test-only hook (ASSIGNED: never written outside tests)',
+        'assigned': {'r36_legacy_storage': 'blockchain/store.go', 'r36_tx_rename': 'blockchain/storefs.go'},
+        'identity': ['blockchain:TestR36WriteTXIdenticalUntouched', 'blockchain:TestR36WriteTXReplacesAtomically',
+                     'blockchain:TestR36WriteTXFailedRenameKeepsOld', 'blockchain:TestR36WriteTXDifferentialSameFiles',
+                     'blockchain:TestR36StorageDifferentialSameBlocks', 'blockchain:TestR35TornTxReincludeRejected'],
+    },
+    'topo-write-error-panics': {
+        'files': ['blockchain/blockchain.go'],
+        'lines': ['const TOPO_WRITE_ERRORS_SERIES = "topo_write_errors_total"',
+                  'if err := chain.Store.Topo_store.Write(int64(fix_bl.Height), fix_bl.GetHash(), fix_commit_version, int64(fix_bl.Height)); err != nil {',
+                  'metrics.Set.GetOrCreateCounter(TOPO_WRITE_ERRORS_SERIES).Inc()',
+                  'panic(fmt.Sprintf("topo write failed at topo %d: %s", fix_bl.Height, err))', '}'],
+        'minus': ['chain.Store.Topo_store.Write(int64(fix_bl.Height), fix_bl.GetHash(), fix_commit_version, int64(fix_bl.Height))'],
+        'why': 'Add_Complete_Block dropped the error of the topo.map write and reported the block accepted with no topo '
+               'record naming it (BC-04). The error now panics, like the Topo_store.Read beside it, and the deferred '
+               'recover reports (ErrPanic, false); the same write happens. Topo_store.Write returns an error only when the '
+               'topo.map WriteAt fails (a local disk fault), never for a block property, so no block changes verdict on a '
+               'working disk (the differential); ErrPanic is not a ban reason in p2p (only ErrInvalidPoW is). The counter '
+               'is observe-only (GREP_ABSENT: no non-test code reads it)',
+        'grep_absent': {r'(TOPO_WRITE_ERRORS_SERIES|topo_write_errors_total"?)\)\.Get\(': ['blockchain/', 'dvm/', 'transaction/', 'cryptography/', 'block/', 'astrobwt/', 'pow/', 'premine/', 'config/', 'proof/', 'rpc/']},
+        'identity': ['blockchain:TestR35TopoWriteFailureRefused', 'blockchain:TestR36StorageDifferentialSameBlocks'],
+    },
+    # ---- r36 (B345 open part, user decision D-60 2026-11-28: "can these all be done locally -> if so do it")
+    'startup-rewind-bound': {
+        'files': ['blockchain/blockchain.go'],
+        'lines': ['if err = chain.startup_settle_top(); err != nil {', 'return nil, err', '}',
+                  'const STARTUP_REWIND_NOPROGRESS_MAX = 3', 'func (chain *Blockchain) startup_settle_top() error {',
+                  'stuck := 0', 'for {', 'version, err := chain.ReadBlockSnapshotVersion(chain.Get_Top_ID())',
+                  'if err == nil {', 'if _, err = chain.Load_Merkle_Hash(version); err == nil {', 'return nil', '}', '}',
+                  'before := chain.Load_TOPO_HEIGHT()', 'chain.Rewind_Chain(1)', 'if chain.Load_TOPO_HEIGHT() != before {',
+                  'stuck = 0', 'continue', '}', 'stuck++', 'if stuck >= STARTUP_REWIND_NOPROGRESS_MAX {',
+                  'return fmt.Errorf("startup: the top block at topo %d has no readable snapshot (%s) and %d rewinds made no progress (prune floor or height 1); the store needs a repair or a resync", before, err, stuck)',
+                  '}', '}'],
+        'minus': ['try_again:', 'version, err := chain.ReadBlockSnapshotVersion(chain.Get_Top_ID())', 'if err != nil {',
+                  'chain.Rewind_Chain(1)', 'goto try_again', '}', 'if _, err = chain.Load_Merkle_Hash(version); err != nil {',
+                  'chain.Rewind_Chain(1)', 'goto try_again'],
+        'why': 'Blockchain_Start\'s try_again loop (rewind 1 while the top block\'s snapshot version or merkle hash cannot '
+               'be read) moves into startup_settle_top with the same reads and the same Rewind_Chain(1) per failure. The '
+               'only difference: when STARTUP_REWIND_NOPROGRESS_MAX (3) rewinds in a row leave the topo height unchanged '
+               '(Rewind_Chain is a no-op at the prune floor and at a height-1 top) it returns an error and the start fails '
+               'instead of spinning forever. It runs once at start, before any block or tx is accepted; it reads no block '
+               'or tx property and decides no validity (TestR36StartupRewindProgresses: 4 progressing rewinds end on the '
+               'same top as before; TestR36StartupCleanStoreNoRewind: a clean store starts unchanged)',
+        'identity': ['blockchain:TestR36StartupRewindNoProgressAtHeightOne', 'blockchain:TestR36StartupRewindNoProgressAtPruneFloor',
+                     'blockchain:TestR36StartupRewindProgresses', 'blockchain:TestR36StartupCleanStoreNoRewind'],
+    },
+    # ---- r36 (B382, user decision D-58 2026-11-28): guarded NON-CONSENSUS pool/template changes
+    'mempool-atomic-height': {
+        'files': ['blockchain/mempool/mempool.go'],
+        'lines': ['atomic.StoreUint64(&pool.height, height)', 'if v.Height <= atomic.LoadUint64(&pool.height) {'],
+        'minus': ['pool.height = height', 'if v.Height <= pool.height {'],
+        'why': 'HouseKeeping (chain cron goroutine) wrote pool.height while sort_list read it unlocked (BC-10, a -race data '
+               'race); the same value is now stored and loaded atomically, the comparison is unchanged. pool.height is read '
+               'only by sort_list, which feeds the block TEMPLATE and RPC listings, never a validity check (GREP_ABSENT: no '
+               'plain read or write of pool.height is left in the package)',
+        'grep_absent': {r'[^&]pool\.height\b': ['blockchain/mempool/']},
+        'identity': ['blockchain/mempool:TestR35HouseKeepingHeightRace'],
+    },
+    # r36 (B382 open part a, user decision D-60 2026-11-28)
+    'mempool-delete-locked': {
+        'files': ['blockchain/mempool/mempool.go'],
+        'lines': ['pool.Lock()', 'defer pool.Unlock()'],
+        'minus': [],
+        'why': 'Mempool_Delete_TX takes the pool mutex (its lock was commented out): the same tx and nonce removal and the '
+               'same pool.modified write, now ordered with Mempool_Add_TX / Monitor / HasChanged, which already lock. It '
+               'removes a -race data race on pool.modified and the add/delete interleaving that could leave a pooled tx '
+               'without its nonces. No caller holds the pool lock (HouseKeeping, Mempool_flush, cmd/derod, glue/txpolicy; '
+               'TestR36DeleteTXNoSelfDeadlock), so it cannot deadlock. The pool feeds the block TEMPLATE and RPC only; no '
+               'block or tx validity check reads it',
+        'identity': ['blockchain/mempool:TestR36DeleteTXSemantics', 'blockchain/mempool:TestR36DeleteTXLockedUnderRace',
+                     'blockchain/mempool:TestR36DeleteTXNoSelfDeadlock'],
+    },
+    'template-registration-cap': {
+        'files': ['blockchain/miner_block.go'],
+        'lines': ['if len(tx_hash_list_included) >= TEMPLATE_MAX_REGISTRATIONS {', 'break', '}',
+                  'sizeoftxs += uint64(len(tx.Serialize()))', 'const TEMPLATE_MAX_REGISTRATIONS = 100'],
+        'minus': [],
+        'why': 'Create_new_miner_block (the block TEMPLATE this node offers its miners) takes at most 100 pending '
+               'registrations, as its comment always said, and counts their bytes toward the template size limit. It '
+               'builds a candidate block only: block and miniblock acceptance (Add_Complete_Block, Accept_new_block) never '
+               'call it, and a block carrying more than 100 registrations is still accepted '
+               '(TestR35TemplateRegistrationsCapped adds 150 and checks every key is registered). REACH: only the template '
+               'path and cmd/ reach it',
+        'reach': 'Create_new_miner_block',
+        'identity': ['blockchain:TestR35TemplateRegistrationsCapped', 'blockchain:TestR36TemplateRegistrationSizeCounted'],
+    },
 }
 
 
@@ -569,6 +745,25 @@ def assigned_ok(name, prefix):
     return not bad, seen, bad
 
 
+def feeder_check(f, st, report):
+    """r36 B420: a changed VALUE_FEEDERS file must be its reviewed text (deleted or edited: a violation)."""
+    spec = VALUE_FEEDERS[f]
+    got = norm_sha(READ(f))[:32] if st != 'D' else ''
+    ok = got == spec['sha']
+    if not ok:
+        report['violations'].append({'file': f, 'what': f"value feeder changed since review ({spec['review']}; feeds "
+                                     f"{spec['feeds']}): review it, then pin {got or 'deleted'}"})
+    return {'file': f, 'status': st, 'sha': got, 'verdict': 'reviewed value feeder' if ok else 'VALUE FEEDER CHANGED'}
+
+
+def feeder_writes_check(report):
+    """r36 B420: every non-test write of a FEEDER_WRITES pattern outside the CONSENSUS prefixes is in its listed file."""
+    for rx, allowed in FEEDER_WRITES.items():
+        bad = [f'{f}:{ln}' for f, ln, _ in _grep_src(rx) if not f.startswith(CONSENSUS) and f not in allowed]
+        if bad:
+            report['violations'].append({'file': ','.join(allowed), 'what': f'value write {rx} outside the reviewed feeder file(s)', 'where': bad})
+
+
 def residue(old, new):
     import difflib
     d = [l for l in difflib.unified_diff(strip(old), strip(new), lineterm='', n=0)
@@ -585,7 +780,8 @@ def evaluate(base='bf274e5'):
     # --no-renames: a rename/delete must surface as D old + A new, else a deleted consensus file pairs with an
     # unrelated added file (R059 blockchain/tx_fees.go -> cmd/...) and only the non-consensus path is judged
     changed = [[c[0], c[-1]] for c in changed if len(c) >= 2]
-    report = {'base': a.base, 'files': [], 'violations': [], 'allowed_used': []}
+    report = {'base': a.base, 'files': [], 'violations': [], 'allowed_used': [], 'value_feeders': []}
+    feeder_writes_check(report)                         # r36 B420: the value writes stay in the reviewed files
     allowed_lines = {name: [re.sub(r'\s+', ' ', x) for x in spec['lines']] for name, spec in ALLOWED.items()}
     allowed_minus = {name: [re.sub(r'\s+', ' ', x) for x in spec.get('minus', [])] for name, spec in ALLOWED.items()}
     for st, f in changed:
@@ -593,6 +789,9 @@ def evaluate(base='bf274e5'):
             # a dependency change can alter anything, including graviton's tree hashing; never allowed silently
             report['violations'].append({'file': f, 'what': 'dependency changed (vendor/ or go.mod/go.sum)'})
             report['files'].append({'file': f, 'status': st, 'verdict': 'DEPENDENCY CHANGED'})
+            continue
+        if f in VALUE_FEEDERS:                          # r36 B420: in scope by file, judged by its reviewed pin
+            report['value_feeders'].append(feeder_check(f, st, report))
             continue
         if not f.startswith(CONSENSUS) or f.endswith('_test.go'):
             continue
@@ -710,7 +909,7 @@ def main():
     out = json.dumps(report, indent=1)
     if a.json:
         Path(a.json).write_text(out)
-    for e in report['files']:
+    for e in report['files'] + report['value_feeders']:
         print(f"  {e['verdict']:52s} {e['file']}")
     print('consensus guard:', 'PASS' if report['ok'] else 'FAIL', f"({len(report['files'])} consensus-package file(s) changed vs {a.base})")
     for v in report['violations']:

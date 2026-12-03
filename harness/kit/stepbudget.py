@@ -323,7 +323,7 @@ def derive_main(argv):
     walls = [round(sum(n for _, n in step_secs(ev))) for ev in evs]
     doc = {'_doc': RULE_DOC.format(recs=', '.join(p.name for p in recs), walls=' / '.join(map(str, walls)),
                                    landed=', '.join(f'{norm(a)} {b:g} s' for a, b in landed.items()) or 'none'), **doc}
-    text = json.dumps(doc, indent=1, sort_keys=False) + '\n'
+    text = json.dumps(doc, indent=1, sort_keys=False, ensure_ascii=False) + '\n'
     if '--write' in argv:
         (ROOT / BUDGETS).write_text(text)
         print(f'stepbudget: wrote {BUDGETS}: {len(doc["steps"])} rows, project_wall_s {doc["project_wall_s"]}')
@@ -361,7 +361,7 @@ def rows_main(argv):
     out = dict(doc, _doc=note_rows(doc, [p.name for p in recs], new), steps=dict(sorted(steps.items())))
     out = {'_doc': out.pop('_doc'), **out}
     if '--write' in argv:
-        (ROOT / BUDGETS).write_text(json.dumps(out, indent=1, sort_keys=False) + '\n')
+        (ROOT / BUDGETS).write_text(json.dumps(out, indent=1, sort_keys=False, ensure_ascii=False) + '\n')
         print(f'stepbudget: wrote {BUDGETS}: {len(new)} row(s) re-derived')
     return 0
 

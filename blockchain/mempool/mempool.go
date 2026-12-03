@@ -99,7 +99,7 @@ func Init_Mempool(params map[string]interface{}) (*Mempool, error) {
 }
 
 func (pool *Mempool) HouseKeeping(height uint64) {
-	pool.height = height
+	atomic.StoreUint64(&pool.height, height) // r36 B382 (mempool-atomic-height): read unlocked by sort_list
 
 	// this code is executed in  conditions which are as follows
 	// we have to purge old txs which can no longer be mined
@@ -225,9 +225,13 @@ func (pool *Mempool) Mempool_Nonce_Used(ki crypto.Hash) (result bool) {
 
 // delete specific tx from pool and return it
 // if nil is returned Tx was not found in pool
+// r36 B382 (mempool-delete-locked, D-60): deletion takes the pool mutex, like Mempool_Add_TX, Monitor and HasChanged.
+// It wrote pool.modified unlocked (a -race data race with HasChanged) and removed the tx and its nonces while an add
+// of the same tx could interleave, leaving a pooled tx without its nonces. No caller holds the pool lock here
+// (HouseKeeping, Mempool_flush, cmd/derod, glue/txpolicy), so the non-reentrant mutex cannot self-deadlock.
 func (pool *Mempool) Mempool_Delete_TX(txid crypto.Hash) (tx *transaction.Transaction) {
-	//pool.Lock()
-	//defer pool.Unlock()
+	pool.Lock()
+	defer pool.Unlock()
 
 	var ok bool
 	var objecti interface{}
@@ -377,7 +381,7 @@ func (pool *Mempool) sort_list() ([]crypto.Hash, []TX_Sorting_struct) {
 	pool.txs.Range(func(k, value interface{}) bool {
 		txhash := k.(crypto.Hash)
 		v := value.(*mempool_object)
-		if v.Height <= pool.height {
+		if v.Height <= atomic.LoadUint64(&pool.height) { // r36 B382: written by HouseKeeping (cron goroutine)
 			data = append(data, TX_Sorting_struct{Hash: txhash, FeesPerByte: v.FEEperBYTE, MilliFeesPerByte: v.MilliFEEperBYTE, Size: v.Size})
 		}
 		return true

@@ -16,6 +16,10 @@ Over harness/runtime and the record outbox (the newer copy wins; gtlib.runtime_r
                  sentinel_respond.check. A round without a positive-control record FAILS here
   T6 pool pairs  every epoch with both gt_pool_reaudit_mainnet_e<E>.json and _node2.json: pool_audit.pair_records ok
                  (both records name their node, same epoch, identical results); >= 1 pair
+  T7 propagation (R36 GT-B159) the newest gt_twonode_propagation_<ts>.json is newer than the round start and its gates
+                 re-derived (twonode_round.propagation_gates, never its own `ok` alone) hold: both nodes > 0 first
+                 miniblock deliveries in the window and min/max >= the module's PROP_RATIO_MIN (a record's own lower
+                 ratio_min is not trusted). A round without a propagation record FAILS here
   python3 -I harness/kit/twonode_gate.py [--json]      exit 0 PASS · 3 FAIL
 """
 import argparse, glob, importlib.util, json, os, re, sys
@@ -104,6 +108,18 @@ def gate(root=ROOT, box=None, start=None, mods=None):
             pairs.append((m.group(1), PA.pair_records(a[k], a[f'gt_pool_reaudit_mainnet_e{m.group(1)}_node2.json'])))
     add('T6', bool(pairs) and all(p['ok'] for _, p in pairs),
         '; '.join(f"e{e} roles {p['roles']} match {p['match']} ok {p['ok']}" for e, p in pairs) or 'no node1/node2 re-audit pair')
+    pp = records('gt_twonode_propagation_2*.json', root, box)
+    qname, prop = pp[-1] if pp else (None, None)
+    if not isinstance(prop, dict):
+        add('T7', False, 'no propagation record this round: run twonode_round.py propagation')
+    else:
+        g, ok, ratio = TR.propagation_gates(prop, TR.PROP_RATIO_MIN)
+        new = _newer(prop, start, GG)
+        nd = prop.get('nodes') or {}
+        add('T7', new and ok,
+            f"{qname}: newer than the round start {new}, first deliveries n1 {(nd.get('node1') or {}).get('first')} n2 "
+            f"{(nd.get('node2') or {}).get('first')} over {prop.get('window_s')} s, ratio {ratio} (bound {TR.PROP_RATIO_MIN}), "
+            f"gates {g}")
     return out
 
 

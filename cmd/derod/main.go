@@ -275,7 +275,7 @@ func main() {
 	logger.Info("Copyright 2017-2021 DERO Project. All rights reserved.")
 	logger.Info("", "OS", runtime.GOOS, "ARCH", runtime.GOARCH, "GOMAXPROCS", runtime.GOMAXPROCS(0))
 	logger.Info("", "Version", config.Version.String())
-	logger.V(1).Info("", "Arguments", globals.Arguments)
+	logger.V(1).Info("", "Arguments", redacted_arguments(globals.Arguments)) // r36 B375: no places, peers or identities
 
 	globals.Initialize() // setup network and proxy
 
@@ -368,6 +368,8 @@ func main() {
 	txpolicy.SetMinedSource(derodrpc.RecentlyMined) // mined txs stay pooled until HouseKeeping (recent_mined.go)
 	// r24 verify-txpool: never evict a tx a mining job's template carries (template_txs.go)
 	txpolicy.SetProtectedSource(derodrpc.TemplateTxs)
+	// R36 GT-B139: a tx only a side block or a dropped block holds may re-enter this node's mempool (readmit_r36.go)
+	attach_readmitter(chain)
 	// r25 (secpool, B42): the p2p rebroadcast loop stops re-announcing txs a recent block already carries
 	p2p.SetMinedSource(derodrpc.RecentlyMined)
 

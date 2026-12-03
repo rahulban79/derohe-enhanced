@@ -105,12 +105,27 @@ def tier_f(ul, h):
     return 25
 
 
-def weight(s, S, since, ul, h, epochlen=400):
-    """weight of one credited miniblock at height h (gt_pool v4 credit()). Pure."""
-    wt = 100
+def weight(s, S, since, ul, h, epochlen=400, base=100):
+    """weight of one credited miniblock at height h (gt_pool v4 credit(); R36 GT-B141: base 10,000 is gt_pool v5's,
+    credit lines 50-110 of gametheory/contracts/r36/gt_pool_v5.bas). Pure."""
+    wt = base
     if s and since + epochlen <= h:
-        wt += min(100 * s // S, 100) * tier_f(ul, h) // 100
+        wt += min(base * s // S, base) * tier_f(ul, h) // 100
     return wt
+
+
+def weight_base(ver):
+    """the credit() weight base of a pool version: 10,000 from v5 (R36 GT-B141), else 100. Pure."""
+    return 10000 if int(ver or 0) >= 5 else 100
+
+
+def claim_cap(sv, e):
+    """the Claim cap % of epoch e: v5 max(cap, 100 // nc<e>) (gt_pool_v5.bas Claim 155-158), else cap. Pure."""
+    cap = iv((sv or {}).get('cap'), 30)
+    nc = iv((sv or {}).get(f'nc{e}'), 0)
+    if iv((sv or {}).get('ver'), 0) >= 5 and nc > 0:
+        cap = max(cap, 100 // nc)
+    return cap
 
 
 def lock_step(s, ul, lkb, h, T, value):
@@ -380,7 +395,7 @@ def operator_stake(sv, our_tags):
     return sum(iv(v) for k, v in (sv or {}).items() if k.startswith('s_') and is_ours(k[2:], our_tags))
 
 
-def neutrality(W, w, ours, P0, cap=30):
+def neutrality(W, w, ours, P0, cap=30, base=100):
     """the R4 make-whole of one epoch from its credit figures. W / w {tag: weight / credits} (16- or 8-hex tags), ours =
     our tags. The operator boost weight B = sum over our tags of W - 100 w (a v3 or v4 credit weighs 100 + boost); the
     counterfactual total is TW - B (our tags unboosted, every external weight unchanged, the external's own boost kept).
@@ -389,7 +404,7 @@ def neutrality(W, w, ours, P0, cap=30):
     w = {t: iv(v) for t, v in (w or {}).items()}
     P0, cap = iv(P0), iv(cap, 30)
     TW = sum(W.values())
-    boost = {t: max(0, W[t] - 100 * w.get(t, 0)) for t in W if is_ours(t, ours)}
+    boost = {t: max(0, W[t] - base * w.get(t, 0)) for t in W if is_ours(t, ours)}   # R36: v5 base 10,000
     B = sum(boost.values())
     TWcf = TW - B
     mx = P0 * cap // 100
@@ -407,7 +422,7 @@ def epoch_neutrality(sv, e, our_tags):
     """neutrality() of epoch e from pool storage: W<e>_/w<e>_ keys, P0 = epoch_pot0 (P0_<e>, the first Claim's
     snapshot, or with no claim P<e> / once rolled Fo<e>), cap. Pure."""
     W, w = epoch_credits(sv, e)
-    return neutrality(W, w, our_tags, epoch_pot0(sv, e), iv((sv or {}).get('cap'), 30))
+    return neutrality(W, w, our_tags, epoch_pot0(sv, e), claim_cap(sv, e), weight_base((sv or {}).get('ver')))
 
 
 def epoch_pot0(sv, e):
@@ -442,7 +457,7 @@ def fund_gross(need, beta=V4_BETA):
     return F
 
 
-def rollover_neutrality(W, w, ours, P0, claimed, cap=30, M=V4_M, beta=V4_BETA):
+def rollover_neutrality(W, w, ours, P0, claimed, cap=30, M=V4_M, beta=V4_BETA, base=100):
     """R34g-A3-F1: the rollover make-whole of one epoch. The boost changes who the 30 % cap binds, so it also changes
     the leftover Rollover spreads into the M pots s .. s + M - 1 (gt_pool_v4.bas Claim 150-190, Rollover 50-90,
     spread 30-75). With the same claimers (`claimed`, the tags whose c<e>_ key exists) the actual leftover is
@@ -455,7 +470,7 @@ def rollover_neutrality(W, w, ours, P0, claimed, cap=30, M=V4_M, beta=V4_BETA):
     w = {t: iv(v) for t, v in (w or {}).items()}
     P0, cap, M, beta = iv(P0), iv(cap, 30), iv(M, V4_M), iv(beta, V4_BETA)
     TW = sum(W.values())
-    wcf = {t: (W[t] - max(0, W[t] - 100 * w.get(t, 0))) if is_ours(t, ours) else W[t] for t in W}
+    wcf = {t: (W[t] - max(0, W[t] - base * w.get(t, 0))) if is_ours(t, ours) else W[t] for t in W}
     TWcf = sum(wcf.values())
     mx = P0 * cap // 100
     cl = sorted(t for t in W if t in set(claimed or ()))
@@ -548,12 +563,13 @@ def epoch_rollover_neutrality(sv, e, our_tags):
     sv = sv or {}
     claimed = [t for t in W if f'c{e}_{t}' in sv]
     r = rollover_neutrality(W, w, our_tags, epoch_pot0(sv, e), claimed,
-                            iv(sv.get('cap'), 30), iv(sv.get('M'), V4_M), iv(sv.get('beta'), V4_BETA))
+                            claim_cap(sv, e), iv(sv.get('M'), V4_M), iv(sv.get('beta'), V4_BETA), weight_base(sv.get('ver')))
+    r['base'] = weight_base(sv.get('ver'))
     r['claims_storage'] = {t: iv(sv.get(f'c{e}_{t}')) for t in claimed}
     r['rolled'] = f'Fo{e}' in sv
     r['L_storage'] = iv(sv.get(f'Fo{e}')) if r['rolled'] else iv(sv.get(f'P{e}'))
     r['externals_registered'] = len(external_registered(sv, our_tags))
-    n = neutrality(W, w, our_tags, r['P0'], r['cap'])
+    n = neutrality(W, w, our_tags, r['P0'], r['cap'], r['base'])
     r['operator_boost_weight'], r['externals'] = n['operator_boost_weight'], n['externals']
     return r
 
@@ -604,15 +620,15 @@ def rollover_pending(sv, our_tags, height, depth=0):
         if iv(r.get('operator_boost_weight')) <= 0:
             continue
         W, w = epoch_credits(sv, e)
-        r0 = rollover_neutrality(W, w, our_tags, r['P0'], [], r['cap'], r['M'], r['beta'])
+        r0 = rollover_neutrality(W, w, our_tags, r['P0'], [], r['cap'], r['M'], r['beta'], r.get('base', 100))
         cl = set(r['claimed'])
         for t in sorted(W):
             if t in cl or not is_ours(t, our_tags):
                 continue
-            one = rollover_neutrality(W, w, our_tags, r['P0'], [t], r['cap'], r['M'], r['beta'])
+            one = rollover_neutrality(W, w, our_tags, r['P0'], [t], r['cap'], r['M'], r['beta'], r.get('base', 100))
             if one['D'] - r0['D'] > 0:
                 cl.add(t)
-        rmax = rollover_neutrality(W, w, our_tags, r['P0'], sorted(cl), r['cap'], r['M'], r['beta'])
+        rmax = rollover_neutrality(W, w, our_tags, r['P0'], sorted(cl), r['cap'], r['M'], r['beta'], r.get('base', 100))
         pw = (e + 1) * L + g > iv(height)
         if pw or rmax['amount'] > 0:
             out.append({'epoch': e, 'due_height': due, 'amount_now': r['amount'], 'amount_max': rmax['amount'],

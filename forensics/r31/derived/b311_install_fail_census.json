@@ -1,0 +1,75 @@
+{
+ "destroyed_deposit_total": 0,
+ "failed_installs_total": 0,
+ "gt_mainnet": {
+  "destroyed_deposit": "not applicable: no failed install",
+  "failed_installs": 0,
+  "height": 7965870,
+  "installed": 13,
+  "installs": 13,
+  "network": "mainnet"
+ },
+ "kind": "r36_b311_install_fail_census",
+ "note": "counts, amounts and a digest of the failed TXIDs only; no TXIDs, keys or contract text",
+ "row": "B311",
+ "tools": [
+  "tools/forensics/installcensus/main.go",
+  "harness/forensics/b311_install_fail_census.py"
+ ],
+ "window": {
+  "by_class": {
+   "error": {
+    "deposit": 0,
+    "fee": 0,
+    "txs": 0
+   },
+   "init_fail": {
+    "deposit": 0,
+    "fee": 0,
+    "txs": 0
+   },
+   "installed": {
+    "deposit": 0,
+    "fee": 217239,
+    "txs": 25
+   },
+   "no_code": {
+    "deposit": 0,
+    "fee": 0,
+    "txs": 0
+   },
+   "not_decidable_no_state": {
+    "deposit": 0,
+    "fee": 0,
+    "txs": 0
+   },
+   "not_install": {
+    "deposit": 418000,
+    "fee": 241425,
+    "txs": 174
+   },
+   "parse_fail": {
+    "deposit": 0,
+    "fee": 0,
+    "txs": 0
+   }
+  },
+  "destroyed_deposit_init_fail": 0,
+  "exact": true,
+  "failed_installs": 0,
+  "failed_txids_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "fees_kept_failed": 0,
+  "installs": 25,
+  "parse_fail_refund_ring2": 0,
+  "parse_fail_zero_signer_ring_gt2": 0,
+  "sc_txs": 199,
+  "scope": "the 199 SC txs of the HF3 window dataset (carriers 7,423,093..7,496,841)",
+  "state": {
+   "class": "DERIVED (node replay to our own treehash; installcensus over an APFS clone)",
+   "end_root_prefix": "ca11cc2106c86d9d",
+   "end_topo": 7498540,
+   "replay_end_state_match": true
+  },
+  "undecided": 0
+ }
+}

@@ -49,14 +49,19 @@ type inv_budget struct {
 
 // take spends up to n tokens at now and returns how many of the n txids may be processed.
 func (b *inv_budget) take(n int, now time.Time) int {
+	return b.take_at(n, now, INV_TX_RATE, INV_TX_BURST)
+}
+
+// take_at is take with the bucket's rate and burst given (r36 B351: the chunk-ID bucket shares it).
+func (b *inv_budget) take_at(n int, now time.Time, rate, burst float64) int {
 	b.Lock()
 	defer b.Unlock()
 	if !b.init {
-		b.init, b.tokens, b.last = true, INV_TX_BURST, now
+		b.init, b.tokens, b.last = true, burst, now
 	} else if dt := now.Sub(b.last); dt > 0 {
-		b.tokens += dt.Seconds() * INV_TX_RATE
-		if b.tokens > INV_TX_BURST {
-			b.tokens = INV_TX_BURST
+		b.tokens += dt.Seconds() * rate
+		if b.tokens > burst {
+			b.tokens = burst
 		}
 		b.last = now
 	}

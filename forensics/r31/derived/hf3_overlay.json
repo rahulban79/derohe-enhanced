@@ -1,0 +1,1179 @@
+{
+ "base": "forensics/r25/derived/hf3.json",
+ "counts": {
+  "E1": 60,
+  "E1_verifier": {
+   "fail": 59,
+   "pass": 1
+  },
+  "E2": 15,
+  "moved_E2_to_E1": 58,
+  "rows": 75,
+  "stay_E2_below_archive": 15,
+  "target_decided": 58,
+  "target_ref_ge_7467515": 58
+ },
+ "invariant_E1_plus_E2_eq_75": true,
+ "kind": "r36_b213_hf3_overlay",
+ "row": "B213",
+ "rows": [
+  {
+   "carriers": [
+    7467516
+   ],
+   "grade": "E1",
+   "group": "no duplicates, but false parity",
+   "ref_height": 7467512,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "0045a6d4",
+   "v1_grade": "E1",
+   "v1_verifier": "fail",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470648,
+    7470651
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470644,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 22089,
+   "txid": "00c6c9a7",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7467585
+   ],
+   "grade": "E1",
+   "group": "no duplicates, but false parity",
+   "reason": "proof_verify",
+   "ref_height": 7467580,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 19025,
+   "txid": "0511f2b2",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470943
+   ],
+   "grade": "E1",
+   "group": "no duplicates, but false parity",
+   "reason": "proof_verify",
+   "ref_height": 7470939,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 22384,
+   "txid": "09d0260e",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470386,
+    7470387
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470382,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 21827,
+   "txid": "0a0671cf",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7415466,
+    7415470
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7415462,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "0e75ae66",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7493772,
+    7493778
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7493768,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 45213,
+   "txid": "17cd5710",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470452,
+    7470455
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470448,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 21893,
+   "txid": "1877ddc3",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470896,
+    7470897
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470892,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 22337,
+   "txid": "1e8c9c77",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7493600,
+    7493606
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7493596,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 45041,
+   "txid": "1eb43df8",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7493898,
+    7493903
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7493894,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 45339,
+   "txid": "21108295",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7497921,
+    7497926
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7497917,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 49362,
+   "txid": "2aabb168",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7471053,
+    7471055
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7471049,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 22494,
+   "txid": "2e2b49f2",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470879,
+    7470883
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470874,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 22319,
+   "txid": "2f39de57",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7497568,
+    7497569
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7497564,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 49009,
+   "txid": "337677e2",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7417631,
+    7417635
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7417627,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "3478d883",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7471828,
+    7471832
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7471823,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 23268,
+   "txid": "364538c7",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7467538,
+    7467544
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7467534,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 18979,
+   "txid": "3659ae2b",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7471805
+   ],
+   "grade": "E1",
+   "group": "no duplicates, but false parity",
+   "reason": "proof_verify",
+   "ref_height": 7471801,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 23246,
+   "txid": "37df7602",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7483214,
+    7483220
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7483210,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 34655,
+   "txid": "3ccf648d",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7467569,
+    7467572
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7467565,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 19010,
+   "txid": "404180f8",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7497675,
+    7497679
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7497671,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 49116,
+   "txid": "411012a7",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7467498
+   ],
+   "grade": "E1",
+   "group": "no duplicates, but false parity",
+   "ref_height": 7467492,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "414f79b8",
+   "v1_grade": "E1",
+   "v1_verifier": "pass",
+   "verifier": "pass"
+  },
+  {
+   "carriers": [
+    7416808,
+    7416813
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7416804,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "42f2876c",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7468150,
+    7468152
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7468145,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 19590,
+   "txid": "4ad3ef9a",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7497836,
+    7497838
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7497832,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 49277,
+   "txid": "4d56a1a1",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470582,
+    7470587
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470578,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 22023,
+   "txid": "556d78cf",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7494167,
+    7494172
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7494162,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 45607,
+   "txid": "5a14d851",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470924,
+    7470925
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470920,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 22365,
+   "txid": "6034f404",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7417912
+   ],
+   "grade": "E2",
+   "group": "no duplicates, but false parity",
+   "ref_height": 7417908,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "60bfbd73",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7470802,
+    7470805
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470798,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 22243,
+   "txid": "60e4547d",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470527,
+    7470529
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470523,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 21968,
+   "txid": "62fa2cc6",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7422487,
+    7422490
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7422483,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "6843437e",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7482968,
+    7482973
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7482964,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 34409,
+   "txid": "6aa20567",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470465
+   ],
+   "grade": "E1",
+   "group": "no duplicates, but false parity",
+   "reason": "proof_verify",
+   "ref_height": 7470460,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 21905,
+   "txid": "6d882984",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470910,
+    7470915
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470906,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 22351,
+   "txid": "6e59f6b5",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7497519,
+    7497521
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7497515,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 48960,
+   "txid": "71588148",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7493663,
+    7493664
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7493658,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 45103,
+   "txid": "74b79178",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7494011,
+    7494017
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7494007,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 45452,
+   "txid": "85d52fe6",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470403,
+    7470409
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470399,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 21844,
+   "txid": "8692d178",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7422548,
+    7422553
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7422544,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "86a15dad",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7471414,
+    7471415
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7471410,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 22855,
+   "txid": "879f99d2",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7418504,
+    7418510
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7418500,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "912dbaf8",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7470477,
+    7470480
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470472,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 21917,
+   "txid": "92dce2c5",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7497892,
+    7497897
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7497887,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 49332,
+   "txid": "94f8ced9",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470983,
+    7470986
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470979,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 22424,
+   "txid": "9b75eb3b",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7482959,
+    7482960
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7482951,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 34396,
+   "txid": "9becfdff",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7493588,
+    7493591
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7493584,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 45029,
+   "txid": "9eba39af",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470282,
+    7470283
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470278,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 21723,
+   "txid": "9fba85d0",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7417290,
+    7417295
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7417286,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "a16a9d93",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7470706,
+    7470711
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470702,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 22147,
+   "txid": "a70950ff",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7497722,
+    7497728
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7497718,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 49163,
+   "txid": "a86a316b",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7497847,
+    7497852
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7497843,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 49288,
+   "txid": "a9b0c1d1",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7493552
+   ],
+   "grade": "E1",
+   "group": "no duplicates, but false parity",
+   "reason": "proof_verify",
+   "ref_height": 7493551,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 44996,
+   "txid": "aa0faf67",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7497942,
+    7497948
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7497938,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 49383,
+   "txid": "ab1da121",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7497706,
+    7497710
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7497702,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 49147,
+   "txid": "ab6cca96",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7493246,
+    7493249
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7493240,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 44685,
+   "txid": "b43be652",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7471011,
+    7471016
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7471006,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 22451,
+   "txid": "b6cf0ef1",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7421790,
+    7421793
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7421786,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "b9c2b724",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7493682,
+    7493683
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7493675,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 45120,
+   "txid": "ba3834ef",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7493238,
+    7493239
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7493234,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 44679,
+   "txid": "bba77f85",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7421470,
+    7421476
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7421466,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "d81f2d39",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7483355,
+    7483358
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7483351,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 34796,
+   "txid": "d856184d",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7421416,
+    7421417
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7421412,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "d9d7e7de",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7471775,
+    7471779
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7471770,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 23215,
+   "txid": "e0a6f890",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7418813,
+    7418817
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7418807,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "e0d83b72",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7421309,
+    7421312
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7421303,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "e2fdb507",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7482913,
+    7482919
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7482909,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 34354,
+   "txid": "e42eb301",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7421373,
+    7421377
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7421369,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "e53ea2a8",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7493786,
+    7493789
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7493782,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 45227,
+   "txid": "e5676c4e",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7470357,
+    7470361
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7470353,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 21798,
+   "txid": "ea445f18",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7493752,
+    7493756
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7493747,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 45192,
+   "txid": "ed09fcce",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7417751,
+    7417757
+   ],
+   "grade": "E2",
+   "group": "duplicates",
+   "ref_height": 7417747,
+   "source": "v1 (forensics/r25/derived/hf3.json)",
+   "txid": "f00cc25c",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "not decidable: ring state unavailable"
+  },
+  {
+   "carriers": [
+    7468300,
+    7468303
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7468296,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 19741,
+   "txid": "f389f4b6",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  },
+  {
+   "carriers": [
+    7493549,
+    7493551
+   ],
+   "grade": "E1",
+   "group": "duplicates",
+   "reason": "proof_verify",
+   "ref_height": 7493545,
+   "source": "run E (a2 replay to our treehash) state at the reference topo",
+   "state_version": 44990,
+   "txid": "fd79549a",
+   "v1_grade": "E2",
+   "v1_verifier": "not decidable: ring state unavailable",
+   "verifier": "fail"
+  }
+ ]
+}

@@ -165,6 +165,9 @@ func gas_estimate_simulate(p rpc.GasEstimate_Params, signer *rpc.Address, incomi
 				copy(signer_raw[:], signer.Compressed())
 			}
 			if len(p.SC_Code) >= 1 { // we need to install the SC
+				if err = probe_external_transfers(toporecord.State_Version, height, crypto.Hash{}, "", signer_raw, incoming_values, p.SC_RPC, p.Fees, p.SC_Code); err != nil { // r36 B397
+					return gas_estimate_out{result, err}
+				}
 				if _, result.GasCompute, result.GasStorage, err = s.SCInstall(p.SC_Code, incoming_values, p.SC_RPC, signer, p.Fees); err != nil {
 					entrypoint := "Initialize"
 					if sc, _, perr := dvm.ParseSmartContract(p.SC_Code); perr == nil {
@@ -180,6 +183,12 @@ func gas_estimate_simulate(p rpc.GasEstimate_Params, signer *rpc.Address, incomi
 			} else { // we need to estimate gas for already installed contract
 				if err = screen_installed_scid(ss, p.SC_RPC); err != nil { // r34 GT-B46 (DVM-S1)
 					return gas_estimate_out{result, err}
+				}
+				if scid, ok := p.SC_RPC.Value(rpc.SCID, rpc.DataHash).(crypto.Hash); ok { // r36 B397
+					entrypoint, _ := p.SC_RPC.Value("entrypoint", rpc.DataString).(string)
+					if err = probe_external_transfers(toporecord.State_Version, height, scid, entrypoint, signer_raw, incoming_values, p.SC_RPC, p.Fees, ""); err != nil {
+						return gas_estimate_out{result, err}
+					}
 				}
 				if result.GasCompute, result.GasStorage, err = s.RunSC(incoming_values, p.SC_RPC, signer, p.Fees); err != nil {
 					entrypoint, _ := p.SC_RPC.Value("entrypoint", rpc.DataString).(string)

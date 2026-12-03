@@ -361,13 +361,16 @@ func (c *Connection) penalize(reason string) {
 		c.logger.V(1).Info("peer offence", "reason", reason, "score", math.Round(score*10)/10, "ban_score", PENALTY_BAN_SCORE, "offences", events)
 	}
 	if secs > 0 {
-		c.logger.Info("peer banned for misbehaviour", "ip", ip, "last_reason", reason, "seconds", secs)
+		// R36 (B303 rule, pipeline_20261128T165723 flaky TestR36PowLocalRecoveryBlockNotScored): the address only at V(3)
+		c.logger.Info("peer banned for misbehaviour", "last_reason", reason, "seconds", secs)
+		c.logger.V(3).Info("banned address", "ip", ip)
 		Ban_Address_Reason(ip, secs, BAN_SOURCE_SCORE, reason) // r25 (CO24-N4): the ban list knows why
 		metrics.Set.GetOrCreateCounter("p2p_penalty_bans_total").Inc()
 		// r25 (CO24-N2): which rule the banned peer broke last, per reason
 		metrics.Set.GetOrCreateCounter(fmt.Sprintf(`p2p_penalty_bans_by_reason_total{reason="%s"}`, reason)).Inc()
 		if d := note_score_ban(ip, time.Now()); d > 0 { // r23c: rotating identities inside one /24 or /48
-			c.logger.Info("inbound sessions from this address block refused", "aggregate", penalty_aggregate(ip), "seconds", int64(d/time.Second))
+			c.logger.Info("inbound sessions from this address block refused", "seconds", int64(d/time.Second))
+			c.logger.V(3).Info("refused address block", "aggregate", penalty_aggregate(ip))
 		}
 		c.exit()
 	}

@@ -174,7 +174,7 @@
    "what": "template keeps only the first 9 normal miniblocks seen for the tip",
    "formula": "mbls = mbls[:9] (arrival order at the integrating node); extra miniblocks earn nothing",
    "file": "blockchain/miner_block.go",
-   "line": 338,
+   "line": 342,
    "quote": "mbls = mbls[:config.BLOCK_TIME-config.MINIBLOCK_HIGHDIFF]"
   },
   {
@@ -182,7 +182,7 @@
    "what": "after 9 normal miniblocks the job turns final; final KeyHash = block header hash, not a miner key",
    "formula": "len(MiniBlocks) < 9: KeyHash = Sum(miner key); else Final = HighDiff = true",
    "file": "blockchain/miner_block.go",
-   "line": 364,
+   "line": 368,
    "quote": "if uint64(len(bl.MiniBlocks)) < config.BLOCK_TIME-config.MINIBLOCK_HIGHDIFF {"
   },
   {
@@ -190,7 +190,7 @@
    "what": "the integrator address is written into the miner tx of the template",
    "formula": "Miner_TX.MinerAddress = integrator_address (Create_new_miner_block arg)",
    "file": "blockchain/miner_block.go",
-   "line": 307,
+   "line": 311,
    "quote": "copy(bl.Miner_TX.MinerAddress[:], miner_address.Compressed())"
   },
   {
@@ -198,7 +198,7 @@
    "what": "mining templates are built for the node's integrator address, not the miner's",
    "formula": "Create_new_miner_block(chain.integrator_address)",
    "file": "blockchain/miner_block.go",
-   "line": 401,
+   "line": 409,
    "quote": "_, bl, err = chain.Create_new_miner_block(chain.integrator_address)"
   },
   {
@@ -230,7 +230,7 @@
    "what": "normal miniblocks must be mined by a registered key",
    "formula": "non-final mbl with unregistered KeyHash: block rejected",
    "file": "blockchain/blockchain.go",
-   "line": 598,
+   "line": 624,
    "quote": "if mbl.Final == false && !chain.IsAddressHashValid(true, miner_hash) {"
   },
   {
@@ -238,7 +238,7 @@
    "what": "fees summed over the block's txs",
    "formula": "fees_collected += tx_fees (every tx of a topo-ordered block)",
    "file": "blockchain/blockchain.go",
-   "line": 1028,
+   "line": 1054,
    "quote": "fees_collected += tx_fees"
   },
   {
@@ -246,7 +246,7 @@
    "what": "side blocks: no reward, txs ignored (code comment)",
    "formula": "side block reward = 0",
    "file": "blockchain/blockchain.go",
-   "line": 985,
+   "line": 1011,
    "quote": "// this means they donot get any reward , 0 reward"
   },
   {
@@ -254,7 +254,7 @@
    "what": "coinbase applied once per block executed onto the chain state",
    "formula": "process_miner_transaction(bl, h==0, balance_tree, fees_collected, h)",
    "file": "blockchain/blockchain.go",
-   "line": 1068,
+   "line": 1094,
    "quote": "chain.process_miner_transaction(bl_current, bl_current.Height == 0, balance_tree, fees_collected, bl_current.Height)"
   },
   {
@@ -262,7 +262,7 @@
    "what": "only 1 tip per block (the DAG is a chain: topoheight == height)",
    "formula": "len(bl.Tips) > 1 => rejected",
    "file": "blockchain/blockchain.go",
-   "line": 491,
+   "line": 517,
    "quote": "if len(bl.Tips) > 1 {"
   },
   {
@@ -270,7 +270,7 @@
    "what": "Isblock_SideBlock = block has no topological order",
    "formula": "sideblock(b) = topo(b) < 0",
    "file": "blockchain/blockchain.go",
-   "line": 1376,
+   "line": 1408,
    "quote": "block_topoheight := chain.Load_Block_Topological_order(blid)"
   },
   {
@@ -278,7 +278,7 @@
    "what": "topo record is (re)written along the winning chain only",
    "formula": "Topo_store.Write(height, hash, commit_version, height) for the new tip back to the fork point",
    "file": "blockchain/blockchain.go",
-   "line": 1089,
+   "line": 1118,
    "quote": "chain.Store.Topo_store.Write(int64(fix_bl.Height), fix_bl.GetHash(), fix_commit_version, int64(fix_bl.Height))"
   },
   {
@@ -302,7 +302,7 @@
    "what": "fee floor enforced at block acceptance (not in the simulator)",
    "formula": "calculated_fee > provided_fee => block rejected",
    "file": "blockchain/blockchain.go",
-   "line": 892,
+   "line": 918,
    "quote": "block_logger.Error(fmt.Errorf(\"TX rejected due to low fees (calculated %d, provided %d)\""
   },
   {
@@ -358,7 +358,7 @@
    "what": "gas estimate RPC runs the simulator with the request's fees (r34: the fee is the storage-gas limit, as on chain), reports gas only",
    "formula": "GetGasEstimate -> SCInstall/RunSC(..., p.Fees)",
    "file": "cmd/derod/rpc/rpc_dero_estimategas.go",
-   "line": 184,
+   "line": 193,
    "quote": "if result.GasCompute, result.GasStorage, err = s.RunSC(incoming_values, p.SC_RPC, signer, p.Fees); err != nil {"
   },
   {
@@ -366,7 +366,7 @@
    "what": "registration tx in a block: txid PoW (byte0 == 0 or byte1 == 0)",
    "formula": "refused iff tx_hash[0] != 0 && tx_hash[1] != 0",
    "file": "blockchain/blockchain.go",
-   "line": 717,
+   "line": 743,
    "quote": "if chain.simulator == false && tx_hash[0] != 0 && tx_hash[1] != 0 {"
   },
   {
@@ -374,7 +374,7 @@
    "what": "registration tx in the pool: txid PoW (3 leading zero bytes)",
    "formula": "refused unless tx_hash[0..2] == 0",
    "file": "blockchain/blockchain.go",
-   "line": 1255,
+   "line": 1287,
    "quote": "if chain.simulator == false && !(tx_hash[0] == 0 && tx_hash[1] == 0 && tx_hash[2] == 0) {"
   },
   {

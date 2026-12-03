@@ -13,6 +13,8 @@ without any fault). Offline: two fake nodes, a temp --out; nothing is written to
   W4b a per-process counter (audited, verdicts) that differs is node_local_differ context, not a difference
   W4c R35 D-47: GetMonetaryIntegrity whose finality.last (the last reorg THIS node saw) differs at one shared tip is
       node-local context (agree); a chain field (finality.final_violations) that differs next to it is still a difference
+  W4e R36 B405: finality.deepest / deepest_heights / local_rewinds (since-start maxima of the reorgs THIS node saw) that
+      differ at one shared tip are node-local context (agree); finality.final_violations next to them still differs
   W4d R35 D-48: audit segments that start at different heights (nodes restarted at different tips): the segment-scoped
       totals are segment_differ context (agree); with the SAME segment start a total that differs is a difference; a
       segment-independent field (formula_supply) that differs while the segments differ is still a difference
@@ -110,6 +112,14 @@ def kats(m):
     gv = rv['tip_audits']['methods']['DERO.GetMonetaryIntegrity']
     out.append(('W4c', g['state'] == 'match' and r['agree'] and len(g['node_local_differ']) == 7
                 and gv['state'] == 'differ' and gv['fields_differ'] == ['finality.final_violations'] and not rv['agree'], (g, gv)))
+    fin = lambda deep, viol=0: {'ok': True, 'finality': {'final_violations': viol, 'deepest': deep, 'deepest_heights': deep,  # noqa: E731
+                                                        'local_rewinds': deep, 'window': 32}}
+    re_ = m.compare_nodes(Node(7498540, monetary=fin(0)), Node(7930057, monetary=fin(1)), window=50, sleep=lambda s: None)
+    rf = m.compare_nodes(Node(7498540, monetary=fin(0)), Node(7930057, monetary=fin(1, 1)), window=50, sleep=lambda s: None)
+    ge, gf = (x['tip_audits']['methods']['DERO.GetMonetaryIntegrity'] for x in (re_, rf))
+    out.append(('W4e', ge['state'] == 'match' and re_['agree']
+                and sorted(ge['node_local_differ']) == ['finality.deepest', 'finality.deepest_heights', 'finality.local_rewinds']
+                and gf['state'] == 'differ' and gf['fields_differ'] == ['finality.final_violations'] and not rf['agree'], (ge, gf)))
     seg = lambda frm, ver, extra=None: dict({'segment_from': frm, 'segment_to': 7960099, 'verified_heights': ver,  # noqa: E731
                                              'observed_emission': ver * 7, 'payees': ver * 3, 'emission_consistent': True}, **(extra or {}))
     run = lambda a, b: m.compare_nodes(Node(7498540, emission=a), Node(7930057, emission=b), window=50,  # noqa: E731
@@ -162,6 +172,8 @@ MUTANTS = [
     ("                    same_seg = segment_start(lx) == segment_start(ly)\n", "                    same_seg = True\n",
      'segment-scoped totals compared across different segments (D-48)'),
     ("    return p in SEGMENT_SCOPED\n", "    return True\n", 'every field treated as segment-scoped (D-48)'),
+    ("              'finality.deepest', 'finality.deepest_heights', 'finality.local_rewinds')", "              )",
+     'the since-start finality maxima counted as chain differences (R36 B405)'),
 ]
 
 

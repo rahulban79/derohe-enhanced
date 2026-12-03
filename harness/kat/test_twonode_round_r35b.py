@@ -18,7 +18,8 @@ loopback socket on a free ephemeral port (K3), stopped before the KAT ends; OUTB
   K8  pool_audit: node_of names node 2 by port 20102 (a _node2 record names node 2), stamp adds node + measured_at,
       pair_records ok only with roles node1/node2, the same epoch and identical results (node-local fields ignored)
   K9  twonode_gate over fixture records: all PASS; no positive-control record -> T5 FAIL; overlap 1 -> T2 FAIL; a
-      dry-run sentinel record -> T5 FAIL; a _node2 record without its node -> T6 FAIL
+      dry-run sentinel record -> T5 FAIL; a _node2 record without its node -> T6 FAIL; no propagation record -> T7
+      FAIL (R36 GT-B159)
   K10 peer_sampler: sample_node counts out/in, ex_out_banned, lost_to_ban; attribute marks node 2 the observer;
       refuse_dir refuses the repository; check_hp refuses the getwork port
   K11 the node-2 runbook (GT-B155): node2_check's R4 and tools/launchd-derod/README.md name bootout / kickstart -k /
@@ -256,7 +257,7 @@ class FakeGG:
         return FakeGG._iso('2026-11-25T00:00:00-0800')
 
 
-def fixture(M, root, pc=True, overlap=0, dry=False, node2_named=True):
+def fixture(M, root, pc=True, overlap=0, dry=False, node2_named=True, prop=True):
     TR = M['TR']
     rt = Path(root) / 'harness/runtime'
     rt.mkdir(parents=True, exist_ok=True)
@@ -279,17 +280,22 @@ def fixture(M, root, pc=True, overlap=0, dry=False, node2_named=True):
     if not node2_named:
         b.pop('node')
     (rt / 'gt_pool_reaudit_mainnet_e7_node2.json').write_text(json.dumps(b))
+    if prop:                                    # R36 GT-B159: T7
+        pr = {'measured_at': '2026-11-25T12:10:00-0800', 'window_s': 600, 'ratio_min': TR.PROP_RATIO_MIN,
+              'nodes': {'node1': {'first': 300, 'dup': 900, 'paths_first_relay': 4}, 'node2': {'first': 290, 'dup': 200, 'paths_first_relay': 3}}}
+        pr['gates'], pr['ok'], pr['ratio'] = TR.propagation_gates(pr)
+        (rt / 'gt_twonode_propagation_20261125T121000.json').write_text(json.dumps(pr))
 
 
 def k9(M):
     res = {}
     for name, kw in (('good', {}), ('nopc', {'pc': False}), ('overlap', {'overlap': 1}), ('dry', {'dry': True}),
-                     ('unnamed', {'node2_named': False})):
+                     ('unnamed', {'node2_named': False}), ('noprop', {'prop': False})):
         root = TMP / f'g_{name}_{uuid.uuid4().hex[:4]}'
         fixture(M, root, **kw)
         out = M['TG'].gate(root=root, box=TMP / 'emptybox', mods=(M['TR'], FakeGG, M['SR'], M['PA']))
         res[name] = sorted(r['id'] for r in out if not r['ok'])
-    ok = res == {'good': [], 'nopc': ['T5'], 'overlap': ['T2'], 'dry': ['T5'], 'unnamed': ['T6']}
+    ok = res == {'good': [], 'nopc': ['T5'], 'overlap': ['T2'], 'dry': ['T5'], 'unnamed': ['T6'], 'noprop': ['T7']}
     return ok, res
 
 

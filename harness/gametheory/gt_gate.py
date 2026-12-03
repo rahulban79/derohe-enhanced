@@ -33,12 +33,14 @@ R35 G37 (GT-B143): a tension that holds with ZERO exercised instances is VACUOUS
 R35 G39 'node2 live' (child rft GT-B128, D-GT-86): node 2 is checked every round, not once. PASS iff the newest
   harness/runtime/gt_node2_mainnet_<YYYYmmddTHHMMSS>.json (tree or record outbox; node2_check.py --write) has
   measured_at newer than the round start (harness/round.json current: `started_at`, else the commit time of its
-  new_tests_base), and node2_check.verdict re-derived from the record (never its own `ok` alone) passes A1..A8 with
+  new_tests_base), and node2_check.verdict re-derived from the record (never its own `ok` alone) passes A1..A9 with
   every R35 field present: node 1's tip age (A1 both nodes), the pinned tree hashes (A3), node 1's AND node 2's health
   (A7), the hand-over bans (A8; a ban expiring in < 48 h is a WARN in the detail, an expired one FAILS).
 
   python3 -I harness/gametheory/gt_gate.py         prints G35, G36, G37 and G38; exit 0 G35 PASS · 3 G35 FAIL
   python3 -I harness/gametheory/gt_gate.py --g39   G39 only; exit 0 PASS · 3 FAIL
+  python3 -I harness/gametheory/gt_gate.py --gtestnet  R36 G-TESTNET only (GT-B134): every two-node feature used on mainnet
+                                                     in 14 d has a passing testnet record <= 7 d old (testnet_ready)
   python3 -I harness/gametheory/gt_gate.py --gfresh  R35 G-FRESH only (gt_fresh.py: feeder freshness + consistency)
   python3 -I harness/gametheory/gt_gate.py --attain  R35 G-ATTAIN only (gt_coherence attainment: UNMET >= 2 rounds
                                                      without a D-GT row FAILS; BLOCKED-ON-USER is listed, not failed)
@@ -362,7 +364,7 @@ def g38(root=ROOT, parts=None):
 
 G39_SERIES = 'gt_node2_mainnet_2*.json'
 G39_REQUIRED = ('A1_at_tip', 'A2_headers', 'A3_supply', 'A4_sc_state', 'A5_independent', 'A6_distinct', 'A7_health',
-                'A8_handover')
+                'A8_handover', 'A9_own_port')          # R36 B365: A9 each node on its own RPC port
 
 
 def _iso(s):
@@ -431,7 +433,7 @@ def g39(root=ROOT, box=None, start=None, records=None):
     why = [k for k in G39_REQUIRED if checks.get(k) is not True]
     miss = [f for f, have in (('tip.main_tip_age_s', 'main_tip_age_s' in (rec.get('tip') or {})), ('tree', 'tree' in rec),
                               ('health', 'health' in rec), ('health_main', 'health_main' in rec),
-                              ('handover', 'handover' in rec)) if not have]
+                              ('handover', 'handover' in rec), ('own_port', 'own_port' in rec)) if not have]
     if rec.get('ok') is not ok:
         why.append(f"the record says ok {rec.get('ok')}, re-derived {ok}")
     warn = N2.handover_ok(rec.get('handover'))[1] if 'handover' in rec else None
@@ -472,7 +474,121 @@ def gattain(root=ROOT, ev=None):
     return not probs, det + ('' if not probs else ' · FAIL ' + '; '.join(probs))
 
 
+# R36 G-TESTNET (child rft GT-B134 / R35-GT9, D-GT-86): a two-node feature runs on mainnet only after it ran on the
+# isolated testnet (testnet/gt-testnet, playbooks --network testnet). Each family names its mainnet records, the marker
+# that makes a record a two-node run, its testnet records, and what a passing testnet record holds.
+TESTNET_MAX_AGE_DAYS = 7         # a testnet record older than this no longer vouches for the code on mainnet
+TESTNET_USE_DAYS = 14            # a family is in use when a two-node mainnet record of it is at most this old
+_TS = re.compile(r'_(\d{8}T\d{6})\.json$')
+
+
+def _rec_time(name, rec):
+    """the record's time: measured_at (aware) when it has one, else the <YYYYmmddTHHMMSS> of its file name (UTC: the
+    playbooks name records by datetime.now(timezone.utc), gt_pool_cycle.py record ts), else None. Pure."""
+    t = _iso((rec or {}).get('measured_at')) if isinstance(rec, dict) else None
+    if t is not None:
+        return t
+    m = _TS.search(str(name))
+    if not m:
+        return None
+    return datetime.datetime.strptime(m.group(1), '%Y%m%dT%H%M%S').replace(tzinfo=datetime.timezone.utc)
+
+
+def _pool_testnet_pass(rec):
+    """a gt_pool_testnet record that vouches for the two-node pool epoch: network testnet, the chain audit PASS with
+    at least one proven block, the second node's audit PASS and matching, a claim made, no prove error. -> [why]. Pure."""
+    why = []
+    au, a2 = rec.get('audit') or {}, rec.get('audit_2node') or {}
+    if rec.get('network') != 'testnet':
+        why.append(f"network {rec.get('network')!r}")
+    if not (au.get('ok') is True and au.get('verdict') == 'PASS'):
+        why.append(f"audit {au.get('verdict')}")
+    if int(au.get('proven', 0) or 0) < 1:
+        why.append('no proven block')
+    if not (a2.get('verdict') == 'PASS' and a2.get('match') is True):
+        why.append(f"audit_2node {a2.get('verdict')} match {a2.get('match')}")
+    if not rec.get('claims'):
+        why.append('no claim')
+    if rec.get('prove_error'):
+        why.append('prove_error')
+    return why
+
+
+TESTNET_FAMILIES = {
+    'gt_pool': {'mainnet': 'gt_pool_mainnet_2*.json', 'testnet': 'gt_pool_testnet_2*.json',
+                'two_node': lambda r: bool((r or {}).get('audit_2node')), 'passing': _pool_testnet_pass},
+}
+
+
+def _series(root, pattern, box=None):
+    """[(name, doc)] of harness/runtime/<pattern> in the tree and the record outbox, by name."""
+    import glob, os
+    bx = Path(box or os.environ.get('DERO_RECORD_OUTBOX') or Path.home() / 'derohe-persist/record-outbox')
+    fs = {Path(f).name: Path(f) for f in glob.glob(str(Path(root) / 'harness/runtime' / pattern))}
+    fs.update({Path(f).name: Path(f) for f in glob.glob(str(bx / 'harness/runtime' / pattern))})
+    out = []
+    for k in sorted(fs):
+        try:
+            out.append((k, json.loads(fs[k].read_text())))
+        except (OSError, ValueError):
+            out.append((k, None))
+    return out
+
+
+def testnet_ready(family, now=None, root=ROOT, records=None):
+    """(ok, detail): the newest passing testnet record of `family` is at most TESTNET_MAX_AGE_DAYS old at `now`.
+    records: {'testnet': [(name, doc)]} injectable. The pre-flight a playbook asks before a two-node mainnet run."""
+    fam = TESTNET_FAMILIES[family]
+    now = now or datetime.datetime.now().astimezone()
+    recs = (records or {}).get('testnet') if records is not None else _series(root, fam['testnet'])
+    best, fails = None, []
+    for name, rec in recs or []:
+        if not isinstance(rec, dict):
+            fails.append(f'{name}: unreadable')
+            continue
+        why = fam['passing'](rec)
+        t = _rec_time(name, rec)
+        if why or t is None:
+            fails.append(f"{name}: {'; '.join(why) or 'no time'}")
+            continue
+        if best is None or t > best[0]:
+            best = (t, name)
+    if best is None:
+        return False, f'{family}: no passing testnet record' + (f" ({'; '.join(fails[-2:])})" if fails else '')
+    age = (now - best[0]).total_seconds() / 86400
+    if age > TESTNET_MAX_AGE_DAYS:
+        return False, f'{family}: newest passing testnet record {best[1]} is {age:.1f} d old (> {TESTNET_MAX_AGE_DAYS} d)'
+    if age < -0.01:
+        return False, f'{family}: {best[1]} is dated in the future'
+    return True, f'{family}: {best[1]} ({age:.1f} d old)'
+
+
+def gtestnet(root=ROOT, now=None, records=None):
+    """R36 G-TESTNET: (ok, detail). PASS iff every family with a two-node MAINNET record at most TESTNET_USE_DAYS old
+    has a passing testnet record at most TESTNET_MAX_AGE_DAYS old (testnet_ready). A family with no recent two-node
+    mainnet use is idle (listed, not required). records: {family: {'mainnet': [...], 'testnet': [...]}} injectable."""
+    now = now or datetime.datetime.now().astimezone()
+    ok, parts = True, []
+    for fam, spec in TESTNET_FAMILIES.items():
+        rs = (records or {}).get(fam) if records is not None else None
+        main = rs.get('mainnet') if rs is not None else _series(root, spec['mainnet'])
+        used = [n for n, r in main or [] if isinstance(r, dict) and r.get('network', 'mainnet') == 'mainnet'
+                and spec['two_node'](r) and (_rec_time(n, r) is not None)
+                and (now - _rec_time(n, r)).total_seconds() / 86400 <= TESTNET_USE_DAYS]
+        if not used:
+            parts.append(f'{fam}: idle (no two-node mainnet record in {TESTNET_USE_DAYS} d)')
+            continue
+        r_ok, det = testnet_ready(fam, now, root, records=rs if rs is not None else None)
+        ok = ok and r_ok
+        parts.append(f"{'PASS' if r_ok else 'FAIL'} {det} · {len(used)} two-node mainnet record(s)")
+    return ok, ' · '.join(parts)
+
+
 if __name__ == '__main__':
+    if '--gtestnet' in sys.argv[1:]:
+        okt, dett = gtestnet()
+        print(('PASS' if okt else 'FAIL') + '  G-TESTNET ' + dett)
+        sys.exit(0 if okt else 3)
     if '--gfresh' in sys.argv[1:]:
         okf, detf = gfresh()
         print(('PASS' if okf else 'FAIL') + '  G-FRESH ' + detf)

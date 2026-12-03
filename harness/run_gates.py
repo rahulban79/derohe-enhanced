@@ -100,7 +100,7 @@
        D-GT-47/48): 36 pairs complete, every tension proven by its record field or check OC1..OC8, KAT
        test_gt_objective_coherence_r34.py passes, the step-G record current for the round; UNMEASURED/PENDING -> INFO.
   r35 G39 node 2 live (harness/gametheory/gt_gate.py g39; child rft GT-B128): the newest gt_node2_mainnet_<ts>.json is
-     newer than the round start and passes node2_check A1..A8 re-derived on both nodes (A8 < 48 h is a WARN)
+     newer than the round start and passes node2_check A1..A9 re-derived on both nodes (A8 < 48 h is a WARN; A9 R36 B365)
   r34 G38 the WS2-WS5 records that feed step G are sound (harness/gametheory/gt_gate.py g38; D-GT-49..56): omvgate,
        audit_security_gate, supply_lock --check, pool_v4 pre-flight / exercise / integration, coherence_feeds current.
   r32 G35 the game-theory layer is proven and private (harness/gametheory/gt_gate.py; dero-game-theory-rft): the newest
@@ -983,10 +983,42 @@ def main():
     # hashes, hand-over bans; a ban expiring in < 48 h is a WARN in the detail)
     try:
         ok39, det39 = GG.g39(HERE.parent)
-        res.append(('G39 node2 live: node2_check A1..A8 PASS on both nodes this round', ok39, det39))
+        res.append(('G39 node2 live: node2_check A1..A9 PASS on both nodes this round', ok39, det39))
     except Exception as e:                                           # noqa: BLE001 — a gate that cannot look fails
-        res.append(('G39 node2 live: node2_check A1..A8 PASS on both nodes this round', False,
+        res.append(('G39 node2 live: node2_check A1..A9 PASS on both nodes this round', False,
                     f'gt_gate could not run: {type(e).__name__}: {e}'))
+
+    # G40 (R36 B373) — the every-round instruments are fresh by their age in ROUNDS (harness/kit/freshness.py): disclosure
+    # --live / --census, live_window, event_scenarios (+ its p2p source stamp), determinism, the meta review. WATCH (the
+    # round that must re-run one) is INFO, report-only (kit INFO_GATES); an older or missing record FAILS
+    try:
+        import importlib.util as _iu40
+        _sp40 = _iu40.spec_from_file_location(f'freshness_for_gates_{id(HERE)}', HERE / 'kit/freshness.py')
+        FR = _iu40.module_from_spec(_sp40)
+        _sp40.loader.exec_module(FR)
+        st40, det40, _ = FR.g40(HERE.parent)
+        res.append(('G40 every-round instruments fresh (age in rounds)',
+                    True if st40 == 'PASS' else (G34_INFO if st40 == 'WATCH' else False), det40))
+    except Exception as e:                                           # noqa: BLE001 — a gate that cannot look fails
+        res.append(('G40 every-round instruments fresh (age in rounds)', False,
+                    f'freshness could not run: {type(e).__name__}: {e}'))
+    # G41 (r36, rft B336/B184; G40 is the B373 freshness gate) — the HF4 fork watch ran THIS round: the newest harness/runtime/<cur>_b184_watch_*.json
+    # is newer than the round start, a network watch (not a replay) with a verdict that agrees with its own estimate.
+    # CHECK / ESCALATE (hf4_watch exit 4 / 5) PASS with 'REPORT TO THE USER' in the detail: a report, not a blocker
+    try:
+        import importlib.util as _iu41
+        _sp41 = _iu41.spec_from_file_location(f'hf4_watch_for_gates_{id(HERE)}', HERE / 'intel/hf4_watch.py')
+        HW41 = _iu41.module_from_spec(_sp41)
+        _sp41.loader.exec_module(HW41)
+        _sp41g = _iu41.spec_from_file_location(f'gt_gate_for_g40_{id(HERE)}', HERE / 'gametheory/gt_gate.py')
+        GG41 = _iu41.module_from_spec(_sp41g)
+        _sp41g.loader.exec_module(GG41)
+        _cur41 = json.loads((HERE / 'round.json').read_text()).get('current')
+        ok41, det41 = HW41.gate(_cur41, GG41.round_start(HERE.parent), HW41.round_records(HERE.parent, _cur41))
+        res.append(('G41 HF4 fork watch current this round (hf4_watch record)', ok41, det41))
+    except Exception as e:                                           # noqa: BLE001 — a gate that cannot look fails
+        res.append(('G41 HF4 fork watch current this round (hf4_watch record)', False,
+                    f'hf4_watch gate could not run: {type(e).__name__}: {e}'))
 
     # G13 — a fix may change logging and peer handling, never what the node accepts or computes
     import consensus_guard as CG

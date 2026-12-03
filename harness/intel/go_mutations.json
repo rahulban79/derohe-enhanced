@@ -487,8 +487,8 @@
    "file": "cmd/dero-miner/gpu_worker.go",
    "pkg": "./cmd/dero-miner/",
    "test": "TestGPUWorkerRestartsDeadServer",
-   "find": "\t\t\tlogger.Error(err, \"gpu: hash server failed \u2014 restarting it\")\n",
-   "replace": "\t\t\tlogger.Error(err, \"gpu: hash server failed \u2014 restarting it\")\n\t\t\treturn\n"
+   "find": "\t\t\tlogger.Error(err, \"gpu: hash server failed — restarting it\")\n",
+   "replace": "\t\t\tlogger.Error(err, \"gpu: hash server failed — restarting it\")\n\t\t\treturn\n"
   },
   {
    "id": "gm-gpu-mismatch-permanent",
@@ -591,9 +591,9 @@
    "file": "p2p/diversity.go",
    "pkg": "./p2p/",
    "test": "TestGreyTableCaps",
-   "find": "if total >= MAX_GREY_TOTAL || (g != \"\" && groups[g] >= MAX_GREY_PER_NETGROUP) { // grey_admissible_locked",
-   "replace": "if total >= MAX_GREY_TOTAL { // grey_admissible_locked",
-   "note": "r35 run-7 S4: re-anchored from grey_admissible_locked (no caller since B351 inlined the check into peer_add_gossip_batch) to the inlined per-netgroup cap"
+   "find": "\treturn g == \"\" || groups[g] < MAX_GREY_PER_NETGROUP\n",
+   "replace": "\treturn g == \"\" || groups[g] < MAX_GREY_PER_NETGROUP*1000000\n",
+   "note": "r35 run-7 S4: re-anchored from grey_admissible_locked (no caller since B351 inlined the check into peer_add_gossip_batch) to the inlined per-netgroup cap; R36: re-anchored to grey_admissible_locked again (B351 R36: peer_add_gossip_batch calls it; O(1) running counter): the per-netgroup cap dropped"
   },
   {
    "id": "gm-outbound-cap",
@@ -4112,8 +4112,9 @@
    "file": "p2p/inv_budget.go",
    "pkg": "./p2p/",
    "test": "TestInvBudget",
-   "find": "\t\tif b.tokens > INV_TX_BURST {\n\t\t\tb.tokens = INV_TX_BURST\n\t\t}\n",
-   "replace": ""
+   "find": "\t\tif b.tokens > burst {\n\t\t\tb.tokens = burst\n\t\t}\n",
+   "replace": "",
+   "note": "R36 close: re-anchored to the R36 code (the old anchor was gone)"
   },
   {
    "id": "gm-r22-inv-clip-wired",
@@ -6553,16 +6554,18 @@
    "file": "glue/txprecheck/window.go",
    "pkg": "./glue/txprecheck/",
    "test": "TestR23bPeekHeaderRefusalIsDeserializeRefusal",
-   "find": "\tdefault:\n\t\treturn 0, false, header_refused()\n\t}\n\tif height, ok = field()",
-   "replace": "\tdefault:\n\t\treturn 0, false, nil\n\t}\n\tif height, ok = field()"
+   "find": "\tdefault:\n\t\treturn 0, false, nil, header_refused()\n\t}\n\tif height, ok = field()",
+   "replace": "\tdefault:\n\t\treturn 0, false, nil, nil\n\t}\n\tif height, ok = field()",
+   "note": "R36 close: re-anchored to the R36 code (the old anchor was gone)"
   },
   {
    "id": "gm-r23bsec-peek-sc-gas",
    "file": "glue/txprecheck/window.go",
    "pkg": "./glue/txprecheck/",
    "test": "TestR23bPeekHeightMatchesDeserialize",
-   "find": "\t\tif _, ok = field(); !ok { // Value (gas)\n\t\t\treturn 0, false, header_refused()\n\t\t}\n",
-   "replace": ""
+   "find": "\t\tif _, ok = field(); !ok { // Value (gas)\n\t\t\treturn 0, false, nil, header_refused()\n\t\t}\n",
+   "replace": "",
+   "note": "R36 close: re-anchored to the R36 code (the old anchor was gone)"
   },
   {
    "id": "gm-r23bsec-p2p-relay-window",
@@ -6699,8 +6702,9 @@
    "file": "p2p/rpc_notifications.go",
    "pkg": "./p2p/",
    "test": "TestR23bAddCompleteBlockCensus",
-   "find": "if err, ok := Add_Complete_Block_HF3(chain, &cbl); ok {",
-   "replace": "if err, ok := chain.Add_Complete_Block(&cbl); ok {"
+   "find": "add_err, add_ok = block_add_hf3(chain, &cbl) // Add_Complete_Block_HF3",
+   "replace": "add_err, add_ok = chain.Add_Complete_Block(&cbl) // Add_Complete_Block_HF3",
+   "note": "R36 close: re-anchored to the R36 code (the old anchor was gone)"
   },
   {
    "id": "gm-r23b-reg-canon-skip",
@@ -8395,8 +8399,9 @@
    "file": "glue/txpolicy/txpolicy.go",
    "pkg": "./glue/txpolicy/",
    "test": "TestR24PanickingAdmissionLeavesPolicyUsable",
-   "find": "\tdefer func() {\n\t\tp.leave(key)\n\t\tclose(f.done)\n\t}()\n\n\terr = count_pool_refusal(add(tx)) // r31 d4 (B285)\n\tf.err = err\n",
-   "replace": "\terr = count_pool_refusal(add(tx)) // r31 d4 (B285)\n\tf.err = err\n\tp.leave(key)\n\tclose(f.done)\n"
+   "find": "\tdefer func() {\n\t\tp.leave(key)\n\t\tclose(f.done)\n\t}()\n\n\terr = count_pool_refusal(readmit_side(tx, add(tx))) // r31 d4 (B285); R36 GT-B139 (readmit_r36.go)\n\tf.err = err\n",
+   "replace": "\terr = count_pool_refusal(readmit_side(tx, add(tx))) // r31 d4 (B285); R36 GT-B139 (readmit_r36.go)\n\tf.err = err\n\tp.leave(key)\n\tclose(f.done)\n",
+   "note": "R36 close: re-anchored to the R36 code (the old anchor was gone)"
   },
   {
    "id": "gm-r24-txpool-registration",
@@ -11506,8 +11511,9 @@
    "file": "glue/txprecheck/window.go",
    "pkg": "./glue/txprecheck/",
    "test": "TestR27PeekWindowGatesRawBodies",
-   "find": "\treturn Window(h, tip_height)\n",
-   "replace": "\treturn Window(h, -1) // r27 mutated\n"
+   "find": "\tif err = Window(h, tip_height); err != nil {",
+   "replace": "\tif err = Window(h, -1); err != nil { // r27 mutated",
+   "note": "R36 close: re-anchored to the R36 code (the old anchor was gone)"
   },
   {
    "id": "gm-r27-tk-archive-payees",
@@ -11715,8 +11721,9 @@
    "file": "p2p/rpc_notifications.go",
    "pkg": "./p2p/",
    "test": "TestR28ChunkLoopbackScenario",
-   "find": "\t\tnote_block_result(c, &cbl, err, ok) // r25 (CO24-C3): counted by reason, the sender named by its peer_id\n",
-   "replace": ""
+   "find": "\t\tnote_block_result(c, &cbl, err, ok)             // r25 (CO24-C3): counted by reason, the sender named by its peer_id\n",
+   "replace": "",
+   "note": "R36 close: re-anchored to the R36 code (the old anchor was gone)"
   },
   {
    "id": "gm-r28-p2pcfg-b48-lane-fallback",
@@ -12316,8 +12323,8 @@
    "file": "glue/emission/emission.go",
    "pkg": "./glue/txprecheck/",
    "test": "TestR28ConsensusCitationsHold",
-   "find": "(the snapshot of Tips[0], blockchain.go:963)",
-   "replace": "(the snapshot of Tips[0], blockchain.go:969)"
+   "find": "(the snapshot of Tips[0], blockchain.go:989)",
+   "replace": "(the snapshot of Tips[0], blockchain.go:995)"
   },
   {
    "id": "gm-r28-glue-global-citation-table",
@@ -14053,16 +14060,18 @@
    "file": "glue/txpolicy/txpolicy.go",
    "pkg": "./glue/txpolicy/",
    "test": "TestR31PoolRefusedCountedByReason",
-   "find": "return count_pool_refusal(add(tx)) // r31 d4",
-   "replace": "return add(tx) // r31 d4"
+   "find": "return count_pool_refusal(readmit_side(tx, add(tx))) // r31 d4",
+   "replace": "return readmit_side(tx, add(tx)) // r31 d4",
+   "note": "R36 close: re-anchored to the R36 code (the old anchor was gone)"
   },
   {
    "id": "gm-r31-d4-pool-refused-attached",
    "file": "glue/txpolicy/txpolicy.go",
    "pkg": "./glue/txpolicy/",
    "test": "TestR31PoolRefusedCountedByReason",
-   "find": "err = count_pool_refusal(add(tx)) // r31 d4 (B285)",
-   "replace": "err = add(tx) // r31 d4 (B285)"
+   "find": "err = count_pool_refusal(readmit_side(tx, add(tx))) // r31 d4 (B285); R36",
+   "replace": "err = readmit_side(tx, add(tx)) // r31 d4 (B285); R36",
+   "note": "R36 close: re-anchored to the R36 code (the old anchor was gone)"
   },
   {
    "id": "gm-r31-d4-pool-reason-oversize",
@@ -14760,8 +14769,9 @@
    "file": "walletapi/rpcserver/rpc_websocket_server.go",
    "pkg": "./walletapi/rpcserver/",
    "test": "TestR35VerifyPaymentProofRegistered",
-   "find": "\t\"VerifyPaymentProof\":       handler.New(VerifyPaymentProof), // r35 B361: receiver-side amount authentication\n",
-   "replace": ""
+   "find": "\t\"VerifyPaymentProof\":       strict_new(VerifyPaymentProof), // r35 B361: receiver-side amount authentication\n",
+   "replace": "",
+   "note": "R36 close: re-anchored to the R36 code (the old anchor was gone)"
   },
   {
    "id": "gm-r35w2-funds-at-build-topo",
@@ -14893,11 +14903,12 @@
   },
   {
    "id": "gm-r35-p2p-gossip-batch-group-uncounted",
-   "file": "p2p/diversity.go",
+   "file": "p2p/r36_grey_counter.go",
    "pkg": "./p2p/",
    "test": "TestR35GossipBatchCaps",
-   "find": "\t\tif g != \"\" {\n\t\t\tgroups[g]++\n\t\t}\n\t\taccepted++",
-   "replace": "\t\tif false {\n\t\t\tgroups[g]++\n\t\t}\n\t\taccepted++"
+   "find": "\t\tif grey_groups[g] += d; grey_groups[g] <= 0 {\n",
+   "replace": "\t\tif grey_groups[g] += 0; grey_groups[g] <= 0 {\n",
+   "note": "R36: the group count moved into the running grey counter (r36_grey_counter.go grey_add_locked, B351): an added entry no longer counts toward its netgroup"
   },
   {
    "id": "gm-r35-p2p-unrequested-chunk-fed",
@@ -15264,15 +15275,6 @@
    "note": "R35 w2 storage: BC-03 pin: the height-1 stop that makes Rewind_Chain(1) at topo 1 a true-but-nothing no-op"
   },
   {
-   "id": "gm-r35w2-topo-write-propagate",
-   "file": "blockchain/blockchain.go",
-   "pkg": "./blockchain/",
-   "test": "TestR35TopoWriteFailureIgnored",
-   "find": "\t\t\t\tchain.Store.Topo_store.Write(int64(fix_bl.Height), fix_bl.GetHash(), fix_commit_version, int64(fix_bl.Height))\n",
-   "replace": "\t\t\t\tif werr := chain.Store.Topo_store.Write(int64(fix_bl.Height), fix_bl.GetHash(), fix_commit_version, int64(fix_bl.Height)); werr != nil {\n\t\t\t\t\tpanic(werr)\n\t\t\t\t}\n",
-   "note": "R35 w2 storage: BC-04 pin: the proposed fix (propagate the topo Write error) flips the pin; until it lands through the guard the ignored error is pinned"
-  },
-  {
    "id": "gm-r35w2-reglag-24",
    "file": "blockchain/miner_block.go",
    "pkg": "./blockchain/",
@@ -15289,15 +15291,6 @@
    "find": "chain.cache_IsAddressHashValid.Add(fmt.Sprintf(\"%s\", hash), true) // set in cache",
    "replace": "_ = hash // r35 mutation: no cache add",
    "note": "R35 w2 storage: BC-05 pin: the positive-answer cache answers after a rewind below the registration"
-  },
-  {
-   "id": "gm-r35w2-template-reg-cap100",
-   "file": "blockchain/miner_block.go",
-   "pkg": "./blockchain/",
-   "test": "TestR35TemplateRegistrationsUncapped",
-   "find": "tx_hash_list_sorted := chain.Regpool.Regpool_List_TX() // hash of all tx expected to be included within this block , sorted by fees",
-   "replace": "tx_hash_list_sorted := chain.Regpool.Regpool_List_TX(); if len(tx_hash_list_sorted) > 100 { tx_hash_list_sorted = tx_hash_list_sorted[:100] }",
-   "note": "R35 w2 storage: BC-11 pin: the proposed 100 cap flips the pin (templates take every pending registration today)"
   },
   {
    "id": "gm-r35w2-storecheck-full-guard-off",
@@ -15680,19 +15673,21 @@
   },
   {
    "id": "gm-r35-storecheck-tipslack-depth",
-   "find": "\t\tif p.Kind == \"block_missing\" && p.Topo >= rep.Records-slack {",
-   "replace": "\t\tif p.Kind == \"block_missing\" {",
+   "find": "\t\tif (p.Kind == \"block_missing\" || p.Kind == \"tx_missing\") && p.Topo >= rep.Records-slack {",
+   "replace": "\t\tif p.Kind == \"block_missing\" || p.Kind == \"tx_missing\" {",
    "file": "tools/storecheck/main.go",
    "pkg": "./tools/storecheck/",
-   "test": "TestR35StorecheckTipSlackCloneRace"
+   "test": "TestR35StorecheckTipSlackCloneRace",
+   "note": "R36 close: re-anchored to the R36 code (the old anchor was gone)"
   },
   {
    "id": "gm-r35-storecheck-tipslack-kind",
-   "find": "\t\tif p.Kind == \"block_missing\" && p.Topo >= rep.Records-slack {",
+   "find": "\t\tif (p.Kind == \"block_missing\" || p.Kind == \"tx_missing\") && p.Topo >= rep.Records-slack {",
    "replace": "\t\tif p.Topo >= rep.Records-slack {",
    "file": "tools/storecheck/main.go",
    "pkg": "./tools/storecheck/",
-   "test": "TestR35StorecheckTipSlackCloneRace"
+   "test": "TestR35StorecheckTipSlackCloneRace",
+   "note": "R36 close: re-anchored to the R36 code (the old anchor was gone)"
   },
   {
    "id": "gm-r35-storecheck-tipslack-wired",
@@ -15743,6 +15738,1772 @@
    "test": "TestR36DvmscreenColonSCIDInstall",
    "find": "return ColonSCID(tx.GetHash()) // r36 B396",
    "replace": "return nil // r36 B396"
+  },
+  {
+   "id": "gm-r36-derod-strict-params-off",
+   "file": "cmd/derod/rpc/r27_rpcmetrics.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR36StrictHashParamsRefused",
+   "find": "if err := strict_params_error(pt, []byte(req.ParamString())); err != nil {",
+   "replace": "if err := strict_params_error(pt, []byte(req.ParamString())); false && err != nil {",
+   "from": "if err := strict_params_error(pt, []byte(req.ParamString())); err != nil {",
+   "to": "if err := strict_params_error(pt, []byte(req.ParamString())); false && err != nil {",
+   "why": "B298/B154: typed_new no longer runs the strict param check; <64 hex>zz reaches the handler again"
+  },
+  {
+   "id": "gm-r36-derod-strict-extra-getblock",
+   "file": "cmd/derod/rpc/strict_hash_r36.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR36StrictHashParamsRefused",
+   "find": "reflect.TypeOf(rpc.GetBlock_Params{}):             {\"hash\"},",
+   "replace": "reflect.TypeOf(rpc.GetBlock_Params{}):             {},",
+   "from": "reflect.TypeOf(rpc.GetBlock_Params{}):             {\"hash\"},",
+   "to": "reflect.TypeOf(rpc.GetBlock_Params{}):             {},",
+   "why": "B298: GetBlock's string hash dropped from the list; a malformed hash serves the block at height again"
+  },
+  {
+   "id": "gm-r36-strictparams-prefix-hex",
+   "file": "glue/strictparams/strictparams.go",
+   "pkg": "./glue/strictparams/",
+   "test": "TestR36StrictHashTypedFields",
+   "find": "\tif len(s) != 64 {\n\t\treturn false\n\t}",
+   "replace": "\tif len(s) < 64 {\n\t\treturn false\n\t}\n\ts = s[:64]",
+   "from": "\tif len(s) != 64 {\n\t\treturn false\n\t}",
+   "to": "\tif len(s) < 64 {\n\t\treturn false\n\t}\n\ts = s[:64]",
+   "why": "B298: the hash check keeps the 64-digit prefix, the exact UnmarshalText defect"
+  },
+  {
+   "id": "gm-r36-strictparams-no-slices",
+   "file": "glue/strictparams/strictparams.go",
+   "pkg": "./glue/strictparams/",
+   "test": "TestR36StrictHashTypedFields",
+   "find": "\tcase reflect.Slice, reflect.Array:",
+   "replace": "\tcase reflect.Chan:",
+   "from": "\tcase reflect.Slice, reflect.Array:",
+   "to": "\tcase reflect.Chan:",
+   "why": "B298: the walk no longer follows slices, so transfers[i].scid is unchecked"
+  },
+  {
+   "id": "gm-r36-strictparams-datatype-off",
+   "file": "glue/strictparams/strictparams.go",
+   "pkg": "./glue/strictparams/",
+   "test": "TestR36StrictArgumentDatatypeNamesLetter",
+   "find": "if s, ok := dv.(string); ok && !known_datatypes[rpc.DataType(s)] {",
+   "replace": "if s, ok := dv.(string); ok && false && !known_datatypes[rpc.DataType(s)] {",
+   "from": "if s, ok := dv.(string); ok && !known_datatypes[rpc.DataType(s)] {",
+   "to": "if s, ok := dv.(string); ok && false && !known_datatypes[rpc.DataType(s)] {",
+   "why": "B154: an unknown sc_rpc datatype reaches rpc.Argument.UnmarshalJSON and its letter-less text again"
+  },
+  {
+   "id": "gm-r36-wallet-strict-params-off",
+   "file": "walletapi/rpcserver/strict_hash_r36.go",
+   "pkg": "./walletapi/rpcserver/",
+   "test": "TestR36WalletStrictHashParams",
+   "find": "if e := strictparams.Check(pt, []byte(req.ParamString()), nil); e != nil {",
+   "replace": "if e := strictparams.Check(pt, []byte(req.ParamString()), nil); e != nil && false {",
+   "from": "if e := strictparams.Check(pt, []byte(req.ParamString()), nil); e != nil {",
+   "to": "if e := strictparams.Check(pt, []byte(req.ParamString()), nil); e != nil && false {",
+   "why": "B298/B154: the wallet handlers no longer run the strict param check"
+  },
+  {
+   "id": "gm-r36-p2p-incoming-logger-by-addr",
+   "file": "p2p/controller.go",
+   "pkg": "./p2p/",
+   "test": "TestR36NoAddressNamedLoggers",
+   "find": "connection.logger = conn_logger(logger, \"incoming\", remote_addr)",
+   "replace": "connection.logger = logger.WithName(\"incoming\").WithName(remote_addr.String())",
+   "from": "connection.logger = conn_logger(logger, \"incoming\", remote_addr)",
+   "to": "connection.logger = logger.WithName(\"incoming\").WithName(remote_addr.String())",
+   "why": "B303: the incoming connection logger is named by the address again"
+  },
+  {
+   "id": "gm-r36-p2p-outgoing-logger-by-addr",
+   "file": "p2p/controller.go",
+   "pkg": "./p2p/",
+   "test": "TestR36NoAddressNamedLoggers",
+   "find": "c.logger = conn_logger(logger, \"outgoing\", remote_addr)",
+   "replace": "c.logger = logger.WithName(\"outgoing\").WithName(remote_addr.String())",
+   "from": "c.logger = conn_logger(logger, \"outgoing\", remote_addr)",
+   "to": "c.logger = logger.WithName(\"outgoing\").WithName(remote_addr.String())",
+   "why": "B303: the outgoing connection logger is named by the address again"
+  },
+  {
+   "id": "gm-r36-p2p-pseudonym-is-addr",
+   "file": "p2p/r36_logger_pseudonym.go",
+   "pkg": "./p2p/",
+   "test": "TestR36ConnLoggerPseudonym",
+   "find": "l := base.WithName(direction).WithName(conn_pseudonym(addr))",
+   "replace": "l := base.WithName(direction).WithName(addr.String())",
+   "from": "l := base.WithName(direction).WithName(conn_pseudonym(addr))",
+   "to": "l := base.WithName(direction).WithName(addr.String())",
+   "why": "B303: conn_logger names the logger by the address"
+  },
+  {
+   "id": "gm-r36-p2p-addr-at-v0",
+   "file": "p2p/r36_logger_pseudonym.go",
+   "pkg": "./p2p/",
+   "test": "TestR36ConnLoggerPseudonym",
+   "find": "l.V(3).Info(\"connection address\"",
+   "replace": "l.Info(\"connection address\"",
+   "from": "l.V(3).Info(\"connection address\"",
+   "to": "l.Info(\"connection address\"",
+   "why": "B303: the address is logged at V(0) on the console"
+  },
+  {
+   "id": "gm-r36-p2p-pow-retry-compare-dropped",
+   "file": "p2p/r36_pow_local_recovery.go",
+   "pkg": "./p2p/",
+   "test": "TestR36PowLocalRecoveryBlockNotScored",
+   "find": "if verdict() && pow_recovered_panics() != before {",
+   "replace": "if false && verdict() {",
+   "from": "if verdict() && pow_recovered_panics() != before {",
+   "to": "if false && verdict() {",
+   "why": "B363: the snapshot compare is dropped, a refusal under a local recovery penalises the honest peer again"
+  },
+  {
+   "id": "gm-r36-p2p-pow-first-compare-dropped",
+   "file": "p2p/r36_pow_local_recovery.go",
+   "pkg": "./p2p/",
+   "test": "TestR36PowRecheckUnit",
+   "find": "if !refused || pow_recovered_panics() == before {",
+   "replace": "if !refused {",
+   "from": "if !refused || pow_recovered_panics() == before {",
+   "to": "if !refused {",
+   "why": "B363: every invalid PoW is re-verified and counted, recovery or not"
+  },
+  {
+   "id": "gm-r36-p2p-pow-block-unwired",
+   "file": "p2p/rpc_notifications.go",
+   "pkg": "./p2p/",
+   "test": "TestR36PowLocalRecoveryBlockNotScored",
+   "find": "if err == errormsg.ErrInvalidPoW && local_pow {",
+   "replace": "if err == errormsg.ErrInvalidPoW && false && local_pow {",
+   "from": "if err == errormsg.ErrInvalidPoW && local_pow {",
+   "to": "if err == errormsg.ErrInvalidPoW && false && local_pow {",
+   "why": "B363: the block notification path ignores the guard"
+  },
+  {
+   "id": "gm-r36-p2p-pow-mbl-unwired",
+   "file": "p2p/rpc_notifications.go",
+   "pkg": "./p2p/",
+   "test": "TestR36PowLocalRecoveryMiniblockNotScored",
+   "find": "if !local { // r36 B363",
+   "replace": "if true || !local { // r36 B363",
+   "from": "if !local { // r36 B363",
+   "to": "if true || !local { // r36 B363",
+   "why": "B363: the miniblock path penalises under a local recovery"
+  },
+  {
+   "id": "gm-r36-p2p-pow-sync-unwired",
+   "file": "p2p/chain_sync.go",
+   "pkg": "./p2p/",
+   "test": "TestR36PowGuardWiredOnSyncPath",
+   "find": "if !ok && err == errormsg.ErrInvalidPoW && local_pow {",
+   "replace": "if !ok && err == errormsg.ErrInvalidPoW && false && local_pow {",
+   "from": "if !ok && err == errormsg.ErrInvalidPoW && local_pow {",
+   "to": "if !ok && err == errormsg.ErrInvalidPoW && false && local_pow {",
+   "why": "B363: the sync path's local-recovery exit is disabled"
+  },
+  {
+   "id": "gm-r36-p2p-chunk-bucket-off",
+   "file": "p2p/r36_inv_chunk_budget.go",
+   "pkg": "./p2p/",
+   "test": "TestR36InvChunkBudget",
+   "find": "n := c.inv_chunk_budget.take_at(len(list), now, INV_CHUNK_RATE, INV_CHUNK_BURST)",
+   "replace": "n := len(list)",
+   "from": "n := c.inv_chunk_budget.take_at(len(list), now, INV_CHUNK_RATE, INV_CHUNK_BURST)",
+   "to": "n := len(list)",
+   "why": "B351: the per-connection chunk-ID bucket is disabled"
+  },
+  {
+   "id": "gm-r36-p2p-chunk-clip-unwired",
+   "file": "p2p/rpc_notifications.go",
+   "pkg": "./p2p/",
+   "test": "TestR36NotifyINVChunksThrottled",
+   "find": "request.Chunk_list = c.clip_inv_chunks(request.Chunk_list, time.Now())",
+   "replace": "_ = time.Now()",
+   "from": "request.Chunk_list = c.clip_inv_chunks(request.Chunk_list, time.Now())",
+   "to": "_ = time.Now()",
+   "why": "B351: NotifyINV no longer applies the chunk-ID budget"
+  },
+  {
+   "id": "gm-r36-p2p-grey-skip-decrement",
+   "file": "p2p/r36_grey_counter.go",
+   "pkg": "./p2p/",
+   "test": "TestR36GreyCounterRunning",
+   "find": "\t\tgrey_add_locked(old, -1)\n\t\tdelete(peer_map, k)",
+   "replace": "\t\t_ = old\n\t\tdelete(peer_map, k)",
+   "from": "\t\tgrey_add_locked(old, -1)\n\t\tdelete(peer_map, k)",
+   "to": "\t\t_ = old\n\t\tdelete(peer_map, k)",
+   "why": "B351: a removal no longer decrements the running grey counter"
+  },
+  {
+   "id": "gm-r36-p2p-grey-white-no-decrement",
+   "file": "p2p/r36_grey_counter.go",
+   "pkg": "./p2p/",
+   "test": "TestR36GreyCounterRunning",
+   "find": "grey_add_locked(p, -1)",
+   "replace": "_ = p",
+   "from": "grey_add_locked(p, -1)",
+   "to": "_ = p",
+   "why": "B351: a grey->white transition stays counted grey"
+  },
+  {
+   "id": "gm-r36-p2p-grey-recount-every-read",
+   "file": "p2p/r36_grey_counter.go",
+   "pkg": "./p2p/",
+   "test": "TestR36GreyCounterRunning",
+   "find": "if grey_tracked_len == len(peer_map) && grey_tracked_map == peer_map_id() {",
+   "replace": "if false {",
+   "from": "if grey_tracked_len == len(peer_map) && grey_tracked_map == peer_map_id() {",
+   "to": "if false {",
+   "why": "B351: every read is a full census again (O(table), not O(1))"
+  },
+  {
+   "id": "gm-r36-ct-wrong-window",
+   "file": "walletapi/ct_scalarmult_r36.go",
+   "pkg": "./walletapi/",
+   "test": "TestR36CtScalarMultEqualsBn256",
+   "find": "w = int(b) & 0xf",
+   "replace": "w = int(b) & 0x7",
+   "from": "w = int(b) & 0xf",
+   "to": "w = int(b) & 0x7",
+   "why": "B299: a wrong window (3 of the 4 bits of the low nibble)"
+  },
+  {
+   "id": "gm-r36-ct-leaky-early-exit",
+   "file": "walletapi/ct_scalarmult_r36.go",
+   "pkg": "./walletapi/",
+   "test": "TestR36CtScalarMultEqualsBn256",
+   "find": "\t\tct_select(buf, &table, w)\n",
+   "replace": "\t\tif w == 0 {\n\t\t\tcontinue\n\t\t}\n\t\tct_select(buf, &table, w)\n",
+   "from": "\t\tct_select(buf, &table, w)\n",
+   "to": "\t\tif w == 0 {\n\t\t\tcontinue\n\t\t}\n\t\tct_select(buf, &table, w)\n",
+   "why": "B299: a leaky early exit on a zero digit (the upstream branch)"
+  },
+  {
+   "id": "gm-r36-ct-no-offset-correction",
+   "file": "walletapi/ct_scalarmult_r36.go",
+   "pkg": "./walletapi/",
+   "test": "TestR36CtScalarMultEqualsBn256",
+   "find": "return acc.Add(acc, corr.Neg(corr))",
+   "replace": "_ = corr\n\treturn acc",
+   "from": "return acc.Add(acc, corr.Neg(corr))",
+   "to": "_ = corr\n\treturn acc",
+   "why": "B299: the public offset C*P is not subtracted"
+  },
+  {
+   "id": "gm-r36-ct-direct-table-index",
+   "file": "walletapi/ct_scalarmult_r36.go",
+   "pkg": "./walletapi/",
+   "test": "TestR36CtScalarMultWiredAndScanned",
+   "find": "\t\tct_select(buf, &table, w)\n",
+   "replace": "\t\tcopy(buf, table[w][:])\n",
+   "from": "\t\tct_select(buf, &table, w)\n",
+   "to": "\t\tcopy(buf, table[w][:])\n",
+   "why": "B299: the table is read at the secret index (same result, secret-indexed memory access)"
+  },
+  {
+   "id": "gm-r36-ct-balance-unwired",
+   "file": "walletapi/daemon_communication.go",
+   "pkg": "./walletapi/",
+   "test": "TestR36CtScalarMultWiredAndScanned",
+   "find": "ct_scalar_mult(el.Right, w.account.Keys.Secret.BigInt())",
+   "replace": "new(bn256.G1).ScalarMult(el.Right, w.account.Keys.Secret.BigInt())",
+   "from": "ct_scalar_mult(el.Right, w.account.Keys.Secret.BigInt())",
+   "to": "new(bn256.G1).ScalarMult(el.Right, w.account.Keys.Secret.BigInt())",
+   "why": "B299: balance decryption back on the variable-time bn256 path"
+  },
+  {
+   "id": "gm-r36-ct-shared-unwired",
+   "file": "walletapi/daemon_communication.go",
+   "pkg": "./walletapi/",
+   "test": "TestR36CtScalarMultWiredAndScanned",
+   "find": "shared_key := ct_shared_secret(w.account.Keys.Secret.BigInt(), tx.Payloads[t].Statement.D)",
+   "replace": "shared_key := crypto.GenerateSharedSecret(w.account.Keys.Secret.BigInt(), tx.Payloads[t].Statement.D)",
+   "from": "shared_key := ct_shared_secret(w.account.Keys.Secret.BigInt(), tx.Payloads[t].Statement.D)",
+   "to": "shared_key := crypto.GenerateSharedSecret(w.account.Keys.Secret.BigInt(), tx.Payloads[t].Statement.D)",
+   "why": "B299: the payment-proof shared key back on the variable-time path"
+  },
+  {
+   "id": "gm-r36-b157-notfound-error",
+   "file": "blockchain/transaction_execute.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36SCNotFoundLogIsVerbosityGated",
+   "find": "logger.V(1).Info(\"SC not found\", \"scid\", scid, \"path\", \"install\")",
+   "replace": "logger.V(1).Error(nil, \"SC not found\", \"scid\", scid, \"path\", \"install\")",
+   "why": "\"SC not found\" back to logr Error (prints at ERROR whatever V)"
+  },
+  {
+   "id": "gm-r36-b345-delete-first",
+   "file": "blockchain/store.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36StoreBlockFailedWriteKeepsCopy",
+   "find": "\tif r36_legacy_storage { // test-only switch",
+   "replace": "\tif true { // test-only switch",
+   "from": "\tif r36_legacy_storage { // test-only switch",
+   "to": "\tif true { // test-only switch",
+   "why": "production StoreBlock deletes before writing again: a failed write loses the copy"
+  },
+  {
+   "id": "gm-r36-b345-delete-new-copy",
+   "file": "blockchain/storefs.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36StoreBlockFailedWriteKeepsCopy|TestR36StorageDifferentialSameBlocks",
+   "find": "strings.HasPrefix(file, filename_start) && file != keep {",
+   "replace": "strings.HasPrefix(file, filename_start) {",
+   "from": "strings.HasPrefix(file, filename_start) && file != keep {",
+   "to": "strings.HasPrefix(file, filename_start) {",
+   "why": "delete_block_except also deletes the copy just written (caught by the 10 min test timeout: the chain hangs)"
+  },
+  {
+   "id": "gm-r36-b345-no-delete",
+   "file": "blockchain/storefs.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36StoreBlockFailedWriteKeepsCopy|TestR36StorageDifferentialSameBlocks",
+   "find": "\t\t\tos.Remove(filepath.Join(dir, file))\n\t\t}\n\t}\n}",
+   "replace": "\t\t\t_ = file\n\t\t}\n\t}\n}",
+   "from": "\t\t\tos.Remove(filepath.Join(dir, file))\n\t\t}\n\t}\n}",
+   "to": "\t\t\t_ = file\n\t\t}\n\t}\n}",
+   "why": "old copies are never deleted: bltx_store differs from the pre-r36 order"
+  },
+  {
+   "id": "gm-r36-b345-migrate-delete-first",
+   "file": "blockchain/storefs.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36MigrateOneTxWriteFirst",
+   "find": "\tif r36_legacy_storage {\n\t\ts.DeleteTX(h)",
+   "replace": "\tif true {\n\t\ts.DeleteTX(h)",
+   "from": "\tif r36_legacy_storage {\n\t\ts.DeleteTX(h)",
+   "to": "\tif true {\n\t\ts.DeleteTX(h)",
+   "why": "migrate_one_tx deletes the legacy tx before writing"
+  },
+  {
+   "id": "gm-r36-b345-migrate-same-dir",
+   "file": "blockchain/storefs.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36MigrateOneTxWriteFirst",
+   "find": "err == nil && s.getpath(h) != s.getpathtx(h) {",
+   "replace": "err == nil {",
+   "from": "err == nil && s.getpath(h) != s.getpathtx(h) {",
+   "to": "err == nil {",
+   "why": "legacy dir == new dir: the just-written tx is removed"
+  },
+  {
+   "id": "gm-r36-b345-topo-error-dropped",
+   "file": "blockchain/blockchain.go",
+   "pkg": "./blockchain/",
+   "test": "TestR35TopoWriteFailureRefused",
+   "find": "\t\t\t\t\tmetrics.Set.GetOrCreateCounter(TOPO_WRITE_ERRORS_SERIES).Inc()\n\t\t\t\t\tpanic(fmt.Sprintf(\"topo write failed at topo %d: %s\", fix_bl.Height, err))",
+   "replace": "\t\t\t\t\tmetrics.Set.GetOrCreateCounter(TOPO_WRITE_ERRORS_SERIES).Inc()",
+   "from": "\t\t\t\t\tmetrics.Set.GetOrCreateCounter(TOPO_WRITE_ERRORS_SERIES).Inc()\n\t\t\t\t\tpanic(fmt.Sprintf(\"topo write failed at topo %d: %s\", fix_bl.Height, err))",
+   "to": "\t\t\t\t\tmetrics.Set.GetOrCreateCounter(TOPO_WRITE_ERRORS_SERIES).Inc()",
+   "why": "the topo write error is counted but dropped again (block reported accepted)"
+  },
+  {
+   "id": "gm-r36-b382-height-plain-store",
+   "file": "blockchain/mempool/mempool.go",
+   "pkg": "./blockchain/mempool/",
+   "test": "TestR35HouseKeepingHeightRace",
+   "find": "\tatomic.StoreUint64(&pool.height, height)",
+   "replace": "\tpool.height = height",
+   "from": "\tatomic.StoreUint64(&pool.height, height)",
+   "to": "\tpool.height = height",
+   "why": "plain write of pool.height: data race under -race (run the test with -race)",
+   "race": true
+  },
+  {
+   "id": "gm-r36-b382-cap-off",
+   "file": "blockchain/miner_block.go",
+   "pkg": "./blockchain/",
+   "test": "TestR35TemplateRegistrationsCapped|TestR36TemplateRegistrationSizeCounted",
+   "find": "if len(tx_hash_list_included) >= TEMPLATE_MAX_REGISTRATIONS {",
+   "replace": "if false {",
+   "from": "if len(tx_hash_list_included) >= TEMPLATE_MAX_REGISTRATIONS {",
+   "to": "if false {",
+   "why": "the template takes every pending registration again"
+  },
+  {
+   "id": "gm-r36-b382-size-not-counted",
+   "file": "blockchain/miner_block.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36TemplateRegistrationSizeCounted",
+   "find": "\t\t\t\t\t\tsizeoftxs += uint64(len(tx.Serialize())) //",
+   "replace": "\t\t\t\t\t\t_ = tx //",
+   "from": "\t\t\t\t\t\tsizeoftxs += uint64(len(tx.Serialize())) //",
+   "to": "\t\t\t\t\t\t_ = tx //",
+   "why": "registration bytes not added to sizeoftxs"
+  },
+  {
+   "id": "gm-r36-b382-exitflag-unlocked",
+   "file": "cmd/dero-wallet-cli/main.go",
+   "pkg": "./cmd/dero-wallet-cli/",
+   "test": "TestR36ExitFlagWrittenUnderPromptMutex",
+   "find": "func set_exit_in_progress() {\n\tprompt_mutex.Lock()\n\tglobals.Exit_In_Progress = true\n\tprompt_mutex.Unlock()\n}",
+   "replace": "func set_exit_in_progress() {\n\tglobals.Exit_In_Progress = true\n}",
+   "from": "func set_exit_in_progress() {\n\tprompt_mutex.Lock()\n\tglobals.Exit_In_Progress = true\n\tprompt_mutex.Unlock()\n}",
+   "to": "func set_exit_in_progress() {\n\tglobals.Exit_In_Progress = true\n}",
+   "why": "set_exit_in_progress writes without prompt_mutex (run with -race)",
+   "race": true
+  },
+  {
+   "id": "gm-r36-b382-exitflag-direct-write",
+   "file": "cmd/dero-wallet-cli/prompt.go",
+   "pkg": "./cmd/dero-wallet-cli/",
+   "test": "TestR36ExitFlagWrittenUnderPromptMutex",
+   "find": "\tcase \"q\", \"bye\", \"exit\", \"quit\":\n\t\tset_exit_in_progress()",
+   "replace": "\tcase \"q\", \"bye\", \"exit\", \"quit\":\n\t\tglobals.Exit_In_Progress = true",
+   "from": "\tcase \"q\", \"bye\", \"exit\", \"quit\":\n\t\tset_exit_in_progress()",
+   "to": "\tcase \"q\", \"bye\", \"exit\", \"quit\":\n\t\tglobals.Exit_In_Progress = true",
+   "why": "prompt-mode exit writes the flag directly again"
+  },
+  {
+   "id": "gm-r36-b11-block-tmp-rename",
+   "file": "blockchain/storefs.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36StorefsWritesInPlacePinned",
+   "find": "\treturn ioutil.WriteFile(file, data, 0600)\n}\n\nfunc (s *storefs) ReadTX",
+   "replace": "\tif err = ioutil.WriteFile(file+\".tmp\", data, 0600); err != nil {\n\t\treturn err\n\t}\n\treturn os.Rename(file+\".tmp\", file)\n}\n\nfunc (s *storefs) ReadTX",
+   "from": "\treturn ioutil.WriteFile(file, data, 0600)\n}\n\nfunc (s *storefs) ReadTX",
+   "to": "\tif err = ioutil.WriteFile(file+\".tmp\", data, 0600); err != nil {\n\t\treturn err\n\t}\n\treturn os.Rename(file+\".tmp\", file)\n}\n\nfunc (s *storefs) ReadTX",
+   "why": "WriteBlock made atomic (tmp+rename): the in-place pin must notice"
+  },
+  {
+   "id": "gm-r36-b31-drop-topo-sync",
+   "file": "blockchain/storetopo.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36TopoSyncPinned",
+   "find": "\t\t\ts.topomapping.Sync() // looks like",
+   "replace": "\t\t\t_ = s.topomapping // looks like",
+   "from": "\t\t\ts.topomapping.Sync() // looks like",
+   "to": "\t\t\t_ = s.topomapping // looks like",
+   "why": "the per-block topo.map F_FULLFSYNC dropped"
+  },
+  {
+   "id": "gm-r36-b45-count-keyed-cache",
+   "file": "blockchain/miner_block.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36TemplateCacheIgnoresPoolFor100ms",
+   "find": "(cache_block.Timestamp > 0 && int64(cache_block.Height) != chain.Get_Height()+1) {",
+   "replace": "(cache_block.Timestamp > 0 && int64(cache_block.Height) != chain.Get_Height()+1) || chain.MiniBlocks.Count() != len(cache_block.MiniBlocks) {",
+   "from": "(cache_block.Timestamp > 0 && int64(cache_block.Height) != chain.Get_Height()+1) {",
+   "to": "(cache_block.Timestamp > 0 && int64(cache_block.Height) != chain.Get_Height()+1) || chain.MiniBlocks.Count() != len(cache_block.MiniBlocks) {",
+   "why": "template cache also keyed on the pool miniblock count"
+  },
+  {
+   "id": "gm-r36-b336-drop-split-row",
+   "file": "blockchain/r36_hf4_split_rehearsal_test.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36HF4SplitRehearsal",
+   "find": "\t\tHard_fork{Version: Simulation_hard_forks[len(Simulation_hard_forks)-1].Version + 1, Height: R36_SPLIT_HEIGHT, Voted: true})",
+   "replace": "\t)",
+   "from": "\t\tHard_fork{Version: Simulation_hard_forks[len(Simulation_hard_forks)-1].Version + 1, Height: R36_SPLIT_HEIGHT, Voted: true})",
+   "to": "\t)",
+   "why": "the upgraded table loses its extra version row: no split"
+  },
+  {
+   "id": "gm-r36-b378-invert-panic-refund",
+   "file": "blockchain/r36_dvm_scenarios_test.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36DVMScenarios",
+   "find": "e.r36_expect(\"player1 (panic, deposit refunded)\", p1, crypto.Hash{}, r36_grant-r36_fee)",
+   "replace": "e.r36_expect(\"player1 (panic, deposit refunded)\", p1, crypto.Hash{}, r36_grant-r36_fee-300_000)",
+   "from": "e.r36_expect(\"player1 (panic, deposit refunded)\", p1, crypto.Hash{}, r36_grant-r36_fee)",
+   "to": "e.r36_expect(\"player1 (panic, deposit refunded)\", p1, crypto.Hash{}, r36_grant-r36_fee-300_000)",
+   "why": "panic_return_funds: the refund assertion inverted"
+  },
+  {
+   "id": "gm-r36-b378-wrong-asset-balance",
+   "file": "blockchain/r36_dvm_scenarios_test.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36DVMScenarios",
+   "find": "e.r36_expect(\"user1 asset1 after the interchange\", u1, a1, 1878)",
+   "replace": "e.r36_expect(\"user1 asset1 after the interchange\", u1, a1, 1879)",
+   "from": "e.r36_expect(\"user1 asset1 after the interchange\", u1, a1, 1878)",
+   "to": "e.r36_expect(\"user1 asset1 after the interchange\", u1, a1, 1879)",
+   "why": "multi_deposit: wrong expected asset balance"
+  },
+  {
+   "id": "gm-r36-b378-panic-trigger-amount",
+   "file": "blockchain/r36_dvm_scenarios_test.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36DVMScenarios",
+   "find": "tx2 := e.r36_build(p2, []r36_pay{{to: d2, burn: 400_000}}, r36_lottery_call(scid))",
+   "replace": "tx2 := e.r36_build(p2, []r36_pay{{to: d2, burn: 400_001}}, r36_lottery_call(scid))",
+   "from": "tx2 := e.r36_build(p2, []r36_pay{{to: d2, burn: 400_000}}, r36_lottery_call(scid))",
+   "to": "tx2 := e.r36_build(p2, []r36_pay{{to: d2, burn: 400_001}}, r36_lottery_call(scid))",
+   "why": "1panic_1success: the contract no longer panics"
+  },
+  {
+   "id": "gm-r36-b384-wrapper-txid",
+   "file": "blockchain/r36_sim_wrapper_test.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36SimWrapperMatchesChain",
+   "find": "in.txid = tx.GetHash()",
+   "replace": "in.txid = tx.SCDATA.Value(rpc.SCID, rpc.DataHash).(crypto.Hash)",
+   "from": "in.txid = tx.GetHash()",
+   "to": "in.txid = tx.SCDATA.Value(rpc.SCID, rpc.DataHash).(crypto.Hash)",
+   "why": "wrapper feeds the simulator TXID (SCID)"
+  },
+  {
+   "id": "gm-r36-b384-wrapper-ts",
+   "file": "blockchain/r36_sim_wrapper_test.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36SimWrapperMatchesChain",
+   "find": "timestamp: bl.Timestamp / 1000,",
+   "replace": "timestamp: bl.Timestamp,",
+   "from": "timestamp: bl.Timestamp / 1000,",
+   "to": "timestamp: bl.Timestamp,",
+   "why": "wrapper timestamp in ms, not s"
+  },
+  {
+   "id": "gm-r36-b384-wrapper-signer",
+   "file": "blockchain/r36_sim_wrapper_test.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36SimWrapperMatchesChain",
+   "find": "in.hard_fork, in.balance, in.signer,",
+   "replace": "in.hard_fork, in.balance, [33]byte{},",
+   "from": "in.hard_fork, in.balance, in.signer,",
+   "to": "in.hard_fork, in.balance, [33]byte{},",
+   "why": "wrapper signer zero"
+  },
+  {
+   "id": "gm-r36-b384-wrapper-blid",
+   "file": "blockchain/r36_sim_wrapper_test.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36SimWrapperMatchesChain",
+   "find": "in := r36_sim_inputs{blid: bl_blid,",
+   "replace": "in := r36_sim_inputs{blid: parent.blid,",
+   "from": "in := r36_sim_inputs{blid: bl_blid,",
+   "to": "in := r36_sim_inputs{blid: parent.blid,",
+   "why": "wrapper BLID of the parent block"
+  },
+  {
+   "id": "gm-r36-b384-linebudget-off-by-one",
+   "file": "dvm/dvm.go",
+   "pkg": "./dvm/",
+   "test": "TestR36RecursionStopsAtLineBudget",
+   "find": "if i.State.Monitor_lines_interpreted > LIMIT_interpreted_lines {",
+   "replace": "if i.State.Monitor_lines_interpreted >= LIMIT_interpreted_lines {",
+   "from": "if i.State.Monitor_lines_interpreted > LIMIT_interpreted_lines {",
+   "to": "if i.State.Monitor_lines_interpreted >= LIMIT_interpreted_lines {",
+   "why": "line budget off by one"
+  },
+  {
+   "id": "gm-r36-b384-recursion-cap",
+   "file": "dvm/dvm.go",
+   "pkg": "./dvm/",
+   "test": "TestR36RecursionStopsAtLineBudget|TestR36RecursionCounterHasNoCap",
+   "find": "dvm.State.Monitor_recursion++ // higher recursion",
+   "replace": "dvm.State.Monitor_recursion++; if dvm.State.Monitor_recursion > 64 { panic(\"recursion cap\") }",
+   "from": "dvm.State.Monitor_recursion++ // higher recursion",
+   "to": "dvm.State.Monitor_recursion++; if dvm.State.Monitor_recursion > 64 { panic(\"recursion cap\") }",
+   "why": "a recursion cap of 64 appears"
+  },
+  {
+   "id": "gm-r36-b384-sccache-noinsert",
+   "file": "dvm/r34_perf.go",
+   "pkg": "./dvm/",
+   "test": "TestR36ParseCacheHitMiss",
+   "find": "\tr34SC.m[src] = sc",
+   "replace": "\t_ = sc",
+   "from": "\tr34SC.m[src] = sc",
+   "to": "\t_ = sc",
+   "why": "SC parse cache never inserts"
+  },
+  {
+   "id": "gm-r36-b384-exprcache-noinsert",
+   "file": "dvm/r34_perf.go",
+   "pkg": "./dvm/",
+   "test": "TestR36ParseCacheHitMiss",
+   "find": "\tr34Expr.m[s] = e",
+   "replace": "\t_ = e",
+   "from": "\tr34Expr.m[s] = e",
+   "to": "\t_ = e",
+   "why": "expr parse cache never inserts"
+  },
+  {
+   "id": "gm-r36-b375-argv-full",
+   "file": "cmd/derod/main.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR36RedactedArgumentsHidePlacesAndIdentities|TestR36StartupLogsRedactedArguments",
+   "find": "redacted_arguments(globals.Arguments)) // r36",
+   "replace": "globals.Arguments) // r36",
+   "why": "B375: derod logs its full argv again"
+  },
+  {
+   "id": "gm-r36-b375-redact-integrator",
+   "file": "cmd/derod/argv_redact_r36.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR36RedactedArgumentsHidePlacesAndIdentities|TestR36StartupLogsRedactedArguments",
+   "find": "\"--node-tag\": true, \"--integrator-address\": true,",
+   "replace": "\"--node-tag\": true,",
+   "why": "B375: the integrator address is logged"
+  },
+  {
+   "id": "gm-r36-b375-redact-repeated",
+   "file": "cmd/derod/argv_redact_r36.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR36RedactedArgumentsHidePlacesAndIdentities|TestR36StartupLogsRedactedArguments",
+   "find": "\t\t\tout[k] = fmt.Sprintf(\"<redacted %d values>\", len(x))",
+   "replace": "\t\t\tout[k] = x",
+   "why": "B375: the pinned peers are logged"
+  },
+  {
+   "id": "gm-r36-b375-wallet-addr",
+   "file": "walletapi/wallet_transfer.go",
+   "pkg": "./walletapi/",
+   "test": "TestR36WalletLogsAddressLengthOnly",
+   "find": "\"random_address_len\", len(k)) // r36 B375: length only (SC call)",
+   "replace": "\"random_address\", k) // r36 B375: length only (SC call)",
+   "why": "B375: the wallet debug log names a ring member"
+  },
+  {
+   "id": "gm-r36-b385-checkpow",
+   "file": "blockchain/difficulty.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36ConvertDifficultyToBigIsTwoTo256OverD|TestR36CheckPowHashBoundary",
+   "find": "big_difficulty := ConvertDifficultyToBig(difficulty)",
+   "replace": "big_difficulty := ConvertDifficultyToBig(difficulty + 1)",
+   "why": "B385: CheckPowHash target moves (test-only pin)"
+  },
+  {
+   "id": "gm-r36-b385-checkpowbig",
+   "file": "blockchain/difficulty.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36ConvertDifficultyToBigIsTwoTo256OverD|TestR36CheckPowHashBoundary",
+   "find": "big_difficulty := ConvertIntegerDifficultyToBig(big_difficulty_integer)",
+   "replace": "big_difficulty := ConvertIntegerDifficultyToBig(new(big.Int).Add(big_difficulty_integer, bigOne))",
+   "why": "B385: CheckPowHashBig target moves"
+  },
+  {
+   "id": "gm-r36-b385-difftobig",
+   "file": "blockchain/difficulty.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36ConvertDifficultyToBigIsTwoTo256OverD|TestR36CheckPowHashBoundary",
+   "find": "denominator := new(big.Int).Add(difficulty, bigZero)",
+   "replace": "denominator := new(big.Int).Add(difficulty, bigOne)",
+   "why": "B385: 2^256/d becomes 2^256/(d+1)"
+  },
+  {
+   "id": "gm-r36-b385-intdifftobig",
+   "file": "blockchain/difficulty.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36ConvertDifficultyToBigIsTwoTo256OverD|TestR36CheckPowHashBoundary",
+   "find": "return new(big.Int).Div(oneLsh256, difficultyi)",
+   "replace": "return new(big.Int).Div(oneLsh256, new(big.Int).Add(difficultyi, bigOne))",
+   "why": "B385: the big-integer target moves"
+  },
+  {
+   "id": "gm-r36-txprecheck-ring-byte-never",
+   "file": "glue/txprecheck/window.go",
+   "pkg": "./glue/txprecheck/",
+   "test": "TestR36PeekRingRefusesOutOfRangeRingByte|TestR36PeekRingShortBodiesPass",
+   "find": "if b := rest[off]; b > MAX_RING_BYTE {",
+   "replace": "if b := rest[off]; b > 255 {",
+   "why": "B380: the ring-byte refusal never fires"
+  },
+  {
+   "id": "gm-r36-txprecheck-ring-byte-8",
+   "file": "glue/txprecheck/window.go",
+   "pkg": "./glue/txprecheck/",
+   "test": "TestR36PeekRingRefusesOutOfRangeRingByte|TestR36PeekRingShortBodiesPass",
+   "find": "const MAX_RING_BYTE = 7",
+   "replace": "const MAX_RING_BYTE = 8",
+   "why": "B380: ring byte 8 (ring 256) let through"
+  },
+  {
+   "id": "gm-r36-txprecheck-ring-offset",
+   "file": "glue/txprecheck/window.go",
+   "pkg": "./glue/txprecheck/",
+   "test": "TestR36PeekRingRefusesOutOfRangeRingByte|TestR36PeekRingShortBodiesPass",
+   "find": "off := 32 + 1 + transaction.PAYLOAD_LIMIT // SCID, RPC type, RPC payload",
+   "replace": "off := 32 + transaction.PAYLOAD_LIMIT // SCID, RPC type, RPC payload",
+   "why": "B380: the peek reads the wrong byte (refuses a valid tx)"
+  },
+  {
+   "id": "gm-r36-txprecheck-peekring-unwired",
+   "file": "glue/txprecheck/window.go",
+   "pkg": "./glue/txprecheck/",
+   "test": "TestR36PeekRingRefusesOutOfRangeRingByte|TestR36PeekRingShortBodiesPass",
+   "find": "\treturn PeekRing(rest)\n}",
+   "replace": "\t_ = rest\n\treturn nil\n}",
+   "why": "B380: PeekWindow no longer runs the ring peek"
+  },
+  {
+   "id": "gm-r36-fsagree-dissent-counted",
+   "file": "p2p/chain_bootstrap.go",
+   "pkg": "./p2p/",
+   "test": "TestR36FastsyncAgreeDissentRefused",
+   "find": "return matched, dissent, abstain, matched >= k && local != zero",
+   "replace": "return matched, dissent, abstain, matched+dissent >= k && local != zero",
+   "why": "GT-B131: a dissenting peer's vote counted toward K (a planted dissent accepted)"
+  },
+  {
+   "id": "gm-r36-fsagree-host-twice",
+   "file": "p2p/chain_bootstrap.go",
+   "pkg": "./p2p/",
+   "test": "TestR36FastsyncAgreeOneVotePerHostAndAbstain",
+   "find": "if v.Host == \"\" || seen[v.Host] {",
+   "replace": "if v.Host == \"\" {",
+   "why": "GT-B131: one host votes through several connections"
+  },
+  {
+   "id": "gm-r36-fsagree-default-on",
+   "file": "p2p/chain_bootstrap.go",
+   "pkg": "./p2p/",
+   "test": "TestR36FastsyncAgreeDefaultOff",
+   "find": "\tif v == \"\" {\n\t\treturn cfg, false, nil",
+   "replace": "\tif v == \"\" {\n\t\treturn cfg, true, nil",
+   "why": "GT-B131: the guard is on (and refuses) when DERO_FASTSYNC_AGREE is unset: default behaviour changed"
+  },
+  {
+   "id": "gm-r36-fsagree-malformed-open",
+   "file": "p2p/chain_bootstrap.go",
+   "pkg": "./p2p/",
+   "test": "TestR36FastsyncAgreeMalformedFailsClosed",
+   "find": "\tif err != nil {\n\t\treturn err\n\t}\n\tlocal, err := local_state_hash()",
+   "replace": "\t_ = err\n\tlocal, err := local_state_hash()",
+   "why": "GT-B131: a malformed K/N value fails open"
+  },
+  {
+   "id": "gm-r36-fsagree-probe-any-shape",
+   "file": "p2p/chain_bootstrap.go",
+   "pkg": "./p2p/",
+   "test": "TestR36TreeProbeShapeOnly",
+   "find": "return r.SectionLength == TREE_PROBE_BITS && len(r.Section)",
+   "replace": "return r.SectionLength >= 0 && len(r.Section)",
+   "why": "GT-B131: every bootstrap chunk answered with a state hash (serving side changed beyond the probe)"
+  },
+  {
+   "id": "gm-r36-fsagree-peer-order",
+   "file": "p2p/chain_bootstrap.go",
+   "pkg": "./p2p/",
+   "test": "TestR36AgreePeersServingFirstDistinctHosts",
+   "find": "if h := Address(c); h != \"\" && !hosts[h] && len(out) < n {",
+   "replace": "if h := Address(c); h != \"\" && len(out) < n {",
+   "why": "GT-B131: a host asked twice (distinct-host rule dropped)"
+  },
+  {
+   "id": "gm-r36-unban-subnet-uncovered",
+   "file": "p2p/bans.go",
+   "pkg": "./p2p/",
+   "test": "TestR36UnbanSubnetNamesCoveringCIDR",
+   "find": "\t\tip, self = sub.IP, sub.String()",
+   "replace": "\t\t_ = sub\n\t\treturn nil",
+   "why": "GT-B155: unban of a subnet inside a banned wider subnet names nothing (the r35 behaviour)"
+  },
+  {
+   "id": "gm-r36-unban-narrower-covers",
+   "file": "p2p/bans.go",
+   "pkg": "./p2p/",
+   "test": "TestR36UnbanSubnetNamesCoveringCIDR",
+   "find": "if kb, _ := n.Mask.Size(); ones >= 0 && (kb > ones || n.String() == self) {",
+   "replace": "if kb, _ := n.Mask.Size(); ones >= 0 && n.String() == self && kb >= 0 {",
+   "why": "GT-B155: a narrower banned subnet reported as covering a wider one"
+  },
+  {
+   "id": "gm-r36-nodehealth-forkref-pruned-low",
+   "file": "tools/nodehealth/main.go",
+   "pkg": "./tools/nodehealth/",
+   "test": "TestR36ForkRefRefusals",
+   "find": "return fr.PrunedHeight > hf3 && strings.HasPrefix",
+   "replace": "return fr.PrunedHeight >= 0 && strings.HasPrefix",
+   "why": "GT-B155: a store pruned below HF3 (which can read its own fork block) excused by --fork-ref"
+  },
+  {
+   "id": "gm-r36-nodehealth-forkref-sameblock",
+   "file": "tools/nodehealth/main.go",
+   "pkg": "./tools/nodehealth/",
+   "test": "TestR36ForkRefRefusals",
+   "find": "strings.HasPrefix(fr.RefFingerprint, \"v3\") && fr.SameBlock",
+   "replace": "strings.HasPrefix(fr.RefFingerprint, \"v3\")",
+   "why": "GT-B155: the block agreement with the reference not required"
+  },
+  {
+   "id": "gm-r36-nodehealth-forkref-settle",
+   "file": "tools/nodehealth/main.go",
+   "pkg": "./tools/nodehealth/",
+   "test": "TestR36ForkRefEstablishesV3",
+   "find": "fr.PrunedHeight, fr.Topo = gi.Pruned, gi.Pruned+FORK_REF_SETTLE",
+   "replace": "fr.PrunedHeight, fr.Topo = gi.Pruned, gi.Pruned",
+   "why": "GT-B155: the fork reference read AT the prune point (a block the pruned store may not hold)"
+  },
+  {
+   "id": "gm-r36-nodehealth-tag-dropped",
+   "file": "tools/nodehealth/main.go",
+   "pkg": "./tools/nodehealth/",
+   "test": "TestR36UnknownPrunedTaggedAndStrict",
+   "find": "\t\ttags = append(tags, TAG_UNKNOWN_PRUNED)",
+   "replace": "\t\t_ = TAG_UNKNOWN_PRUNED",
+   "why": "GT-B155: the UNKNOWN_PRUNED tag not reported"
+  },
+  {
+   "id": "gm-r36-nodehealth-pruned-lenient",
+   "file": "tools/nodehealth/main.go",
+   "pkg": "./tools/nodehealth/",
+   "test": "TestR36UnknownPrunedTaggedAndStrict",
+   "find": "\t\tproblems = append(problems, \"chain fingerprint \"+TAG_UNKNOWN_PRUNED+\" (store pruned above HF3): pass --fork-ref=<reference node rpc> to establish the side\")",
+   "replace": "\t\t_ = TAG_UNKNOWN_PRUNED",
+   "why": "GT-B155: a pruned store without evidence judged healthy (strictness D-GT-77 lost)"
+  },
+  {
+   "id": "gm-r36-launchd-installed-label",
+   "file": "tools/launchd-derod/main.go",
+   "pkg": "./tools/launchd-derod/",
+   "test": "TestR36PreflightInstalledFollowsLabel",
+   "find": "\t\t*installed = default_installed(c.Label)",
+   "replace": "\t\t*installed = default_installed(LABEL)",
+   "why": "GT-B155: -preflight -label compares node 1's installed plist (the r25 behaviour)"
+  },
+  {
+   "id": "gm-r36-exh-prize-fee-not-burned",
+   "file": "gametheory/contracts/r34/gt_prize_v32.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustivePrizeV32",
+   "find": "265 STORE(\"burned\", LOAD(\"burned\") + LOAD(\"fee\"))\n",
+   "replace": "265 STORE(\"burned\", LOAD(\"burned\"))\n",
+   "why": "Enter keeps the fee off the burned counter"
+  },
+  {
+   "id": "gm-r36-exh-prize-forfeit-not-burned",
+   "file": "gametheory/contracts/r34/gt_prize_v32.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustivePrizeV32",
+   "find": "150 STORE(\"burned\", LOAD(\"burned\") + forf)\n",
+   "replace": "150 STORE(\"burned\", LOAD(\"burned\"))\n",
+   "why": "Draw drops the no-reveal bonds from the books"
+  },
+  {
+   "id": "gm-r36-exh-prize-refund-not-debited",
+   "file": "gametheory/contracts/r34/gt_prize_v32.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustivePrizeV32",
+   "find": "100 STORE(\"rf\" + ITOA(r), LOAD(\"rf\" + ITOA(r)) - a)\n",
+   "replace": "100 STORE(\"rf\" + ITOA(r), LOAD(\"rf\" + ITOA(r)))\n",
+   "why": "RefundFund pays without debiting the refundable pot"
+  },
+  {
+   "id": "gm-r36-exh-svc-q-not-counted",
+   "file": "gametheory/contracts/r34/gt_service_v31.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveServiceV31",
+   "find": "96 STORE(\"Q\" + ITOA(e), LOAD(\"Q\" + ITOA(e)) + pay)\n",
+   "replace": "96 STORE(\"Q\" + ITOA(e), LOAD(\"Q\" + ITOA(e)))\n",
+   "why": "ClaimRebate pays without counting the paid total, the settle overpays treasury"
+  },
+  {
+   "id": "gm-r36-exh-svc-refund-p-kept",
+   "file": "gametheory/contracts/r34/gt_service_v31.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveServiceV31",
+   "find": "130 STORE(\"P\" + ITOA(e), LOAD(\"P\" + ITOA(e)) - a)\n",
+   "replace": "130 STORE(\"P\" + ITOA(e), LOAD(\"P\" + ITOA(e)))\n",
+   "why": "RefundSponsor pays the sponsor but leaves it in the epoch pool"
+  },
+  {
+   "id": "gm-r36-exh-svc-t-not-credited",
+   "file": "gametheory/contracts/r34/gt_service_v31.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveServiceV31",
+   "find": "250 STORE(\"T\" + ITOA(e), LOAD(\"T\" + ITOA(e)) + f - r)\n",
+   "replace": "250 STORE(\"T\" + ITOA(e), LOAD(\"T\" + ITOA(e)))\n",
+   "why": "Commit keeps the treasury share of the fee off the books"
+  },
+  {
+   "id": "gm-r36-exh-svc-withdraw-not-debited",
+   "file": "gametheory/contracts/r34/gt_service_v31.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveServiceV31",
+   "find": "30 STORE(\"treasury\", LOAD(\"treasury\") - amount)\n",
+   "replace": "30 STORE(\"treasury\", LOAD(\"treasury\"))\n",
+   "why": "WithdrawTreasury pays without debiting treasury"
+  },
+  {
+   "id": "gm-r36-exh-aud-efee-not-burned-v34",
+   "file": "gametheory/contracts/r34/gt_audit_v34.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveAuditV34",
+   "find": "205 STORE(\"burned\", LOAD(\"burned\") + LOAD(p + \"efee\"))\n",
+   "replace": "205 STORE(\"burned\", LOAD(\"burned\"))\n",
+   "why": "Enter keeps the entry fee off the burned counter"
+  },
+  {
+   "id": "gm-r36-exh-aud-efee-not-burned-v35",
+   "file": "gametheory/contracts/r35/gt_audit_v35.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveAuditV35",
+   "find": "205 STORE(\"burned\", LOAD(\"burned\") + LOAD(p + \"efee\"))\n",
+   "replace": "205 STORE(\"burned\", LOAD(\"burned\"))\n",
+   "why": "Enter keeps the entry fee off the burned counter"
+  },
+  {
+   "id": "gm-r36-exh-aud-refund-zero-v34",
+   "file": "gametheory/contracts/r34/gt_audit_v34.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveAuditV34",
+   "find": "305 STORE(p + \"sb\", LOAD(p + \"fund\"))\n",
+   "replace": "305 STORE(p + \"sb\", 0)\n",
+   "why": "a no-reveal Settle strands the bounty"
+  },
+  {
+   "id": "gm-r36-exh-aud-refund-zero-v35",
+   "file": "gametheory/contracts/r35/gt_audit_v35.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveAuditV35",
+   "find": "305 STORE(p + \"sb\", LOAD(p + \"fund\"))\n",
+   "replace": "305 STORE(p + \"sb\", 0)\n",
+   "why": "a no-reveal Settle strands the bounty"
+  },
+  {
+   "id": "gm-r36-exh-aud-reclaim-twice-v34",
+   "file": "gametheory/contracts/r34/gt_audit_v34.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveAuditV34",
+   "find": "100 STORE(p + \"sbx\", 1)\n",
+   "replace": "100 STORE(p + \"sbx\", 0)\n",
+   "why": "Reclaim pays without marking the refund taken"
+  },
+  {
+   "id": "gm-r36-exh-aud-reclaim-twice-v35",
+   "file": "gametheory/contracts/r35/gt_audit_v35.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveAuditV35",
+   "find": "100 STORE(p + \"sbx\", 1)\n",
+   "replace": "100 STORE(p + \"sbx\", 0)\n",
+   "why": "Reclaim pays without marking the refund taken"
+  },
+  {
+   "id": "gm-r36-exh-aud-np-frozen-v34",
+   "file": "gametheory/contracts/r34/gt_audit_v34.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveAuditV34",
+   "find": "290 STORE(\"np\", LOAD(\"np\") + 1)\n",
+   "replace": "290 STORE(\"np\", LOAD(\"np\"))\n",
+   "why": "a proof is not counted"
+  },
+  {
+   "id": "gm-r36-exh-aud-np-frozen-v35",
+   "file": "gametheory/contracts/r35/gt_audit_v35.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveAuditV35",
+   "find": "290 STORE(\"np\", LOAD(\"np\") + 1)\n",
+   "replace": "290 STORE(\"np\", LOAD(\"np\"))\n",
+   "why": "a proof is not counted"
+  },
+  {
+   "id": "gm-r36-exh-aud-credit-double-v34",
+   "file": "gametheory/contracts/r34/gt_audit_v34.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveAuditV34",
+   "find": "266 STORE(k, LOAD(k) + 1)\n",
+   "replace": "266 STORE(k, LOAD(k) + 2)\n",
+   "why": "every miniblock credits twice"
+  },
+  {
+   "id": "gm-r36-exh-aud-credit-double-v35",
+   "file": "gametheory/contracts/r35/gt_audit_v35.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveAuditV35",
+   "find": "266 STORE(k, LOAD(k) + 1)\n",
+   "replace": "266 STORE(k, LOAD(k) + 2)\n",
+   "why": "every miniblock credits twice"
+  },
+  {
+   "id": "gm-r36-exh-pool-burn-unbooked",
+   "file": "gametheory/contracts/r34/gt_pool_v4.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustivePoolV4",
+   "find": "30 STORE(\"burned\", LOAD(\"burned\") + burn)\n",
+   "replace": "30 STORE(\"burned\", LOAD(\"burned\"))\n",
+   "why": "inflow keeps the burned share off the books"
+  },
+  {
+   "id": "gm-r36-exh-pool-unlock-stk-kept",
+   "file": "gametheory/contracts/r34/gt_pool_v4.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustivePoolV4",
+   "find": "105 STORE(\"stk\", LOAD(\"stk\") - s)\n",
+   "replace": "105 STORE(\"stk\", LOAD(\"stk\"))\n",
+   "why": "Unlock pays the stake but keeps it in stk"
+  },
+  {
+   "id": "gm-r36-exh-pool-claim-p-kept",
+   "file": "gametheory/contracts/r34/gt_pool_v4.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustivePoolV4",
+   "find": "190 STORE(\"P\" + ITOA(e), pget(e) - amt)\n",
+   "replace": "190 STORE(\"P\" + ITOA(e), pget(e))\n",
+   "why": "Claim pays without debiting the epoch pool"
+  },
+  {
+   "id": "gm-r36-exh-pool-prover-p-kept",
+   "file": "gametheory/contracts/r34/gt_pool_v4.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustivePoolV4",
+   "find": "320 STORE(\"P\" + ITOA(e), pget(e) - pay)\n",
+   "replace": "320 STORE(\"P\" + ITOA(e), pget(e))\n",
+   "why": "the prover fee is paid without debiting the epoch pool"
+  },
+  {
+   "id": "gm-r36-exh-beacon-unsub-count",
+   "file": "gametheory/contracts/r34/gt_beacon_v3.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveBeaconV3",
+   "find": "60 STORE(\"nsub\", LOAD(\"nsub\") - 1)\n",
+   "replace": "60 STORE(\"nsub\", LOAD(\"nsub\"))\n",
+   "why": "Unsubscribe keeps the subscriber count"
+  },
+  {
+   "id": "gm-r36-exh-beacon-accept-pend-kept",
+   "file": "gametheory/contracts/r34/gt_beacon_v3.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveBeaconV3",
+   "find": "50 DELETE(\"pend\")\n",
+   "replace": "",
+   "why": "Accept leaves the pending transfer standing"
+  },
+  {
+   "id": "gm-r36-exh-beacon-publish-anyone",
+   "file": "gametheory/contracts/r34/gt_beacon_v3.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveBeaconV3",
+   "find": "20 IF LOAD(\"owner\") != SIGNER() THEN GOTO 900\n30 IF STRLEN(k) == 0",
+   "replace": "30 IF STRLEN(k) == 0",
+   "why": "anyone can publish"
+  },
+  {
+   "id": "gm-r36-exh-beacon-nent-frozen",
+   "file": "gametheory/contracts/r34/gt_beacon_v3.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36ExhaustiveBeaconV3",
+   "find": "90 STORE(\"nent\", LOAD(\"nent\") + 1)\n",
+   "replace": "90 STORE(\"nent\", LOAD(\"nent\"))\n",
+   "why": "a new key is not counted"
+  },
+  {
+   "id": "gm-r36-at4-treasury-ignores-paid-det",
+   "file": "gametheory/contracts/r34/gt_attest_v4.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36AttestV4TreasuryNetOfPaid",
+   "find": "420 STORE(\"treasury\", LOAD(\"treasury\") + LOAD(p + \"cuts\") - LOAD(p + \"paid\"))\n",
+   "replace": "420 STORE(\"treasury\", LOAD(\"treasury\") + LOAD(p + \"cuts\"))\n",
+   "why": "treasury credited with the juror cuts without the winners paid out of them (R35 caught it only in the random test)"
+  },
+  {
+   "id": "gm-r36-hf4-version-byte-pool-v4",
+   "file": "gametheory/contracts/r34/gt_pool_v4.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36HF4ParserMajorVersion4",
+   "find": "40 IF SHA3256(b) != id THEN GOTO 900\n50 LET m = LOAD(\"mcount\")\n",
+   "replace": "40 IF SHA3256(b) != id THEN GOTO 900\n45 IF HEX(SUBSTR(b, 0, 1)) != \"03\" THEN GOTO 900\n50 LET m = LOAD(\"mcount\")\n",
+   "why": "the parser reads Major_Version and refuses HF4 (version 4) blocks"
+  },
+  {
+   "id": "gm-r36-hf4-version-byte-audit-v34",
+   "file": "gametheory/contracts/r34/gt_audit_v34.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36HF4ParserMajorVersion4",
+   "find": "40 IF SHA3256(b) != id THEN GOTO 900\n50 LET m = LOAD(\"mcount\")\n",
+   "replace": "40 IF SHA3256(b) != id THEN GOTO 900\n45 IF HEX(SUBSTR(b, 0, 1)) != \"03\" THEN GOTO 900\n50 LET m = LOAD(\"mcount\")\n",
+   "why": "the parser reads Major_Version and refuses HF4 (version 4) blocks"
+  },
+  {
+   "id": "gm-r36-hf4-version-byte-audit-v35",
+   "file": "gametheory/contracts/r35/gt_audit_v35.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36HF4ParserMajorVersion4",
+   "find": "40 IF SHA3256(b) != id THEN GOTO 900\n50 LET m = LOAD(\"mcount\")\n",
+   "replace": "40 IF SHA3256(b) != id THEN GOTO 900\n45 IF HEX(SUBSTR(b, 0, 1)) != \"03\" THEN GOTO 900\n50 LET m = LOAD(\"mcount\")\n",
+   "why": "the parser reads Major_Version and refuses HF4 (version 4) blocks"
+  },
+  {
+   "id": "gm-r36-L6-simfid-txid",
+   "file": "dvm/r36_sim_fidelity_test.go",
+   "pkg": "./dvm/",
+   "test": "TestR36JurorMixAttestV4|TestR36ExhaustivePrizeV32|TestR36ExhaustiveServiceV31|TestR36ExhaustiveAuditV34|TestR36ExhaustiveAuditV35|TestR36ExhaustivePoolV4|TestR36ExhaustiveBeaconV3|TestR36AttestV4ExhaustiveDeep|TestR36AttestV4TreasuryNetOfPaid|TestR36HF4ParserMajorVersion4|TestR36SimFidelityInputs|TestR36SimFidelityInertInputs|TestR36SimGasTxidBranch",
+   "find": "s.height, s.height, ts, blid, txid, sc, entry, hf",
+   "replace": "s.height, s.height, ts, blid, scid, sc, entry, hf",
+   "why": "GT-B136: the wrapper feeds TXID = SCID (the Simulator input)"
+  },
+  {
+   "id": "gm-r36-L6-simfid-ts",
+   "file": "dvm/r36_sim_fidelity_test.go",
+   "pkg": "./dvm/",
+   "test": "TestR36JurorMixAttestV4|TestR36ExhaustivePrizeV32|TestR36ExhaustiveServiceV31|TestR36ExhaustiveAuditV34|TestR36ExhaustiveAuditV35|TestR36ExhaustivePoolV4|TestR36ExhaustiveBeaconV3|TestR36AttestV4ExhaustiveDeep|TestR36AttestV4TreasuryNetOfPaid|TestR36HF4ParserMajorVersion4|TestR36SimFidelityInputs|TestR36SimFidelityInertInputs|TestR36SimGasTxidBranch",
+   "find": "s.height, s.height, ts, blid, txid, sc, entry, hf",
+   "replace": "s.height, s.height, uint64(time.Now().Unix()), blid, txid, sc, entry, hf",
+   "why": "GT-B136: the wrapper feeds the wall clock as BLOCK_TIMESTAMP"
+  },
+  {
+   "id": "gm-r36-L6-simfid-blid",
+   "file": "dvm/r36_sim_fidelity_test.go",
+   "pkg": "./dvm/",
+   "test": "TestR36JurorMixAttestV4|TestR36ExhaustivePrizeV32|TestR36ExhaustiveServiceV31|TestR36ExhaustiveAuditV34|TestR36ExhaustiveAuditV35|TestR36ExhaustivePoolV4|TestR36ExhaustiveBeaconV3|TestR36AttestV4ExhaustiveDeep|TestR36AttestV4TreasuryNetOfPaid|TestR36HF4ParserMajorVersion4|TestR36SimFidelityInputs|TestR36SimFidelityInertInputs|TestR36SimGasTxidBranch",
+   "find": "s.height, s.height, ts, blid, txid, sc, entry, hf",
+   "replace": "s.height, s.height, ts, scid, txid, sc, entry, hf",
+   "why": "GT-B136: the wrapper feeds another BLID"
+  },
+  {
+   "id": "gm-r36-L6-simfid-rule",
+   "file": "dvm/r36_sim_fidelity_test.go",
+   "pkg": "./dvm/",
+   "test": "TestR36JurorMixAttestV4|TestR36ExhaustivePrizeV32|TestR36ExhaustiveServiceV31|TestR36ExhaustiveAuditV34|TestR36ExhaustiveAuditV35|TestR36ExhaustivePoolV4|TestR36ExhaustiveBeaconV3|TestR36AttestV4ExhaustiveDeep|TestR36AttestV4TreasuryNetOfPaid|TestR36HF4ParserMajorVersion4|TestR36SimFidelityInputs|TestR36SimFidelityInertInputs|TestR36SimGasTxidBranch",
+   "find": "if txid[0] < 0x80 || txid[31] < 0x80 { // blockchain.go:1342",
+   "replace": "if txid[0] < 0x80 && txid[31] < 0x80 { // blockchain.go:1342",
+   "why": "GT-B136: the SCID byte rule weakened"
+  },
+  {
+   "id": "gm-r36-L6-simfid-commit",
+   "file": "dvm/r36_sim_fidelity_test.go",
+   "pkg": "./dvm/",
+   "test": "TestR36JurorMixAttestV4|TestR36ExhaustivePrizeV32|TestR36ExhaustiveServiceV31|TestR36ExhaustiveAuditV34|TestR36ExhaustiveAuditV35|TestR36ExhaustivePoolV4|TestR36ExhaustiveBeaconV3|TestR36AttestV4ExhaustiveDeep|TestR36AttestV4TreasuryNetOfPaid|TestR36HF4ParserMajorVersion4|TestR36SimFidelityInputs|TestR36SimFidelityInertInputs|TestR36SimGasTxidBranch",
+   "find": "\tProcessExternal(s.ss, s.cache, s.balance_tree, sg, scid, w, w_sc_tree)\n\treturn\n}",
+   "replace": "\treturn\n}",
+   "why": "GT-B136: the wrapper drops the commit"
+  },
+  {
+   "id": "gm-r36-dvm-hex-cap",
+   "file": "dvm/dvm_functions.go",
+   "pkg": "./dvm/",
+   "test": "TestR36HexDoublingHashBound",
+   "find": "\treturn true, hex.EncodeToString([]byte(input_eval.(string)))\n}\nfunc dvm_hexdecode",
+   "replace": "\tif len(input_eval.(string)) >= 512*1024 {\n\t\tpanic(\"capped\")\n\t}\n\treturn true, hex.EncodeToString([]byte(input_eval.(string)))\n}\nfunc dvm_hexdecode",
+   "why": "B10: a HEX result cap (the fork rule) flips the census premise: the bound must be re-derived when the class is fixed"
+  },
+  {
+   "id": "gm-r36-dvm-hex-gas",
+   "file": "dvm/dvm_functions.go",
+   "pkg": "./dvm/",
+   "test": "TestR36HexDoublingHashBound",
+   "find": "func_table[\"hex\"] = []func_data{func_data{Range: semver.MustParseRange(\">=0.0.0\"), ComputeCost: 10000,",
+   "replace": "func_table[\"hex\"] = []func_data{func_data{Range: semver.MustParseRange(\">=0.0.0\"), ComputeCost: 20000,",
+   "why": "B10: a HEX price change moves the pinned per-step gas and the derived bound"
+  },
+  {
+   "id": "gm-r36-emission-partial-unwired",
+   "file": "glue/emission/emission.go",
+   "pkg": "./glue/emission/",
+   "test": "TestR36AuditBooksPartialPanicPayout",
+   "find": "} else if v, P, ok := matchPartialPayout(residual, deposits, scDelta); ok { // r36 B33",
+   "replace": "} else if v, P, ok := matchPartialPayout(residual, deposits, scDelta); ok && false { // r36 B33",
+   "why": "B33: a part-way SC payout falls back to sc_unexplained"
+  },
+  {
+   "id": "gm-r36-emission-partial-bound",
+   "file": "glue/emission/emission.go",
+   "pkg": "./glue/emission/",
+   "test": "TestR36MatchPartialPayoutExact",
+   "find": "\t\t\tif x := i*m + j; x < P {\n",
+   "replace": "\t\t\tif x := i*m + j; x <= P {\n",
+   "why": "B33: a residual equal to the full outflow is booked as a partial payout (the candidate must be strict)"
+  },
+  {
+   "id": "gm-r36-emission-partial-burned",
+   "file": "glue/emission/emission.go",
+   "pkg": "./glue/emission/",
+   "test": "TestR36AuditBooksPartialPanicPayout",
+   "find": "\t\t\tr.SCPayout, r.SCBurned = v, P-v\n",
+   "replace": "\t\t\tr.SCPayout, r.SCBurned = v, 0\n",
+   "why": "B33: the burned rest is not booked"
+  },
+  {
+   "id": "gm-r36-emission-partial-verified",
+   "file": "cmd/derod/rpc/emission_audit.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR36EmissionPartialVerified",
+   "find": " || r.Verdict == emission.VerdictOKSCPartial) { // r36 B33",
+   "replace": ") { // r36 B33",
+   "why": "B33: the live auditor excuses an ok_sc_partial height instead of verifying it"
+  },
+  {
+   "id": "gm-r36-estimate-unreg-skip",
+   "file": "cmd/derod/rpc/r36_estimate_unregistered.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR36EstimateRefusesUnregisteredDest",
+   "find": "if _, err := balance_tree.Get([]byte(t.Address)); err != nil {",
+   "replace": "if _, err := balance_tree.Get([]byte(t.Address)); err != nil && false {",
+   "why": "B397: an unregistered destination passes the estimate (the upstream ErrNotFound-is-fine reading)"
+  },
+  {
+   "id": "gm-r36-estimate-unreg-transfers-dropped",
+   "file": "cmd/derod/rpc/r36_estimate_unregistered.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR36EstimateRefusesUnregisteredDest",
+   "find": "return check_external_transfers(w_sc_data_tree.Transfere, balance_tree, scid)",
+   "replace": "return check_external_transfers(nil, balance_tree, scid)",
+   "why": "B397: the probe does not read the simulated call's transfer list (RunSC hides it)"
+  },
+  {
+   "id": "gm-r36-estimate-unreg-install-unwired",
+   "file": "cmd/derod/rpc/rpc_dero_estimategas.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR36EstimateRefusesUnregisteredDest",
+   "find": "p.SC_RPC, p.Fees, p.SC_Code); err != nil { // r36 B397",
+   "replace": "p.SC_RPC, p.Fees, p.SC_Code); err != nil && false { // r36 B397",
+   "why": "B397: the install estimate does not run the transfer probe"
+  },
+  {
+   "id": "gm-r36-estimate-own-asset-wrap",
+   "file": "cmd/derod/rpc/r36_estimate_unregistered.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR36CheckExternalTransfersOwnAsset",
+   "find": "if own+t.Amount < own {",
+   "replace": "if false {",
+   "why": "CL-SC-STATE item 3: own-asset transfers that wrap uint64 in one call pass the estimate"
+  },
+  {
+   "id": "gm-r36-fxf1-restore-hx",
+   "file": "cryptography/crypto/r36_fork_design_test.go",
+   "pkg": "./cryptography/crypto/",
+   "test": "TestR36FXF1IndependentBaseStructural|TestR36FXF1HonestInnerProduct",
+   "find": "point: HashToPoint(HashtoNumber([]byte(fxf1Label)))}",
+   "replace": "point: new(bn256.G1).ScalarMult(gp.H, o)}",
+   "why": "BD1: the FX-F1 design restores u_x = H^o (today's verifier base)"
+  },
+  {
+   "id": "gm-r36-fxf1-scalar-of-accepted",
+   "file": "cryptography/crypto/r36_fork_design_test.go",
+   "pkg": "./cryptography/crypto/",
+   "test": "TestR36FXF1IndependentBaseStructural",
+   "find": "\tif b.method != \"hash-to-point\" {\n",
+   "replace": "\tif false {\n",
+   "why": "B187 note 2: a base derived from G by a public scalar is judged independent"
+  },
+  {
+   "id": "gm-r36-fxf2-drop-mu",
+   "file": "cryptography/crypto/r36_fork_design_test.go",
+   "pkg": "./cryptography/crypto/",
+   "test": "TestR36FXF2SeedBindsBlinding",
+   "find": "\tin = append(in, ConvertBigIntToByte(mu)...)\n",
+   "replace": "",
+   "why": "BD2: the FX-F2 challenge seed drops mu"
+  },
+  {
+   "id": "gm-r36-fork-gate-window",
+   "file": "blockchain/miner_block.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36ForkGateOldRuleWindow",
+   "find": "const TX_VALIDITY_HEIGHT = 11",
+   "replace": "const TX_VALIDITY_HEIGHT = 12",
+   "why": "BD4 / B187 note 1: a longer tx validity window moves the old-rule window close to F+11"
+  },
+  {
+   "id": "gm-r36-dvmscreen-hashwork-selfappend",
+   "file": "glue/dvmscreen/r36_gas_screen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR36DvmscreenGasClasses",
+   "find": "\t\t\t\tself = plus && ref\n",
+   "replace": "\t\t\t\tself = plus && ref && false\n",
+   "why": "CL-DVM-GAS: a String the contract grows by appending is not seen (the R27 amplification shape passes)"
+  },
+  {
+   "id": "gm-r36-dvmscreen-hashwork-repeated",
+   "file": "glue/dvmscreen/r36_gas_screen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR36DvmscreenGasClasses",
+   "find": "if gasLinear[name] && rep {",
+   "replace": "if gasLinear[name] {",
+   "why": "CL-DVM-GAS: a hash run once is flagged like a hash in a loop (over-refusal)"
+  },
+  {
+   "id": "gm-r36-dvmscreen-hashwork-substr-bound",
+   "file": "glue/dvmscreen/r36_gas_screen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR36DvmscreenGasClasses|TestR36DvmscreenGasMempool|TestR36DvmscreenGasRepoCensus",
+   "find": "if len(args) > 0 && !(len(args) == 3 && boundedLiteral(toks[args[2][0]:args[2][1]])) {",
+   "replace": "if len(args) > 0 {",
+   "why": "CL-DVM-GAS: SUBSTR with a small literal length is treated as unbounded (the repo pool contract is a false positive)"
+  },
+  {
+   "id": "gm-r36-dvmscreen-hashwork-param-bound",
+   "file": "glue/dvmscreen/r36_gas_screen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR36DvmscreenGasClasses|TestR36DvmscreenGasMempool|TestR36DvmscreenGasRepoCensus",
+   "find": "if len(v) > HASH_ARG_BOUND {",
+   "replace": "if len(v) > 1<<30 {",
+   "why": "CL-DVM-GAS: an entrypoint argument above HASH_ARG_BOUND hashed in a loop passes"
+  },
+  {
+   "id": "gm-r36-dvmscreen-hashwork-hazard",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR36DvmscreenGasClasses|TestR36DvmscreenGasMempool|TestR36DvmscreenGasRepoCensus",
+   "find": "\tif len(r.HashWork) > 0 { // r36 B10/B306\n",
+   "replace": "\tif false { // r36 B10/B306\n",
+   "why": "CL-DVM-GAS: hashwork sites are reported but never refused"
+  },
+  {
+   "id": "gm-r36-dvmscreen-call-param-unwired",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR36DvmscreenGasMempool",
+   "find": "if extra := analyzeCached(code).ParamHazards(entry, tx.SCDATA); len(extra) > 0 {",
+   "replace": "if extra := analyzeCached(code).ParamHazards(entry, nil); len(extra) > 0 {",
+   "why": "CL-DVM-GAS: the call screen ignores the transaction's argument sizes"
+  },
+  {
+   "id": "gm-r36-dvmscreen-minmax-second",
+   "file": "glue/dvmscreen/r36_gas_screen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR36DvmscreenGasClasses",
+   "find": "if (name == \"min\" || name == \"max\") && len(args) == 2 && g.isString(fn, toks, match, args[1][0], args[1][1]) {",
+   "replace": "if (name == \"min\" || name == \"max\") && len(args) == 2 && g.isString(fn, toks, match, args[0][0], args[0][1]) {",
+   "why": "B292: the screen checks the first MIN/MAX argument (as the DVM does) instead of the unchecked second"
+  },
+  {
+   "id": "gm-r36-dvmscreen-minmax-hazard",
+   "file": "glue/dvmscreen/dvmscreen.go",
+   "pkg": "./glue/dvmscreen/",
+   "test": "TestR36DvmscreenGasMempool",
+   "find": "\tif len(r.MinMax) > 0 { // r36 B292\n",
+   "replace": "\tif false { // r36 B292\n",
+   "why": "B292: a MIN/MAX with a String second argument is reported but never refused"
+  },
+  {
+   "id": "gm-r36-estimate-gas-unwired",
+   "file": "cmd/derod/rpc/r34_estimate_guard.go",
+   "pkg": "./cmd/derod/rpc/",
+   "test": "TestR36EstimateRefusesGasClasses",
+   "find": "\treturn screen_gas(\"sc_code\", sc) // r36 B10/B306/B292\n",
+   "replace": "\treturn nil // r36 B10/B306/B292\n",
+   "why": "CL-DVM-GAS: the install estimate does not refuse hashwork / minmaxarg"
+  },
+  {
+   "id": "gm-r36-p2p-state-agree-k",
+   "file": "p2p/r36_state_agreement.go",
+   "pkg": "./p2p/",
+   "test": "TestR36StateAgreement",
+   "find": "return agree, disagree, disagree >= STATE_AGREE_K && disagree > agree",
+   "replace": "return agree, disagree, disagree >= 1 && disagree > agree",
+   "why": "CL-STATEROOT: one disagreeing peer puts the node in the minority (a single liar raises the alarm)"
+  },
+  {
+   "id": "gm-r36-p2p-state-agree-topo",
+   "file": "p2p/r36_state_agreement.go",
+   "pkg": "./p2p/",
+   "test": "TestR36StateAgreement",
+   "find": "\t\tif p.topo != our_topo || p.hash.IsZero() {\n",
+   "replace": "\t\tif p.hash.IsZero() {\n",
+   "why": "CL-STATEROOT: peers at other heights are compared (their state hash differs by construction)"
+  },
+  {
+   "id": "gm-r36-p2p-state-agree-unwired",
+   "file": "p2p/controller.go",
+   "pkg": "./p2p/",
+   "test": "TestR36StateAgreement",
+   "find": "\tglobals.Cron.AddFunc(\"@every 60s\", state_agreement_check)",
+   "replace": "\t_ = state_agreement_check",
+   "why": "CL-STATEROOT: the agreement check is never scheduled"
+  },
+  {
+   "id": "gm-r36-wallet-dest-canon-unwired",
+   "file": "walletapi/wallet_transfer.go",
+   "pkg": "./walletapi/",
+   "test": "TestR36TransferRefusesNonCanonicalDestination",
+   "find": "\tif err = check_destination_keys(transfers); err != nil { // r36 B297: a non-canonical destination key, before any ring or proof work\n",
+   "replace": "\tif err = check_destination_keys(nil); err != nil { // r36 B297: a non-canonical destination key, before any ring or proof work\n",
+   "why": "B297: the wallet builds a transfer to an x >= P (identity) destination"
+  },
+  {
+   "id": "gm-r36-wallet-dest-canon-check",
+   "file": "walletapi/r36_wallet_decode.go",
+   "pkg": "./walletapi/",
+   "test": "TestR36TransferRefusesNonCanonicalDestination",
+   "find": "\t\tif _, err := canonical_address_key(d); err != nil {\n",
+   "replace": "\t\tif _, err := rpc.NewAddress(d); err != nil {\n",
+   "why": "B297: the destination check only decodes the address (any non-canonical key passes)"
+  },
+  {
+   "id": "gm-r36-wallet-decode-recover",
+   "file": "walletapi/r36_wallet_decode.go",
+   "pkg": "./walletapi/",
+   "test": "TestR36WalletDecodeUnknownType",
+   "find": "\t\tif r := recover(); r != nil {\n\t\t\terr = fmt.Errorf(\"transaction could not be decoded: %v\", r)\n",
+   "replace": "\t\tif r := recover(); r != nil {\n\t\t\tpanic(r)\n",
+   "why": "B309: an unknown transaction type panics through the wallet decoders"
+  },
+  {
+   "id": "gm-r36-wallet-proof-decode-unwired",
+   "file": "walletapi/payment_proof_verify.go",
+   "pkg": "./walletapi/",
+   "test": "TestR36WalletDecodeUnknownType",
+   "find": "\tif err = decode_tx(&tx, raw); err != nil { // r36 B309",
+   "replace": "\tif err = tx.Deserialize(raw); err != nil { // r36 B309",
+   "why": "B309: the payment-proof check calls the panicking decoder directly"
+  },
+  {
+   "id": "gm-r36-b157-notfound-error-call",
+   "file": "blockchain/transaction_execute.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36SCNotFoundLogIsVerbosityGated",
+   "find": "logger.V(1).Info(\"SC not found\", \"scid\", scid, \"path\", \"call\")",
+   "replace": "logger.V(1).Error(nil, \"SC not found\", \"scid\", scid, \"path\", \"call\")",
+   "why": "\"SC not found\" back to logr Error (prints at ERROR whatever V)"
+  },
+  {
+   "id": "gm-r36-b377-tx2-refheight",
+   "file": "tools/forensics/extract.go",
+   "pkg": "./tools/forensics/",
+   "test": "TestR36ExtractDecodeEqualsSealedRows",
+   "find": "o.RefHeight, o.RefBLID = tx.Height, hex.EncodeToString(tx.BLID[:])",
+   "replace": "o.RefHeight, o.RefBLID = tx.Height+1, hex.EncodeToString(tx.BLID[:])",
+   "why": "R36 B377: tx2 ref height off by one must differ from the sealed row"
+  },
+  {
+   "id": "gm-r36-b377-tx2-deser-err-ignored",
+   "file": "tools/forensics/extract.go",
+   "pkg": "./tools/forensics/",
+   "test": "TestR36ExtractTornInputIsAnError",
+   "find": "\t\to.Error = err.Error()\n\t\treturn\n\t}\n\th := tx.GetHash()\n\to.TXID = hex.EncodeToString(h[:])\n\to.CoreHex",
+   "replace": "\t\to.Error = \"\"\n\t}\n\th := tx.GetHash()\n\to.TXID = hex.EncodeToString(h[:])\n\to.CoreHex",
+   "why": "R36 B377: a torn tx blob must never yield a decoded row"
+  },
+  {
+   "id": "gm-r36-b377-block2-supplynext",
+   "file": "tools/forensics/extract.go",
+   "pkg": "./tools/forensics/",
+   "test": "TestR36ExtractDecodeEqualsSealedRows",
+   "find": "o.SupplyNext = blockchain.CalcSupply(bl.Height + 1)",
+   "replace": "o.SupplyNext = blockchain.CalcSupply(bl.Height)",
+   "why": "R36 B377: block2 supply field must equal the sealed row"
+  },
+  {
+   "id": "gm-r36-b377-b182deep-block-deser-ignored",
+   "file": "tools/forensics/b182deep/main.go",
+   "pkg": "./tools/forensics/b182deep/",
+   "test": "TestR36B182DeepTornInput",
+   "find": "if err := bl.Deserialize(buf); err != nil {",
+   "replace": "if err := bl.Deserialize(buf); err != nil && false {",
+   "why": "R36 B377: a torn block blob must be ok=false in the B182 decoder"
+  },
+  {
+   "id": "gm-r36-b377-b182deep-type-const",
+   "file": "tools/forensics/b182deep/main.go",
+   "pkg": "./tools/forensics/b182deep/",
+   "test": "TestR36B182DeepDecodeFixtures",
+   "find": "Ty: tx.TransactionType.String(),",
+   "replace": "Ty: \"NORMAL\",",
+   "why": "R36 B377: the census tx type must be the node's own decode (registrations counted as registrations)"
+  },
+  {
+   "id": "gm-r36-b377-b182deep-flush-emits",
+   "file": "tools/forensics/b182deep/main.go",
+   "pkg": "./tools/forensics/b182deep/",
+   "test": "TestR36B182DeepStreamLoop",
+   "find": "\t\tif r.K == \"f\" {\n\t\t\tw.Flush()",
+   "replace": "\t\tif r.K == \"f\" {\n\t\t\tenc.Encode(out{})\n\t\t\tw.Flush()",
+   "why": "R36 B377: a flush line must not produce an output row (one row per b/t request)"
+  },
+  {
+   "id": "gm-r36-b311-classify-call-as-install",
+   "file": "tools/forensics/installcensus/main.go",
+   "pkg": "./tools/forensics/installcensus/",
+   "test": "TestR36InstallCensusClassify",
+   "find": "\tif f.action != \"install\" {\n\t\treturn \"not_install\"\n\t}",
+   "replace": "\tif f.action == \"none\" {\n\t\treturn \"not_install\"\n\t}",
+   "why": "R36 B311: a reverted SC call must never be classified as an install"
+  },
+  {
+   "id": "gm-r36-l8-p5-01",
+   "file": "gametheory/contracts/r36/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36PoolV5ClaimLineExact",
+   "find": "150 LET amt = P / TW * W + P % TW * W / TW",
+   "replace": "150 LET amt = P * W / TW",
+   "why": "R36-P5-01: the pre-fix Claim line wraps for P W >= 2^64 (caught by TestR36PoolV5ClaimLineExact)"
+  },
+  {
+   "id": "gm-r36-l8-p5-04",
+   "file": "gametheory/contracts/r36/gt_pool_v5.bas",
+   "pkg": "./dvm/",
+   "test": "TestR36PoolV5InstallPFBound",
+   "find": "17 IF PF < 500 || PF > 2000 THEN GOTO 900",
+   "replace": "17 IF PF < 500 || PF > 20000 THEN GOTO 900",
+   "why": "R36-P5-04: PF above 2,000 at install (caught by TestR36PoolV5InstallPFBound)"
+  },
+  {
+   "id": "gm-r36-readmit-main",
+   "file": "glue/txpolicy/readmit_r36.go",
+   "pkg": "./glue/txpolicy/",
+   "test": "TestR36ReadmitMainChainKeepsRefusal",
+   "find": "\tif r.MainChainHolds(txid) {",
+   "replace": "\tif false && r.MainChainHolds(txid) {",
+   "why": "a tx a main-chain block holds would be re-admitted (TestR36ReadmitMainChainKeepsRefusal)"
+  },
+  {
+   "id": "gm-r36-readmit-limit",
+   "file": "glue/txpolicy/readmit_r36.go",
+   "pkg": "./glue/txpolicy/",
+   "test": "TestR36ReadmitLimitPerWindow",
+   "find": "\tif !ra.allow(txid) {",
+   "replace": "\tif false {",
+   "why": "no per-txid re-admission limit (TestR36ReadmitLimitPerWindow)"
+  },
+  {
+   "id": "gm-r36-readmit-text",
+   "file": "glue/txpolicy/readmit_r36.go",
+   "pkg": "./glue/txpolicy/",
+   "test": "TestR36ReadmitOtherRefusalsUntouched",
+   "find": "\tif err == nil || !already_mined.MatchString(err.Error()) {",
+   "replace": "\tif err == nil {",
+   "why": "any refusal re-admitted (TestR36ReadmitOtherRefusalsUntouched)"
+  },
+  {
+   "id": "gm-r36-readmit-hook",
+   "file": "glue/txpolicy/txpolicy.go",
+   "pkg": "./glue/txpolicy/",
+   "test": "TestR36ReadmitSideBlockOnly",
+   "find": "\terr = count_pool_refusal(readmit_side(tx, add(tx)))",
+   "replace": "\terr = count_pool_refusal(add(tx))",
+   "why": "attached path skips the re-admission (TestR36ReadmitSideBlockOnly)"
+  },
+  {
+   "id": "gm-r36-readmit-off-path",
+   "file": "glue/txpolicy/txpolicy.go",
+   "pkg": "./glue/txpolicy/",
+   "test": "TestR36ReadmitSideBlockOnly",
+   "find": "\t\treturn count_pool_refusal(readmit_side(tx, add(tx)))",
+   "replace": "\t\treturn count_pool_refusal(add(tx))",
+   "why": "detached path skips the re-admission (TestR36ReadmitSideBlockOnly)"
+  },
+  {
+   "id": "gm-r36-readmit-refused",
+   "file": "glue/txpolicy/readmit_r36.go",
+   "pkg": "./glue/txpolicy/",
+   "test": "TestR36ReadmitRefusedKeepsClass",
+   "find": "\t\treturn fmt.Errorf(\"%w; side-block re-admission refused: %s\", err, e2)",
+   "replace": "\t\treturn nil",
+   "why": "a refused re-admission reported as admitted (TestR36ReadmitRefusedKeepsClass)"
+  },
+  {
+   "id": "gm-r36-b345-unbounded",
+   "file": "blockchain/blockchain.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36StartupRewindNoProgressAtHeightOne|TestR36StartupRewindNoProgressAtPruneFloor|TestR36StartupRewindProgresses|TestR36StartupCleanStoreNoRewind",
+   "find": "if stuck >= STARTUP_REWIND_NOPROGRESS_MAX {",
+   "replace": "if stuck >= 1<<62 {",
+   "why": "no bound: the startup loop spins forever on a no-op rewind (the pre-fix behaviour)"
+  },
+  {
+   "id": "gm-r36-b345-progress-not-reset",
+   "file": "blockchain/blockchain.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36StartupRewindNoProgressAtHeightOne|TestR36StartupRewindNoProgressAtPruneFloor|TestR36StartupRewindProgresses|TestR36StartupCleanStoreNoRewind",
+   "find": "if chain.Load_TOPO_HEIGHT() != before {",
+   "replace": "if false {",
+   "why": "progressing rewinds counted as stuck: a store needing 4 rewinds would fail to start"
+  },
+  {
+   "id": "gm-r36-b345-error-swallowed",
+   "file": "blockchain/blockchain.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36StartupRewindNoProgressAtHeightOne|TestR36StartupRewindNoProgressAtPruneFloor|TestR36StartupRewindProgresses|TestR36StartupCleanStoreNoRewind",
+   "find": "return fmt.Errorf(\"startup: the top block at topo %d has no readable snapshot (%s) and %d rewinds made no progress (prune floor or height 1); the store needs a repair or a resync\", before, err, stuck)",
+   "replace": "return nil",
+   "why": "the bound returns nil: the start proceeds on an unreadable top"
+  },
+  {
+   "id": "gm-r36-b382-delete-unlocked",
+   "file": "blockchain/mempool/mempool.go",
+   "pkg": "./blockchain/mempool/",
+   "test": "TestR36DeleteTXSemantics|TestR36DeleteTXLockedUnderRace|TestR36DeleteTXNoSelfDeadlock",
+   "find": "\tpool.Lock()\n\tdefer pool.Unlock()\n\n\tvar ok bool\n\tvar objecti interface{}\n\n\t// check if tx already exists, skip it",
+   "replace": "\t//pool.Lock()\n\t//defer pool.Unlock()\n\n\tvar ok bool\n\tvar objecti interface{}\n\n\t// check if tx already exists, skip it",
+   "why": "the pool lock in Mempool_Delete_TX commented out again (pre-fix)",
+   "race": true
+  },
+  {
+   "id": "gm-r36-b382-delete-lock-released-early",
+   "file": "blockchain/mempool/mempool.go",
+   "pkg": "./blockchain/mempool/",
+   "test": "TestR36DeleteTXSemantics|TestR36DeleteTXLockedUnderRace|TestR36DeleteTXNoSelfDeadlock",
+   "find": "\tpool.Lock()\n\tdefer pool.Unlock()\n\n\tvar ok bool\n\tvar objecti interface{}\n\n\t// check if tx already exists, skip it",
+   "replace": "\tpool.Lock()\n\tpool.Unlock()\n\n\tvar ok bool\n\tvar objecti interface{}\n\n\t// check if tx already exists, skip it",
+   "why": "lock taken and released before the delete body runs",
+   "race": true
+  },
+  {
+   "id": "gm-r36-b382-delete-not-marked-modified",
+   "file": "blockchain/mempool/mempool.go",
+   "pkg": "./blockchain/mempool/",
+   "test": "TestR36DeleteTXSemantics|TestR36DeleteTXLockedUnderRace|TestR36DeleteTXNoSelfDeadlock",
+   "find": "\tpool.modified = true // pool has been modified\n\treturn object.Tx",
+   "replace": "\treturn object.Tx",
+   "why": "a delete no longer marks the pool modified",
+   "race": true
+  },
+  {
+   "id": "gm-r36-b382-housekeeping-holds-lock",
+   "file": "blockchain/mempool/mempool.go",
+   "pkg": "./blockchain/mempool/",
+   "test": "TestR36DeleteTXSemantics|TestR36DeleteTXLockedUnderRace|TestR36DeleteTXNoSelfDeadlock",
+   "find": "\tfor i := range delete_list {\n",
+   "replace": "\tpool.Lock()\n\tdefer pool.Unlock()\n\tfor i := range delete_list {\n",
+   "why": "a caller holding the pool lock around the delete loop self-deadlocks",
+   "race": true
+  },
+  {
+   "id": "gm-r36-b344-tipslack-tx",
+   "file": "tools/storecheck/main.go",
+   "pkg": "./tools/storecheck/",
+   "test": "TestR36StorecheckTipSlackTxRace",
+   "find": "(p.Kind == \"block_missing\" || p.Kind == \"tx_missing\") && p.Topo >= rep.Records-slack",
+   "replace": "p.Kind == \"block_missing\" && p.Topo >= rep.Records-slack",
+   "why": "a tip tx_missing (clone race) stays a problem"
+  },
+  {
+   "id": "gm-r36-b344-tipslack-depth",
+   "file": "tools/storecheck/main.go",
+   "pkg": "./tools/storecheck/",
+   "test": "TestR36StorecheckTipSlackTxRace",
+   "find": "(p.Kind == \"block_missing\" || p.Kind == \"tx_missing\") && p.Topo >= rep.Records-slack",
+   "replace": "(p.Kind == \"block_missing\" || p.Kind == \"tx_missing\") && p.Topo >= 0",
+   "why": "a deep tx_missing is called a clone race"
+  },
+  {
+   "id": "gm-r36-b344-no-identical-skip",
+   "file": "blockchain/storefs.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36WriteTXIdenticalUntouched",
+   "find": "if old, rerr := ioutil.ReadFile(file); rerr == nil && bytes.Equal(old, data) {",
+   "replace": "if old, rerr := ioutil.ReadFile(file); rerr == nil && bytes.Equal(old, data) && false {",
+   "why": "an identical rewrite is no longer skipped: the file is replaced (new inode, new mtime)"
+  },
+  {
+   "id": "gm-r36-b344-in-place",
+   "file": "blockchain/storefs.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36WriteTXReplacesAtomically|TestR36StorefsWritesInPlacePinned",
+   "find": "return write_tx_atomic(file, data)",
+   "replace": "return ioutil.WriteFile(file, data, 0600)",
+   "why": "WriteTX back to the in-place truncate+write: a different-bytes write keeps the inode"
+  },
+  {
+   "id": "gm-r36-b344-temp-leak",
+   "file": "blockchain/storefs.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36WriteTXFailedRenameKeepsOld",
+   "find": "os.Remove(tmp.Name())",
+   "replace": "_ = tmp",
+   "why": "a failed write leaves its temp file in the tx directory"
+  },
+  {
+   "id": "gm-r36-b344-temp-suffix-tx",
+   "file": "blockchain/storefs.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36WriteTXFailedRenameKeepsOld",
+   "find": "filepath.Base(file)+\".tmp*\")",
+   "replace": "\"tmp*\"+filepath.Base(file))",
+   "why": "the temp name ends in .tx: ReadTX/migrate/storecheck census would take a stray temp for a tx"
+  },
+  {
+   "id": "gm-r36-b344-temp-other-dir",
+   "file": "blockchain/storefs.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36WriteTXFailedRenameKeepsOld",
+   "find": "ioutil.TempFile(filepath.Dir(file),",
+   "replace": "ioutil.TempFile(\"\",",
+   "why": "the temp is made outside the tx directory: the rename is not an atomic same-directory replace"
+  },
+  {
+   "id": "gm-r36-b344-rename-error-dropped",
+   "file": "blockchain/storefs.go",
+   "pkg": "./blockchain/",
+   "test": "TestR36WriteTXFailedRenameKeepsOld",
+   "find": "return r36_tx_rename(tmp.Name(), file)",
+   "replace": "r36_tx_rename(tmp.Name(), file)\n\treturn nil",
+   "why": "a failed rename is reported as success and its temp is left behind"
+  },
+  {
+   "id": "gm-r36-mch-side",
+   "file": "cmd/derod/readmit_r36.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR36MainChainHoldsMainBlockRefuses|TestR36MainChainHoldsSideOnlyReadmits|TestR36MainChainHoldsReadErrorRefuses|TestR36MainChainHoldsRange",
+   "find": "\t\t\tif prev == height {",
+   "replace": "\t\t\tif false && prev == height {",
+   "why": "a side block counted as main chain: a side-only tx never re-admitted (TestR36MainChainHoldsSideOnlyReadmits)"
+  },
+  {
+   "id": "gm-r36-mch-topo",
+   "file": "cmd/derod/readmit_r36.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR36MainChainHoldsMainBlockRefuses|TestR36MainChainHoldsSideOnlyReadmits|TestR36MainChainHoldsReadErrorRefuses|TestR36MainChainHoldsRange",
+   "find": "\t\tif topo < 0 {",
+   "replace": "\t\tif false && topo < 0 {",
+   "why": "a block outside the topo order counted as held (TestR36MainChainHoldsSideOnlyReadmits)"
+  },
+  {
+   "id": "gm-r36-mch-held",
+   "file": "cmd/derod/readmit_r36.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR36MainChainHoldsMainBlockRefuses|TestR36MainChainHoldsSideOnlyReadmits|TestR36MainChainHoldsReadErrorRefuses|TestR36MainChainHoldsRange",
+   "find": "\t\treturn true\n\t}\n\treturn false\n}",
+   "replace": "\t\tcontinue\n\t}\n\treturn false\n}",
+   "why": "a main-chain block holding the tx not reported: the tx re-admitted (TestR36MainChainHoldsMainBlockRefuses)"
+  },
+  {
+   "id": "gm-r36-mch-txerr",
+   "file": "cmd/derod/readmit_r36.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR36MainChainHoldsMainBlockRefuses|TestR36MainChainHoldsSideOnlyReadmits|TestR36MainChainHoldsReadErrorRefuses|TestR36MainChainHoldsRange",
+   "find": "\tth, err := v.tx_height(txid)\n\tif err != nil {\n\t\treturn true",
+   "replace": "\tth, err := v.tx_height(txid)\n\tif err != nil {\n\t\treturn false",
+   "why": "a failed tx read re-admits (TestR36MainChainHoldsReadErrorRefuses)"
+  },
+  {
+   "id": "gm-r36-mch-topoerr",
+   "file": "cmd/derod/readmit_r36.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR36MainChainHoldsMainBlockRefuses|TestR36MainChainHoldsSideOnlyReadmits|TestR36MainChainHoldsReadErrorRefuses|TestR36MainChainHoldsRange",
+   "find": "\t\t\tif err != nil {\n\t\t\t\treturn true\n\t\t\t}\n\t\t\tif prev",
+   "replace": "\t\t\tif err != nil {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif prev",
+   "why": "a failed topo read re-admits (TestR36MainChainHoldsReadErrorRefuses)"
+  },
+  {
+   "id": "gm-r36-mch-range",
+   "file": "cmd/derod/readmit_r36.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR36MainChainHoldsMainBlockRefuses|TestR36MainChainHoldsSideOnlyReadmits|TestR36MainChainHoldsReadErrorRefuses|TestR36MainChainHoldsRange",
+   "find": "lo+2*blockchain.TX_VALIDITY_HEIGHT)",
+   "replace": "lo+blockchain.TX_VALIDITY_HEIGHT)",
+   "why": "the range shortened: a main block late in the range missed (TestR36MainChainHoldsRange)"
+  },
+  {
+   "id": "gm-r36-readmit-type",
+   "file": "cmd/derod/readmit_r36.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR36ReadmitTypeRefused",
+   "find": "\treturn fmt.Errorf(\"type %s cannot be re-admitted\", tx.TransactionType)",
+   "replace": "\treturn nil",
+   "why": "premine/registration/coinbase pass the type gate and reach the chain reads (TestR36ReadmitTypeRefused)"
+  },
+  {
+   "id": "gm-r36-readmit-wire",
+   "file": "cmd/derod/main.go",
+   "pkg": "./cmd/derod/",
+   "test": "TestR36ReadmitterAttachedInMain",
+   "find": "\tattach_readmitter(chain)\n",
+   "replace": "\t_ = attach_readmitter\n",
+   "why": "main does not attach the Readmitter: the policy stays off (TestR36ReadmitterAttachedInMain)"
+  },
+  {
+   "id": "gm-r36-ban-line-ip-v0",
+   "file": "p2p/penalty.go",
+   "pkg": "./p2p/",
+   "test": "TestR36BanLineNoAddressBelowV3",
+   "find": "c.logger.Info(\"peer banned for misbehaviour\", \"last_reason\", reason, \"seconds\", secs)",
+   "replace": "c.logger.Info(\"peer banned for misbehaviour\", \"ip\", ip, \"last_reason\", reason, \"seconds\", secs)",
+   "why": "the banned address back on the V(0) ban line (B303 rule)"
+  },
+  {
+   "id": "gm-r36-ban-line-v3-dropped",
+   "file": "p2p/penalty.go",
+   "pkg": "./p2p/",
+   "test": "TestR36BanLineNoAddressBelowV3",
+   "find": "c.logger.V(3).Info(\"banned address\", \"ip\", ip)",
+   "replace": "_ = ip",
+   "why": "the banned address on no line at all (the operator loses it)"
   }
  ]
 }

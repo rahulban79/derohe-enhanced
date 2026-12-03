@@ -55,7 +55,8 @@ import gt_status  # noqa: E402  (harness/gametheory is on sys.path through gtlib
 
 ROOT = gtlib.ROOT
 V2_SRC = ROOT / 'gametheory/contracts/r33/gt_pool.bas'
-SRC_BY_VERSION = {2: V2_SRC, 3: ROOT / 'gametheory/contracts/r34/gt_pool_v3.bas', 4: ROOT / 'gametheory/contracts/r34/gt_pool_v4.bas'}
+SRC_BY_VERSION = {2: V2_SRC, 3: ROOT / 'gametheory/contracts/r34/gt_pool_v3.bas', 4: ROOT / 'gametheory/contracts/r34/gt_pool_v4.bas',
+                  5: ROOT / 'gametheory/contracts/r36/gt_pool_v5.bas'}   # R36 GT-B141: keeper / retire on v5 too
 M_SPREAD = 8                    # v3/v4 spread(): an inflow or a rollover is split over M epochs
 MAINNET_WALLETS = ('m1', 'm2', 'm3', 'm4', 'm5')
 MARGIN = 1                      # blocks: the tip itself must be at the bound (the including block is past it)
@@ -247,6 +248,65 @@ def plan(sv, height, owners, keys=None, roller=None):
     return {'calls': calls, 'skipped': skipped}
 
 
+def claim_amount(sv, e, t):
+    """R36 GT-B141 keeper: what Claim(e) pays tag t now (gt_pool v4 Claim 110-175; v5 caps at max(cap, 100 // nc<e>)):
+    P = P0_<e> once snapshotted, else P<e>; amt = min(P * W<e>_<t> // TW<e>, P * cap // 100). None when t has no
+    credit in e or already claimed. Pure."""
+    k = f'{e}_{t}'
+    if f'W{k}' not in sv or f'c{k}' in sv or not iv(sv.get(f'TW{e}')):
+        return None
+    P = iv(sv.get(f'P0_{e}')) if f'P0_{e}' in sv else iv(sv.get(f'P{e}'))
+    cap = iv(sv.get('cap'), 30)
+    if version(sv) >= 5 and iv(sv.get(f'nc{e}')) > 0:
+        cap = max(cap, 100 // iv(sv.get(f'nc{e}')))
+    return min(P * iv(sv[f'W{k}']) // iv(sv[f'TW{e}']), P * cap // 100)
+
+
+def claim_plan(sv, height, owners):
+    """R36 GT-B141 keeper: the Claims our wallets can make now: every epoch e whose claim window [(e + 1) L + g,
+    (e + 5) L + g) holds the executing block (MARGIN), every tag of ours credited in e and not yet claimed, with a
+    positive amount (a 0 claim only stores c<e>_<t> and burns a fee). owners {tag: wallet}. Pure."""
+    L, g, _ = params(sv)
+    out = []
+    eps = sorted({int(k[2:].split('_', 1)[0]) for k in sv if k.startswith('TW') and k[2:].isdigit()} |
+                 {int(k[1:].split('_', 1)[0]) for k in sv if k[:1] == 'W' and '_' in k and k[1:].split('_', 1)[0].isdigit()})
+    for e in eps:
+        lo, hi = (e + 1) * L + g, (e + 5) * L + g
+        if not (is_open(height, lo) and height + 1 + MARGIN < hi):
+            continue
+        for t, who in sorted(owners.items()):
+            amt = claim_amount(sv, e, t)
+            if amt:
+                out.append({'entry': 'Claim', 'epoch': e, 'tag': t, 'who': who, 'amount': amt, 'opens_at': lo})
+    return out
+
+
+def keeper_calls(p, claims, mode):
+    """R36 GT-B141: the calls of one pass by mode: 'close' (Unlock + Rollover, the R34 close), 'keeper' (Claim +
+    Rollover: no Unlock, a running generation keeps its stakes), 'retire' (Claim + Unlock + Rollover: the retirement
+    of a generation before the next install). Claims first (a Rollover after the window would move a claimable pot's
+    unclaimed part only). Pure."""
+    calls = [c for c in p['calls'] if not (mode == 'keeper' and c['entry'] == 'Unlock')]
+    return (list(claims) if mode in ('keeper', 'retire') else []) + calls
+
+
+def keeper_fails_on_duty(mode):
+    """R36 GT-B141: an open make-whole duty fails close and retire (the R34 rule), not a keeper pass. Pure."""
+    return mode != 'keeper'
+
+
+def retirement(sv, height, owners, duties):
+    """R36 GT-B141 the retirement verdict of a generation: install_ok only when none of our stakes is left, no
+    make-whole duty is open and no claim of ours is still possible (claim_plan empty); the pots left are STRANDED for
+    us (L16: no exit without credited work), listed by epoch. Pure."""
+    left_st = {t[:8]: s for t, (s, _) in stakes(sv).items() if s and t in owners}
+    open_claims = claim_plan(sv, height, owners)
+    pl = {str(e): v for e, v in sorted(pots(sv).items()) if v}
+    return {'stakes_left': left_st, 'claims_open': len(open_claims), 'duties_open': bool(duties),
+            'pots_left_stranded': pl, 'stranded_atomic': sum(pl.values()),
+            'install_ok': not left_st and not open_claims and not duties}
+
+
 def migration(sv, height, owners, done_unlocks=()):
     """R34 WS5: the v3 -> v4 migration state from v3 storage. Pure. Stakes: returned (Unlock done or none left), still
     locked (with their opening height); pots: every P<e> > 0 stays in v3 (no entrypoint moves a pot to another
@@ -391,13 +451,16 @@ def dry_run(a):
     out = {'network': a.network, 'dry_run': True, 'migration': migration(sv, h, owners), 'height': h, 'scid_prefix': scid[:12], 'pool_version': iv(sv.get('ver'), 2),
            'params': dict(zip(('epochlen', 'grace', 'lockh'), params(sv))),
            'decomposition': decomposition(sv, bal, h),
-           'would_send': [short(c) for c in p['calls']], 'refused_now': p['skipped'],
+           'mode': getattr(a, 'mode', 'close') or 'close',
+           'would_send': [short(c) for c in keeper_calls(p, claim_plan(sv, h, owners), getattr(a, 'mode', 'close') or 'close')],
+           'refused_now': p['skipped'],
            'makewhole_due': [{**d, 'x': d['x'][:8], 'payer_tag': (d['payer_tag'] or '')[:8]} for d in _pool_v4().makewhole_due(sv, list(owners), h)]
                             if version(sv) >= 4 else [],
            'rollover_makewhole_epochs': _pool_v4().rollover_makewhole_epochs(sv, list(owners), h) if version(sv) >= 4 else [],
            'rollover_pending': _pool_v4().rollover_pending(sv, list(owners), h, gt_cycle.REORG_DEPTH) if version(sv) >= 4 else [],
            'boost_unproven': [{**x, 'tag': x['tag'][:8]} for x in _pool_v4().boost_unproven(sv, list(owners), h, gt_cycle.REORG_DEPTH)]
                              if version(sv) >= 4 else [],
+           'retirement': retirement(sv, h, owners, None) if (getattr(a, 'mode', 'close') or 'close') == 'retire' else None,
            'note': 'Rollover moves a pot into the current epoch (claimable there, or rolled again after e+5 epochs); '
                    'nothing leaves the contract except Unlock (stake to its owner) and Claim'}
     print(json.dumps(out, indent=1))
@@ -561,6 +624,12 @@ class Close(gt_cycle.Cycle):
         if c['entry'] == 'Unlock':
             why = precheck_unlock(sv, h, c['tag'], self.keys()[c['tag']], self.tag_blocks(sv, c['tag'], h))
             args = []
+        elif c['entry'] == 'Claim':                 # R36 GT-B141 keeper: re-planned from fresh storage
+            amt = claim_amount(sv, c['epoch'], c['tag'])
+            why = None if amt and any(x['epoch'] == c['epoch'] and x['tag'] == c['tag'] for x in claim_plan(sv, h, self.owners())) \
+                else 'not claimable now (window, credit or already claimed)'
+            c = dict(c, amount=amt or 0)
+            args = [arg_u('e', c['epoch'])]
         else:
             why = precheck_rollover(sv, h, c['epoch'])
             args = [arg_u('e', c['epoch'])]
@@ -583,6 +652,11 @@ class Close(gt_cycle.Cycle):
         if c['entry'] == 'Unlock':
             ok = iv(sv2.get('s_' + c['tag']), -1) == 0 and bal - bal2 == c['amount']
             effect = {'stake_after': iv(sv2.get('s_' + c['tag']), -1), 'balance_drop': bal - bal2}
+        elif c['entry'] == 'Claim':                 # R36 GT-B141: c<e>_<t> = amt, P<e> and the balance fall by it
+            k = f"{c['epoch']}_{c['tag']}"
+            ok = (iv(sv2.get('c' + k), -1) == c['amount'] and bal - bal2 == c['amount']
+                  and iv(sv2.get('outC')) - iv(sv.get('outC')) == c['amount'])
+            effect = {'claimed': iv(sv2.get('c' + k), -1), 'balance_drop': bal - bal2, 'pot_after': iv(sv2.get(f"P{c['epoch']}"), -1)}
         elif version(sv) >= 3:                       # v3/v4: spread over M epochs inside the contract
             ce = bh // L
             tg = rollover_targets(sv, bh, c['epoch'])
@@ -767,7 +841,9 @@ class Close(gt_cycle.Cycle):
             h = self.height()
             names_member = [n for n in self.names if 'tag_' + gtlib.pool_tag(self.addr[n]) in sv]
             p = plan(sv, h, self.owners(), self.keys(), roller=names_member[0] if names_member else None)
-            todo = [c for c in p['calls'] if (c['entry'], c.get('tag'), c.get('epoch')) not in seen]
+            mode = getattr(self.a, 'mode', 'close') or 'close'
+            calls = keeper_calls(p, claim_plan(sv, h, self.owners()), mode)
+            todo = [c for c in calls if (c['entry'], c.get('tag'), c.get('epoch')) not in seen]
             if not todo:
                 return p['skipped']
             c = todo[0]
@@ -792,9 +868,14 @@ def main(argv):
     ap.add_argument('--wait-height', type=int, default=0, help='sim: mine until this height before planning')
     ap.add_argument('--sim-cpu', type=int, default=40)
     ap.add_argument('--rebuild', action='store_true')
+    ap.add_argument('--wallet-port-offset', type=int, default=50, help='R36: wallet RPC ports wallet_base + this + i (gt_cycle.Cycle)')
+    ap.add_argument('--mode', choices=['close', 'keeper', 'retire'], default='close', help='R36 GT-B141: close = Unlock + '
+                    'Rollover (R34); keeper = Claim + Rollover of a running generation (no Unlock); retire = Claim + Unlock + '
+                    'Rollover and the retirement verdict (install_ok) before the next generation is installed')
     ap.add_argument('--cycle-run', default=None, help='v4: the gt_pool_cycle run ids on this pool (comma list), or none '
                                                        '(R34h-A1-F4: whether the cycle already paid a rollover make-whole)')
     a = ap.parse_args(argv)
+    gt_cycle.term_as_exit()                       # R36: SIGTERM runs the finally (wallets / miners stopped, not orphaned)
     a.wallets = a.wallets or ','.join(MAINNET_WALLETS if a.network == 'mainnet' else ('m1', 'm2', 'm3'))
     a.run_id = a.run_id or f'r34-pool-close-{a.network}'
     a.fast, a.plan = False, None
@@ -847,6 +928,7 @@ def main(argv):
         before = decomposition(sv, bal, h0)
         p0 = plan(sv, h0, c.owners(), c.keys(), roller=next((n for n in names if 'tag_' + gtlib.pool_tag(c.addr[n]) in sv), None))
         c.ev('close_plan', height=h0, calls=[short(x) for x in p0['calls']], skipped=p0['skipped'], decomposition=before)
+        gtlib.preflight_equivalent('pool_close', a.network, extra={'source': str(SRC_BY_VERSION.get(version(sv), V2_SRC).relative_to(ROOT)), 'params': dict(zip(('epochlen', 'grace', 'lockh'), params(sv)))})   # R36 GT-B136
         rc = 0
         mwp, rmw, rdue = [], [], []
         try:
@@ -870,7 +952,10 @@ def main(argv):
         od = open_duties(sv, c.owners(), h1, rdue, bscan)    # R2-C / R34h-A1-F4: an owed make-whole left open
         if od:
             c.ev('makewhole_open', **od)
-            rc = 3
+            # R36 GT-B141: a keeper pass (Claim + Rollover of a RUNNING generation) leaves the lock and its make-whole
+            # duty with the cycle that holds it; the duty is reported (record duties_open) and fails close / retire only
+            if keeper_fails_on_duty(getattr(a, 'mode', 'close') or 'close'):
+                rc = 3
         ts = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S')
         rec = {'run': a.run_id, 'network': a.network, 'pool_version': iv(sv.get('ver'), 2), 'scid_prefix': c.run.state['scids']['pool'][:12],
                'source': str(SRC_BY_VERSION.get(version(sv), V2_SRC).relative_to(ROOT)), 'params': dict(zip(('epochlen', 'grace', 'lockh'), params(sv))),
@@ -890,6 +975,14 @@ def main(argv):
                'stakes_after': {t[:8]: s for t, (s, _) in stakes(sv).items()},
                'pots_after': {str(e): v for e, v in sorted(pots(sv).items()) if v},
                'ok': rc == 0, 'wall_s': round(time.time() - t0)}
+        rec['mode'] = getattr(a, 'mode', 'close') or 'close'        # R36 GT-B141: close / keeper / retire
+        rec['duties_open'] = od or None
+        if rec['mode'] == 'retire':
+            rec['retirement'] = retirement(sv, h1, c.owners(), od)
+            rec['retirement']['stakes_left'] = rec['retirement']['stakes_left'] or {}
+            if not rec['retirement']['install_ok']:
+                rc = 3
+                rec['ok'] = False
         bad = record_problems(rec)
         if bad:
             raise RuntimeError('record refused: ' + '; '.join(bad))

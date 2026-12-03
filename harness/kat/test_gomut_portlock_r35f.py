@@ -121,9 +121,11 @@ def rows_check():
             ok &= n == 1
             why.append(f"{x['id']} anchor x{n}")
         div = (ROOT / 'p2p/diversity.go').read_text()
-        ok &= 'peer_add_gossip_batch' in div and 'groups[g] >= MAX_GREY_PER_NETGROUP' in g['find']
-        callers = sum(p.read_text().count('grey_admissible_locked(') for p in (ROOT / 'p2p').glob('*.go'))
-        ok &= callers == 1                                  # the definition only
+        # R36 (B351 R36, lane L2): peer_add_gossip_batch calls grey_admissible_locked again (the O(1) running counter), so
+        # gm-grey-cap anchors its per-netgroup cap there: the definition + that one call
+        ok &= 'peer_add_gossip_batch' in div and 'groups[g] < MAX_GREY_PER_NETGROUP' in g['find']
+        callers = sum(p.read_text().count('grey_admissible_locked(') for p in (ROOT / 'p2p').glob('*.go') if not p.name.endswith('_test.go'))
+        ok &= callers == 2                                  # the definition and peer_add_gossip_batch
         ok &= h['test'] == 'TestR35GuardOffReservedRefusedBeforeBridge' and b['test'] == 'TestR35RemoteBridgeHasNoBuiltins'
         fbv = (ROOT / 'harness/pipeline/fix_build_verify.py').read_text()
         ok &= 'TestR35RemoteBridgeHasNoBuiltins|TestR35GuardOffReservedRefusedBeforeBridge' in fbv

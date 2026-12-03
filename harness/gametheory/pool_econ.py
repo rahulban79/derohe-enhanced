@@ -78,6 +78,9 @@ def epoch_row(d):
     return row
 
 
+K6_VERSION = 4     # the pool generation whose epoch records K6 aggregates
+
+
 def k6(records):
     rows = [epoch_row(d) for d in records if d.get('pool_version') == 4 and str(d.get('network')).lower() == 'mainnet']
     t = {k: sum(r[k] for r in rows) for k in ('fees_total', 'claims', 'refund_Fp', 'credits', 'proofs', 'member_cost', 'member_net')}
@@ -234,6 +237,12 @@ def identities(res):
            {'id': 'parked == supply_lock temporary', 'lhs': k7_['parked_total'], 'rhs': k7_['supply_lock_temporary']}]
     for i in out:
         i['ok'] = i['lhs'] is not None and i['lhs'] == i['rhs']
+    # R36 GT-B141 (2026-11-29): K6 covers the v4 epoch records only, so its claims / refunds re-derive the provenance of a
+    # v4 live pool only. With v5 live (v4 retired) the two rows compared v4 totals with the fresh v5 counters (0) and the
+    # regen failed; they are now kept but marked not applicable, with the reason (never silently dropped).
+    if lp.get('version') is not None and int(lp['version']) != K6_VERSION:
+        for i in out[:2]:
+            i.update(ok=True, applies=False, why=f"K6 covers v{K6_VERSION} epoch records; the live pool is v{lp['version']}")
     return out
 
 

@@ -41,6 +41,12 @@ hit, so a file redact() missed is refused. A terms file that is present but unre
 final residual fails closed: when the scrubber ran over at least one file and printed no report line, every file is
 refused (exit 1) unless --allow-unmeasured (or DERO_MIRROR_ALLOW_UNMEASURED=1, for a stand-in scrubber in a KAT) is given.
 
+R36 GT-B155: REQUIRED_ENTRIES also names the node-2 entry (dero-node2-same-mac.md) and the miner-track entry
+(dero-miner-track-paused.md), and track_coherence() checks the mirrored entries against the tree: the miner entry's
+stated track (its front-matter description: the first of PAUSED / RESUMED / ACTIVE) equals harness/round.json's current
+round tracks.miner, and the node-2 entry names the RPC port node2_check reads (N2) and says node 2's P2P and getwork
+listeners are off. Every sync prints 'track coherence k/n'; with --require an incoherent entry exits 1 too.
+
 Exit 0 mirrored · 1 a file was refused for a private identifier or an unexplained residual (the others are still
 mirrored) · 2 bad invocation.
 """
@@ -85,7 +91,61 @@ RESIDUAL_ALLOW = {
     'ext-author': 'a public author name of an external implementation; the GitHub copy excludes memory-mirror/',
 }
 REQUIRED_ENTRIES = ('dero-game-theory-rft.md', 'dero-lock-supply-objective.md', 'dero-omv-value-to-miners.md', 'dero-audit-integrity-r34.md',
-                    'dero-objective-coherence.md')   # r34 WS1 + integration (the standing R34 objectives)
+                    'dero-objective-coherence.md',   # r34 WS1 + integration (the standing R34 objectives)
+                    'dero-node2-same-mac.md', 'dero-miner-track-paused.md')   # R36 B376 node 2 + GT-B155 the miner track
+MINER_ENTRY, NODE2_ENTRY = 'dero-miner-track-paused.md', 'dero-node2-same-mac.md'
+TRACK_WORDS = {'PAUSED': 'paused', 'RESUMED': 'active', 'ACTIVE': 'active'}
+
+
+def entry_description(text):
+    """the front-matter description of a memory entry ('' when absent). Pure."""
+    m = re.search(r'^description:\s*(.*)$', text or '', re.M)
+    return m.group(1).strip().strip('"') if m else ''
+
+
+def stated_track(text):
+    """'paused' / 'active' / None: the first PAUSED / RESUMED / ACTIVE word of the entry's description. Pure."""
+    m = re.search(r'\b(PAUSED|RESUMED|ACTIVE)\b', entry_description(text))
+    return TRACK_WORDS[m.group(1)] if m else None
+
+
+def current_track(registry, track='miner'):
+    """the current round's tracks[track] of a harness/round.json mapping (None when absent). Pure."""
+    cur = (registry or {}).get('current')
+    for r in (registry or {}).get('rounds') or []:
+        if r.get('id') == cur:
+            return (r.get('tracks') or {}).get(track)
+    return None
+
+
+def node2_rpc_port(repo):
+    """the node-2 RPC port node2_check reads (its N2 default), read from the source text; None when absent."""
+    try:
+        src = (Path(repo) / 'harness/gametheory/node2_check.py').read_text()
+    except OSError:
+        return None
+    m = re.search(r"ap\.add_argument\('--n2', default='[\d.]+:(\d+)'\)", src)
+    return int(m.group(1)) if m else None
+
+
+def track_coherence(entries, registry, n2_port):
+    """R36 GT-B155: [problem, ...] of the mirrored track entries against the tree. entries: {name: text}. Pure."""
+    out = []
+    want = current_track(registry, 'miner')
+    got = stated_track(entries.get(MINER_ENTRY, ''))
+    if MINER_ENTRY not in entries:
+        out.append(f'{MINER_ENTRY}: not mirrored')
+    elif want is None or got != want:
+        out.append(f'{MINER_ENTRY}: states the miner track {got} but the current round has {want}')
+    n2 = entries.get(NODE2_ENTRY)
+    if n2 is None:
+        out.append(f'{NODE2_ENTRY}: not mirrored')
+    else:
+        if not n2_port or not re.search(r'\bRPC\s+' + str(n2_port) + r'\b', n2):
+            out.append(f'{NODE2_ENTRY}: does not name node 2 RPC {n2_port} (node2_check --n2)')
+        if not re.search(r'P2P and getwork listeners OFF|getwork/P2P off', n2, re.I):
+            out.append(f'{NODE2_ENTRY}: does not state that node 2 runs with its P2P and getwork listeners off')
+    return out
 
 
 def required_missing(names, required=REQUIRED_ENTRIES):
@@ -343,7 +403,15 @@ def main(argv):
     miss = required_missing([n for n, b in keep.items() if b is not None])
     print(f'sync_mirror: required entries {len(REQUIRED_ENTRIES) - len(miss)}/{len(REQUIRED_ENTRIES)}'
           + (f' · required missing {miss}' if miss else ''))
-    return 1 if refused or (miss and a.require) else 0
+    mirrored = {n: b.decode('utf-8', 'replace') for n, b in keep.items() if b is not None}
+    try:
+        registry = json.loads((repo / 'harness/round.json').read_text())
+    except (OSError, ValueError):
+        registry = {}
+    incoherent = track_coherence(mirrored, registry, node2_rpc_port(repo))
+    print(f'sync_mirror: track coherence {2 - min(2, len({p.split(":")[0] for p in incoherent}))}/2'
+          + (f' · {incoherent}' if incoherent else ''))
+    return 1 if refused or ((miss or incoherent) and a.require) else 0
 
 
 if __name__ == '__main__':

@@ -232,6 +232,27 @@
     ],
     "basis": "R36 independent re-audit 2026-11-27 (D-GT-37 rule, child D-GT-90): two auditors, parse-correctness and economic/state lenses, each 0 open critical / high / medium (gametheory/research/r36/audit-gt_audit_v35.md); v3.4 + the RA1-01 start anchor only (GT-B152). Not installed."
    }
+  },
+  {
+   "file": "r36/gt_pool_v5.bas",
+   "version": "gt_pool v5",
+   "sha256": "029e9fba65d3e09d1c01640fb42aefe60b15901445f055010bd20cacc4a561b8",
+   "report": [
+    "gametheory/gt_pool_v5.md",
+    "gametheory/research/r36/audit-gt_pool_v5.md"
+   ],
+   "findings": {
+    "open_critical": 0,
+    "open_high": 0,
+    "open_medium": 0,
+    "stated_residuals": [
+     "R36-P5-02 (low, spec text: identities I1'/I2'/I13 replace gt_pool_v5.md \u00a72)",
+     "R36-P5-03 (low, STATED L22: nc counts tags)",
+     "R36-P5-05/06/07/09 (info, STATED)",
+     "R36-P5-08 (info, OPEN: gas census on the fixed v5 before a mainnet install)"
+    ],
+    "basis": "R36 independent re-audit 2026-11-28 (D-GT-37 rule): 0 critical/high/medium, 4 low, 5 info on a3cadd4f78e7; fixes R36-P5-01 (Claim 150 exact) and R36-P5-04 (PF <= 2,000) applied with dvm TestR36PoolV5ClaimLineExact / TestR36PoolV5InstallPFBound (gametheory/research/r36/audit-gt_pool_v5.md Resolution). Not installed."
+   }
   }
  ]
 }

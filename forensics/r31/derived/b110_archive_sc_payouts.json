@@ -1,0 +1,185 @@
+{
+ "archive": {
+  "blocks_not_exported": 0,
+  "bound_type": "exact",
+  "class": "DC3",
+  "coverage": {
+   "blocks": {
+    "den": 27,
+    "num": 27
+   },
+   "txs": {
+    "den": 32,
+    "num": 32
+   }
+  },
+  "id": "dc3-archive-sc-payouts",
+  "label": "SC payouts (plaintext DERO paid by SCs into accounts), held archive range",
+  "sc_calls_cover_txs": true,
+  "sc_deposits_same_blocks": 302000,
+  "scope": {
+   "heights": [
+    7453291,
+    7467515
+   ],
+   "state": "replaywall archive (seed of runs C/D/E; their replay ends at our treehash)"
+  },
+  "unit": "atomic DERO",
+  "value": 690846,
+  "verdicts": {
+   "ok_sc": 27
+  },
+  "window_sc_txs": 199
+ },
+ "below_archive": {
+  "bound_type": "lower-bound",
+  "class": "DC3",
+  "coverage": {
+   "scs": {
+    "den": 11,
+    "num": 7
+   },
+   "txs": {
+    "den": 57,
+    "num": 39
+   }
+  },
+  "evidence": "conservation of each SC DERO balance over 7,415,466..7,453,290 (every window tx held: forensics/r30/raw/missing_txs.json missing 0); balances at 7,453,290 from the archive state (installcensus -balances-at); deposits and install outcomes from installcensus over the bodies",
+  "id": "dc3-below-archive-sc-payouts",
+  "label": "SC payouts of the window SC txs at or below 7,453,290 (no state before them is held)",
+  "lower_bound": 10000,
+  "moves_when": "a state at 7,415,465 is held (an archive node or a TreeSection fetch, derived/a2.json BLOCKED)",
+  "per_sc": [
+   {
+    "balance_end": 0,
+    "deposits": 0,
+    "kind": "installed before the window (start balance not held)",
+    "lower": 0,
+    "scid": "00000000",
+    "txs": 8,
+    "upper": "unbounded: balance at 7,415,465 not held",
+    "value": "pending"
+   },
+   {
+    "balance_end": 0,
+    "deposits": 0,
+    "kind": "installed in the window (start balance 0)",
+    "lower": 0,
+    "scid": "89ce127e",
+    "txs": 1,
+    "upper": 0,
+    "value": 0
+   },
+   {
+    "balance_end": 0,
+    "deposits": 0,
+    "kind": "installed in the window (start balance 0)",
+    "lower": 0,
+    "scid": "92204e29",
+    "txs": 1,
+    "upper": 0,
+    "value": 0
+   },
+   {
+    "balance_end": 21600,
+    "deposits": 0,
+    "kind": "installed before the window (start balance not held)",
+    "lower": 0,
+    "scid": "a05395bb",
+    "txs": 7,
+    "upper": "unbounded: balance at 7,415,465 not held",
+    "value": "pending"
+   },
+   {
+    "balance_end": 0,
+    "deposits": 0,
+    "kind": "installed in the window (start balance 0)",
+    "lower": 0,
+    "scid": "ad853c75",
+    "txs": 29,
+    "upper": 0,
+    "value": 0
+   },
+   {
+    "balance_end": 0,
+    "deposits": 0,
+    "kind": "installed in the window (start balance 0)",
+    "lower": 0,
+    "scid": "b19d318e",
+    "txs": 5,
+    "upper": 0,
+    "value": 0
+   },
+   {
+    "balance_end": 0,
+    "deposits": 0,
+    "kind": "installed in the window (start balance 0)",
+    "lower": 0,
+    "scid": "cbe67f10",
+    "txs": 1,
+    "upper": 0,
+    "value": 0
+   },
+   {
+    "balance_end": 0,
+    "deposits": 0,
+    "kind": "installed in the window (start balance 0)",
+    "lower": 0,
+    "scid": "d53bc39a",
+    "txs": 1,
+    "upper": 0,
+    "value": 0
+   },
+   {
+    "balance_end": 0,
+    "deposits": 0,
+    "kind": "installed in the window (start balance 0)",
+    "lower": 0,
+    "scid": "d8aba12c",
+    "txs": 1,
+    "upper": 0,
+    "value": 0
+   },
+   {
+    "balance_end": 0,
+    "deposits": 0,
+    "kind": "installed before the window (start balance not held)",
+    "lower": 0,
+    "scid": "e12689bf",
+    "txs": 1,
+    "upper": "unbounded: balance at 7,415,465 not held",
+    "value": "pending"
+   },
+   {
+    "balance_end": 0,
+    "deposits": 10000,
+    "kind": "installed before the window (start balance not held)",
+    "lower": 10000,
+    "scid": "f0b29081",
+    "txs": 2,
+    "upper": "unbounded: balance at 7,415,465 not held",
+    "value": "pending"
+   }
+  ],
+  "scope": {
+   "heights": [
+    7415466,
+    7453290
+   ],
+   "txs": 57
+  },
+  "txs_without_scid": 0,
+  "unit": "atomic DERO",
+  "upper_bound": "unbounded: the start balances of SCs installed before the window are not held",
+  "value": "pending"
+ },
+ "kind": "r36_b110_archive_sc_payouts",
+ "row": "B110",
+ "seed_root_equal": true,
+ "split": {
+  "archive": 32,
+  "below": 57,
+  "run_c": 110
+ },
+ "window_sc_txs": 199
+}

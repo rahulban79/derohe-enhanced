@@ -12,7 +12,8 @@ anything; the earn log holds every accepted 60 s window of one machine mining si
                   rules: one launch, at most one miner, no unknown span; credits floor(delta / base share))
   our h           per window, the avg_hs of the miner run (runs.jsonl) whose [start, last] covers the window: the miner's
                   own hash count, so the test is not circular (a rate inferred from credits would be)
-  expected        per window, mining seconds x 9 f / block_s with f = h / (9 D / t_normal + h): the normal slots of the
+  expected        per window, mining seconds x 9 f / block_s with f = min(1, h / (9 D / t_normal)) (R36 GT-B147: D
+                  already holds our hashrate; econsim.our_fraction): the normal slots of the
                   time_to_coins model (the final at 9 D pays the integrator, not the wallet, transaction_execute.go:148,
                   so it is reported as expected_final_to_integrator and never tested); D at the window's height (nearest sample at
                   or below it); block_s, t_normal, t_final from harness/runtime/gt_reward_live.json
@@ -89,16 +90,28 @@ def pois_power(mu, ratio, alpha=0.05):
 
 
 # ---------------------------------------------------------------- inputs
-def miner_runs(lines):
-    """[(t0, t1, avg_hs)] of the miner run reports with a positive avg_hs, sorted. Pure."""
+def miner_runs(lines, floor=None):
+    """[(t0, t1, avg_hs)] of the MAINNET miner run reports with a positive avg_hs, sorted. Pure.
+    R36 GT-B147 (R35-GT22 item 7): the runs file is shared with the private sim chain's miners (heights < 10^6, ~500
+    H/s); a sim run overlapping a mainnet earn window gave hs_at() a sim hashrate. A run counts only at a height >=
+    floor (MAINNET_RUN_MIN_HEIGHT, the rule run_splits already used); a run with no height cannot be classified and is
+    left out. A run whose start / last is malformed is skipped (the GT-B56 timestamp guard)."""
+    floor = MAINNET_RUN_MIN_HEIGHT if floor is None else int(floor)
     out = []
     for ln in lines:
         try:
             d = json.loads(ln)
         except ValueError:
             continue
-        if isinstance(d, dict) and d.get('kind') == 'run' and d.get('start') and d.get('last') and float(d.get('avg_hs') or 0) > 0:
-            out.append((_t(d['start']), _t(d['last']), float(d['avg_hs'])))
+        if not (isinstance(d, dict) and d.get('kind') == 'run' and d.get('start') and d.get('last')):
+            continue
+        try:
+            hs, h = float(d.get('avg_hs') or 0), int(d.get('height') or 0)
+        except (TypeError, ValueError):
+            continue
+        t0, t1 = earn_split._tok(d['start']), earn_split._tok(d['last'])
+        if hs > 0 and h >= floor and t0 is not None and t1 is not None:
+            out.append((t0, t1, hs))
     return sorted(out)
 
 
@@ -164,7 +177,7 @@ def rate_normal_split(h, D, block_s, t_normal, share):
     against the network's 9 D / t_normal. Pure."""
     H = 9.0 * D / t_normal
     hn = h * share * block_s / t_normal
-    return 9.0 * (hn / (H + hn)) / block_s
+    return 9.0 * econsim.our_fraction(hn, H) / block_s        # R36 GT-B147: min(1, hn / H)
 
 
 def hs_at(runs, t0, t1):
@@ -227,7 +240,7 @@ def rate_per_s(h, D, block_s, t_normal, t_final):
     """expected miniblocks per second of mining at h H/s against difficulty D (time_to_coins.estimate's model plus
     the final miniblock at 9 D). Pure."""
     H = 9.0 * D / t_normal
-    f = h / (H + h)
+    f = econsim.our_fraction(h, H)                         # R36 GT-B147: min(1, h / H)
     return (9.0 * f + h * t_final / (9.0 * D)) / block_s
 
 
@@ -270,18 +283,14 @@ def rpc_difficulty(rpc, heights, call=None):
 
 def windows(rows, unit=None):
     """[(t0, t1, height, mining_s, miniblocks)] of the accepted earn windows (earn_split.measure's rules). Pure apart
-    from earn_split.unit_at when unit is None."""
-    iv, unknown, _ = earn_split.intervals(rows)
-    ticks = sorted((r for r in rows if r.get('kind') == 'earn_tick' and isinstance(r.get('chain_credited'), dict)),
-                   key=lambda r: _t(r['ts']))
+    from earn_split.unit_at when unit is None. R36 GT-B147 (R35-GT22 item 6): the windows come from
+    earn_split.tick_windows, the shared iterator, so the GT-B56 timestamp guard holds here too (a tick with a missing or
+    malformed ts used to raise in the sort key; it is now dropped, and a bad-ts miner event makes its span unknown)."""
     out = []
-    for p, q in zip(ticks, ticks[1:]):
-        t0, t1 = _t(p['ts']), _t(q['ts'])
-        if earn_split.launch_reset(p, q) or any(earn_split._overlap(t0, t1, a, b) > 0 for a, b in unknown):
+    for p, q, t0, t1, why, sw in earn_split.tick_windows(rows):
+        if why:
             continue
-        secs = sum(earn_split._overlap(t0, t1, a, b) for spans in iv.values() for a, b in spans)
-        if secs > (t1 - t0) + 1e-6:
-            continue
+        secs = sum(sw.values())
         u = earn_split.unit_at(q.get('height') or 0, unit)
         mb = sum(max(0, int(q['chain_credited'].get(w, 0)) - int(p['chain_credited'].get(w, 0))) // u
                  for w in q['chain_credited'])

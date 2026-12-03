@@ -38,8 +38,14 @@ Tests: `TestR23bRegistrationCanonical`, `TestR35ObserveRegistrationClasses` (`./
 `TestR31CompressedDecodeClassCensus`, `TestR31GfpUnmarshalModulusCheck` (`./cryptography/bn256`, the decoder facts).
 All pass at this commit.
 
+Wallet side (R36, B297): `TransferPayload0` refuses a transfer whose destination is an address with non-canonical key
+bytes (an x >= P key names the identity account) before any ring, balance or proof work (`ErrNonCanonicalKey`,
+`walletapi/r36_wallet_decode.go`), so this tree's wallet never pays such an account, whichever node it uses.
+Test: `TestR36TransferRefusesNonCanonicalDestination` (`./walletapi`), with two planted mutations caught.
+
 Residual: a block mined elsewhere can still carry such a registration; the node-local rule keeps it out of this
-node's pool, relay and templates only.
+node's pool, relay and templates only. Refusing that block would split the node from the chain, so it is observed
+and counted, never refused (`harness/loop/disclosure_track.json`, class `mitigations`).
 
 ## Consensus fix needed (fork rule, not done here)
 

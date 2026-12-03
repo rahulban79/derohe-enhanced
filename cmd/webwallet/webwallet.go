@@ -182,7 +182,6 @@ func register_wallet_callbacks() {
 	js_TX_history :=  func(this js.Value, args []js.Value) interface{} {
 			error_message := "Wallet is Closed"
 			var buffer []byte
-			var err error
 
 			defer func() {
 				js.Global().Set("tx_history", string(buffer))
@@ -190,24 +189,10 @@ func register_wallet_callbacks() {
 			}()
 
 			if Local_wallet_instance != nil {
-
-				min_height, _ := strconv.ParseUint(args[6].String(), 0, 64)
-				max_height, _ := strconv.ParseUint(args[7].String(), 0, 64)
-
-                var zeroscid crypto.Hash
-
-				entries := Local_wallet_instance.Show_Transfers(zeroscid,args[0].Bool(), args[1].Bool(), args[2].Bool(),0,0, "args[3].Bool()", "args[4].Bool()",  min_height, max_height)
-
-				if len(entries) == 0 {
-					return nil
-				}
-				buffer, err = json.Marshal(entries)
-				if err != nil {
-					error_message = err.Error()
-					return nil
-				}}
+				buffer, error_message = tx_history(Local_wallet_instance, args)
+			}
            return nil
-		
+
 	}
 	js.Global().Set("DERO_JS_TX_History", js.FuncOf(js_TX_history))
 
@@ -692,7 +677,7 @@ func main() {
 		}
 
 	}else{
-		fmt.Printf("error parsing url",err)
+		fmt.Printf("error parsing url %s\n", err) // r36: go vet printf (go test runs it)
 	}
 
 	walletapi.SetDaemonAddress(daemon_address) // set daemon address
@@ -809,4 +794,38 @@ func generate_integrated_address() {
 		js.Global().Set("random_i8_address", i8.String())
 		//js.Global().Set("random_i8_address_paymentid", fmt.Sprintf("%x", i8.PaymentID))
 	}
+}
+
+// transfer_lister is the one wallet method tx_history reads (walletapi.Wallet_Memory; a fake in the test).
+type transfer_lister interface {
+	Show_Transfers(scid crypto.Hash, coinbase bool, in bool, out bool, min_height, max_height uint64, sender, receiver string, dstport, srcport uint64) []rpc.Entry
+}
+
+// tx_history is DERO_JS_TX_History's body: args[0..2] = coinbase, in, out; args[6], args[7] = min / max height.
+// r36 B301: the ParseUint errors were dropped (a bad height silently read as 0), and Show_Transfers got the heights in
+// the dstport / srcport slots and the literal strings "args[3].Bool()" / "args[4].Bool()" as the sender / receiver
+// filters, so every entry failed the sender filter and the history was empty for every call since R19 (e1bae2c9).
+// Now a bad height is reported in error_message, and the call is (zeroscid, coinbase, in, out, min_height, max_height,
+// "", "", 0, 0) in walletapi's argument order. error_message is "success" when the history was read.
+func tx_history(w transfer_lister, args []js.Value) (buffer []byte, error_message string) {
+	if len(args) < 8 {
+		return nil, fmt.Sprintf("TX history needs 8 arguments, got %d", len(args))
+	}
+	min_height, err := strconv.ParseUint(args[6].String(), 0, 64)
+	if err != nil {
+		return nil, fmt.Sprintf("min_height: %s", err)
+	}
+	max_height, err := strconv.ParseUint(args[7].String(), 0, 64)
+	if err != nil {
+		return nil, fmt.Sprintf("max_height: %s", err)
+	}
+	var zeroscid crypto.Hash
+	entries := w.Show_Transfers(zeroscid, args[0].Bool(), args[1].Bool(), args[2].Bool(), min_height, max_height, "", "", 0, 0)
+	if len(entries) == 0 {
+		return nil, "success"
+	}
+	if buffer, err = json.Marshal(entries); err != nil {
+		return nil, err.Error()
+	}
+	return buffer, "success"
 }

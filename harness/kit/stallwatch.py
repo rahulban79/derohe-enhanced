@@ -10,7 +10,9 @@ Liveness = WORK, not heartbeats: the job is alive while any of its --work files 
             the process group is stopped (TERM, then KILL after 10 s) and the job is relaunched with --cmd
   DEAD      no process and no --done marker: relaunched with --cmd
   WAITING   (R34) --max-restarts 0 (alert only) and the job not seen yet: it has --start-grace-s to appear, then STUCK
-  DONE      the --done file exists (the job's own completion marker): the watchdog exits 0
+  DONE      the --done file exists (the job's own completion marker): the watchdog exits 0. R36 (timeoutledger M6):
+            or --done-pattern REGEX matches the tail of --done-log (default: the first --work file), so a job that writes
+            its own end line ('done     END', ALL_STEPS_DONE) is DONE instead of 'STUCK DEAD' (28 false alarms R34-R36)
   STOPPED   (r30 B257) a --stop file exists: the job ended on purpose and must NOT be relaunched (quiet_window's
             exit 5 REFUSED is resumable by a human decision, not by a restart loop); the watchdog logs the marker's
             first line and exits 6. Checked before DEAD, so a deliberate exit is never relaunched
@@ -19,6 +21,14 @@ Liveness = WORK, not heartbeats: the job is alive while any of its --work files 
             GT-B56: the sum is over the job's own process TREE (its pids and every descendant by ppid), no longer over
             its whole process group: a job started from a shared group (a terminal, a launchd session, the pipeline)
             shared it with processes that are not the job, which gave a false OVERMEM
+  MISWIRED  (R36b, timeoutledger class WATCH_MISWIRED, mitigation M13) the matched job is alive but the watch is wired to
+            a --work file it does not write: every --work file is still ABSENT min(--stall-s/4, 300 s) after the job was
+            first seen (early report), or the --work files and --counters have NEVER moved since the job was first seen
+            for a whole --stall-s. Without this state the watcher declared a false STALLED and killed a healthy job. It is
+            logged once ('MISWIRED: ...', the line timeoutledger ingests), the job is NOT stopped or relaunched while the
+            state holds, and the watcher keeps checking: the first real movement clears it back to RUNNING. R36b fix:
+            OVERMEM is checked first and wins (a mis-wired watch still bounds memory); the judgement is per instance
+            (reset at a relaunch or when no pid of the first-seen set remains)
 At most --max-restarts relaunches per hour; past that it stops with exit 5 and writes STUCK to --log, so a human
 (the coordinator) looks instead of a restart loop. It never signals a process whose command line lacks --match or
 that belongs to another user — derod, the miner and system processes are out of reach by construction.
@@ -34,7 +44,7 @@ that does not parse (a torn read of a file rewritten in place) keeps the previou
   python3 -I harness/kit/stallwatch.py --match 'b182_deep_r29.py run' --cmd-file CMD --progress P.json \
       --counter txs --counter verified_blocks --work checkpoint.log --done DONEFILE --stall-s 900 --log LOG
 """
-import argparse, importlib.util, json, os, signal, subprocess, sys, time
+import argparse, importlib.util, json, os, re, signal, subprocess, sys, time
 from pathlib import Path
 
 _HK = None
@@ -139,6 +149,21 @@ def work_sig(progress, counters, work, prev=None):
     return sig
 
 
+def done_by_pattern(a, tail=65536):
+    """R36 M6: True when --done-pattern matches the last `tail` bytes of --done-log (else the first --work file)."""
+    pat = getattr(a, 'done_pattern', None)
+    if not pat:
+        return False
+    f = getattr(a, 'done_log', None) or (a.work[0] if a.work else None)
+    try:
+        with open(f, 'rb') as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - tail))
+            return re.search(pat, fh.read().decode(errors='replace'), re.M) is not None
+    except (OSError, TypeError):
+        return False
+
+
 class Watch:
     """the state machine, clock and actions injectable (the KAT drives it with a fake clock and fake actions)."""
 
@@ -146,10 +171,13 @@ class Watch:
         self.a, self.clock, self.act = a, clock, act or Actions(a)
         self.sig, self.moved, self.restarts = None, clock(), []
         self.t0, self.seen = clock(), False
+        self.base, self.ever_moved, self.first_pid_t, self.mis_logged, self.mis_pids = None, False, None, False, set()
 
     def step(self):
         a, now = self.a, self.clock()
         if a.done and Path(a.done).exists():
+            return 'DONE'
+        if done_by_pattern(a):
             return 'DONE'
         for f in getattr(a, 'stop', None) or []:              # r30 B257: a declared final exit is never relaunched
             if Path(f).exists():
@@ -160,6 +188,20 @@ class Watch:
             self.sig, self.moved = sig, now
         pids = self.act.pids()
         self.seen = self.seen or bool(pids)
+        # R36b fix: the memory bound is read BEFORE the wiring check and wins over it: a mis-wired watch must not leave a
+        # memory runaway unbounded (OVERMEM, OVERMEM, then MISWIRED forever with no stop was the R36b defect)
+        over = None
+        if pids and getattr(a, 'rss_mb', 0) and hasattr(self.act, 'rss'):     # r34 (INF-H13)
+            mb = self.act.rss(pids)
+            if mb > a.rss_mb:
+                over = f'{mb:g} MB > --rss-mb {a.rss_mb:g}'
+        mis = self.miswired(now, pids, sig)
+        if mis and not over:
+            if not self.mis_logged:
+                self.act.log(f'MISWIRED: {mis} (the watch is wired to a file the job does not write; no stop, no relaunch '
+                             'while this holds; fix --work, timeoutledger M13)')
+                self.mis_logged = True
+            return 'MISWIRED'
         # R34 (2026-11-22, the mainnet eager-anchor epoch; the B12 watcher before it): an alert-only watcher
         # (--max-restarts 0) started a moment before its job read "no process" as STUCK DEAD at its first step and exited,
         # so the job ran unwatched. A job this watcher has never seen gets --start-grace-s to appear
@@ -169,11 +211,6 @@ class Watch:
             self.act.log(f'STUCK NOT STARTED: no process matching {getattr(a, "match", "")!r} within --start-grace-s of the watcher start '
                          '(an alert-only watcher never launches; start the job)')
             return 'STUCK'
-        over = None
-        if pids and getattr(a, 'rss_mb', 0) and hasattr(self.act, 'rss'):     # r34 (INF-H13)
-            mb = self.act.rss(pids)
-            if mb > a.rss_mb:
-                over = f'{mb:g} MB > --rss-mb {a.rss_mb:g}'
         if pids and now - self.moved < a.stall_s and not over:
             return 'RUNNING'
         state = 'OVERMEM' if over else 'STALLED' if pids else 'DEAD'
@@ -192,8 +229,42 @@ class Watch:
         self.act.launch()
         self.restarts.append(now)
         self.moved, self.sig = now, None
+        self.first_pid_t, self.base, self.ever_moved, self.mis_logged = None, None, False, False   # R36b: a new instance
         self.act.log(f'{state}: relaunched ({len(self.restarts)} in the last hour)')
         return state
+
+
+    def miswired(self, now, pids, sig):
+        """R36b (WATCH_MISWIRED): a reason string when the job is alive but its --work wiring never showed work, else ''.
+        Absent files are reported after early_s(stall_s); existing files (and counters) that never moved since the job
+        was first seen, after the full stall_s. R36b fix: the judgement is per job INSTANCE: a relaunch, or a pid set
+        that shares no pid with the one first seen, restarts the baseline (before, one movement of the first instance
+        disabled MISWIRED for every later one). Called after the --rss-mb check: OVERMEM wins over MISWIRED."""
+        a = self.a
+        if not pids:                                # R36b H1: the job is gone: whatever appears next is a NEW instance
+            self.first_pid_t, self.base, self.ever_moved, self.mis_logged = None, None, False, False
+            return ''
+        if self.first_pid_t is not None and not set(pids) & self.mis_pids:
+            self.first_pid_t, self.ever_moved, self.mis_logged = None, False, False   # another instance: judge it afresh
+        if self.first_pid_t is None:
+            self.first_pid_t, self.base, self.mis_pids = now, list(sig), set(pids)
+        elif sig != self.base:
+            self.ever_moved = True
+        if self.ever_moved or not a.work:
+            self.mis_logged = False
+            return ''
+        alive_s = now - self.first_pid_t
+        files = sig[len(sig) - len(a.work):]
+        if all(f is None for f in files) and alive_s >= early_s(a.stall_s):
+            return f'--work {len(a.work)} file(s) absent {alive_s:g} s after the job was first seen (pid alive)'
+        if alive_s >= a.stall_s:
+            return f'--work and --counter never moved in {alive_s:g} s since the job was first seen (pid alive)'
+        return ''
+
+
+def early_s(stall_s):
+    """R36b: how long an alive job may run before absent --work files are reported MISWIRED."""
+    return min(stall_s / 4.0, 300.0)
 
 
 class Actions:
@@ -275,6 +346,9 @@ def parse(argv):
     p.add_argument('--counter', action='append', default=[])
     p.add_argument('--work', action='append', default=[])
     p.add_argument('--done')
+    p.add_argument('--done-pattern', help='R36 (timeoutledger M6): a regex; the job is DONE once it matches the tail of '
+                   '--done-log (default the first --work file), e.g. "done +END" for the pipeline')
+    p.add_argument('--done-log')
     p.add_argument('--stop', action='append', default=[], help='r30 B257: a marker file whose presence means the job '
                    'ended on purpose (final, never relaunched); repeatable')
     p.add_argument('--stall-s', type=float, default=900)

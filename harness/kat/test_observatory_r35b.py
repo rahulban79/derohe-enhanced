@@ -210,7 +210,7 @@ def tr2(m):
 
 def snap(method, cov, exists):
     return {'method': method, 'total': {'risk': len(exists), 'risk_covered': len(cov)},
-            'packages': {'blockchain': {'risk': 35, 'risk_covered': 10}},
+            'packages': {'blockchain': {'risk': 35, 'risk_covered': 20}},   # R36 B385: the target is gated (>= 20)
             'facts': [f'coverage risk-function {f} covered={1 if f in cov else 0}' for f in sorted(exists)]}
 
 
@@ -224,7 +224,7 @@ def cv1(m):
     s_same = s + [('s3', snap('B', set(), ex))]
     r_same = m.g16(s_same, {'carry': [{'function': 'a.go::F1', 'reason': 'r'}, {'function': 'a.go::F2', 'reason': 'r'}]})
     ok = (not r_none[0] and r_none[2]['unlisted'] == ['a.go::F1'] and r_carry[0] and not r_noreason[0] and not r_stale[0]
-          and r_stale[2]['stale'] == ['a.go::F3'] and not r_same[0] and r_same[2]['lost_same'] == ['a.go::F2'] and 'R35 target >= 20' in r_carry[1])
+          and r_stale[2]['stale'] == ['a.go::F3'] and not r_same[0] and r_same[2]['lost_same'] == ['a.go::F2'] and 'target >= 20, gated' in r_carry[1])
     return ok, f'none {r_none[0]} carry {r_carry[0]} noreason {r_noreason[0]} stale {r_stale[0]} same {r_same[0]} · {r_carry[1][-90:]}'
 
 

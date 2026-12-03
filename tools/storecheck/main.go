@@ -73,13 +73,16 @@ type report struct {
 }
 
 // apply_tip_slack moves block_missing problems among the newest slack topo records to TipRace (see --tip-slack). Pure.
+// R36 B344: a tx_missing of a block among those records is the same race (cp copied that tx's bltx_store/xx/yy
+// directory before derod wrote the file; the 2026-11-28 node-1 clone: the one tx_missing at topo 7,966,157 exists in
+// the live store with mtime 11:13Z, the copy started 10:29Z), so it moves too; every other kind stays a problem.
 func apply_tip_slack(rep *report, slack int64) {
 	if slack <= 0 {
 		return
 	}
 	keep := rep.Problems[:0]
 	for _, p := range rep.Problems {
-		if p.Kind == "block_missing" && p.Topo >= rep.Records-slack {
+		if (p.Kind == "block_missing" || p.Kind == "tx_missing") && p.Topo >= rep.Records-slack {
 			rep.TipRace = append(rep.TipRace, p)
 			continue
 		}

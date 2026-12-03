@@ -365,6 +365,47 @@ P2P_SIZE_RX = re.compile(r'len\(\s*\w+(?:\.\w+)*\s*\)\s*>=?\s*\w+|\b\w+_within_b
 P2P_RATE_RX = re.compile(r'\blimiter\b|\.Allow\(|\bclip_inv\w*\(|_allowed\(|budget|_RATE\b|_INTERVAL\b')
 P2P_CONC_REG_RX = re.compile(r'\b(?:heavy|light)\(')
 P2P_CONC_BODY_RX = re.compile(r'\bacquire_\w+\(|\bsemaphore\b')
+# r36 (B351): the fourth column, work per message: the full-table scans one message of this handler triggers, found in
+# the handler body or in the package functions it calls (P2P_WORK_DEPTH levels). A scan of the peer table, the connection
+# pool or the grey census is O(table) per message; none is O(1). Report column: it raises no finding by itself.
+P2P_SCAN_RX = re.compile(r'\bfor\b[^\n]*\brange\s+(?:peer_map|connection_map|client_connections)\b|'
+                         r'\b(?:connection_map|client_connections)\.Range\(|\bclean_up\(\)|\bgrey_census_locked\(\)')
+P2P_WORK_DEPTH = 3  # call levels below the handler body
+P2P_CALL_RX = re.compile(r'(?:\bc\.|\bconnection\.|(?<![.\w]))([a-zA-Z_]\w*)\(')
+
+
+def _p2p_work(tree, pfiles, mf, mfn, depth=P2P_WORK_DEPTH):
+    """[(at, text)] full-table scan sites reachable from one message: the handler body, then the package functions and
+    Connection methods it calls, breadth-first to `depth` call levels (deduplicated). A site behind a per-connection
+    token (the 60 s PeerList token) still counts: the column says what one message CAN cost. Pure over the tree."""
+    if not mfn:
+        return []
+    index = {}
+    for f in pfiles:
+        for fn in tree.funcs(f):
+            if fn['recv'] in (None, 'Connection'):
+                index.setdefault(fn['name'], (f, fn))
+    out, seen, visited = [], set(), {mfn['name']}
+    level = [(mf, mfn)]
+    for _ in range(depth + 1):
+        nxt = []
+        for f, fn in level:
+            lines = body(tree.lines(f), fn)
+            for j, bl in enumerate(lines):
+                cl = code_only(bl)
+                if P2P_SCAN_RX.search(cl):
+                    at = f"{f}:{fn['start'] + j}"
+                    if at not in seen:
+                        seen.add(at)
+                        out.append((at, bl.strip()[:100]))
+                if j == 0:
+                    continue
+                for name in P2P_CALL_RX.findall(cl):
+                    if name in index and name not in visited:
+                        visited.add(name)
+                        nxt.append(index[name])
+        level = nxt
+    return out
 
 
 def _handler_def(tree, files, fname):
@@ -524,6 +565,8 @@ def detect_budget_census(tree, ctx):
                 for col, rx in (('size', P2P_SIZE_RX), ('rate', P2P_RATE_RX), ('concurrency', P2P_CONC_BODY_RX)):
                     if rx.search(cl) and len(cols[col]) < 3:
                         cols[col].append(at)
+        work = _p2p_work(tree, pfiles, mf, mfn)  # r36 (B351): the work-per-message column
+        cols['work'] = [at for at, _ in work][:6]
         state = 'budgeted' if ev else 'no-budget'
         argt = re.search(r'args\s+(\w+)', l)
         fixed = bool(argt) and argt.group(1) == 'Dummy'
@@ -531,7 +574,8 @@ def detect_budget_census(tree, ctx):
             cols['size'].append('fixed-size Dummy argument')
         census.append({'surface': 'p2p', 'method': msg, 'args': argt.group(1) if argt else None, 'at': f"{mf}:{mfn['start']}" if mfn else f'{pc}:{i + 1}',
                        'evidence': ev, 'state': state, 'size': cols['size'], 'rate': cols['rate'],
-                       'concurrency': cols['concurrency']})
+                       'concurrency': cols['concurrency'], 'work': cols['work'],
+                       'work_per_message': f"O(table) x {len(work)}" if work else 'O(1)'})
         if state == 'budgeted' and not cols['concurrency']:
             af, al = (mf, mfn['start']) if mfn else (pc, i + 1)
             findings.append(finding(det, tree, af, al, 'p2p-no-concurrency-cap', 'medium',
@@ -548,6 +592,7 @@ def detect_budget_census(tree, ctx):
     inputs = {'derod_rpc_methods': len(methods), 'wallet_rpc_handlers': len(wseen),
               'p2p_handlers': sum(1 for c in census if c['surface'] == 'p2p'),
               'p2p_uncapped_concurrency': sum(1 for c in census if c['surface'] == 'p2p' and not c.get('concurrency')),
+              'p2p_table_scan_handlers': sum(1 for c in census if c['surface'] == 'p2p' and c.get('work')),
               'weights': len(weights), 'param_bounds': len(bounds)}
     rules = ['derod RPC: a method is budgeted by a per-method weight (remote_method_cost / foreign_method_cost), a '
              'param_bounds.go case, or an in-handler bound (BOUND_RX); a method whose params have no slice/map/range field '
@@ -555,7 +600,9 @@ def detect_budget_census(tree, ctx):
              'a finding at its handler', 'wallet RPC: the same, with no generic bucket (no limiter in walletapi/rpcserver)',
              'P2P: a handler registered through heavy(...) or whose body has a budget/cap token (P2P_BUDGET_RX) is budgeted',
              'P2P v2 (r35): columns size / rate / concurrency per handler; a budgeted handler with no concurrency cap '
-             '(heavy/light registration or a slot acquire in its body) is a p2p-no-concurrency-cap finding']
+             '(heavy/light registration or a slot acquire in its body) is a p2p-no-concurrency-cap finding',
+             'P2P r36 (B351): column work per message = the full-table scans (peer table, connection pool, grey census) '
+             'in the handler body or the package functions it calls (3 levels); O(1) when none; report-only']
     return census, findings, inputs, rules
 
 
@@ -697,6 +744,42 @@ DISCARD1_RX = re.compile(r'^\s*_\s*=\s*(.+)$')
 DISCARDN_RX = re.compile(r'^\s*((?:[\w.\[\]*]+|_)\s*,\s*)+_\s*:?=\s*(.+)$')
 QCALL_RX = re.compile(r'^((?:[\w]+(?:\([^()]*\))?\.)*)(\w+)\s*\(')
 DECODE_SRC_RX = re.compile(r'^\s*(\w+)\s*,\s*\w+\s*:?=\s*(?:hex\.DecodeString|base64\.\w+\.DecodeString|io(?:util)?\.ReadAll)\(')
+# R36 B380 (R35-B45): implicit panics in a decoder: a constant-bound slice of the input (v[:N] / v[N:]) with no len(v)
+# check since v was last reassigned, and a shift by a count read from the input (Go yields 0 for a shift >= the width,
+# so an upper-bound check on the result does not bound the count). Class only.
+CONST_SLICE_RX = re.compile(r'\b(\w+)\[\s*(?:(\d+)\s*:\s*\]|(?:0\s*)?:\s*(\d+)\s*\])')
+BYTES_PARAM_RX = re.compile(r'(\w+)\s+\[\]byte\b')      # the decoder's input: its []byte parameters
+SHIFT_RX = re.compile(r'\b1\s*<<\s*(\w+)\b')
+INPUT_READ_RX = r'(?:ReadByte|ReadUvarint|Uvarint|ReadVarint|Varint)\('
+
+
+def slice_checked(code, lo, i, v, n):
+    """R36 B380: is v[..n..] on line i (0-based) covered by a len(v) check, or by a `n != copy(.., v..)` check, on an
+    earlier line of the function since v was last reassigned? Pure."""
+    for j in range(i, lo - 1, -1):
+        t = code[j] if j < len(code) else ''
+        if j < i and re.match(r'^\s*' + re.escape(v) + r'\s*=[^=]', t):
+            return False
+        if re.search(r'\blen\(\s*' + re.escape(v) + r'\s*\)', t):
+            return True
+        if j < i and re.search(r'\b' + n + r'\s*!=\s*copy\([^\n]*\b' + re.escape(v) + r'\b|copy\([^\n]*\b' + re.escape(v)
+                               + r'\b[^\n]*\)\s*!=\s*' + n + r'\b', t):
+            return True
+    return False
+
+
+def read_from_input(code, lo, i, x):
+    """R36 B380: was x assigned from an input read (ReadByte / ReadUvarint / Uvarint ...) earlier in the function,
+    with no comparison of x in between? Pure."""
+    for j in range(i - 1, lo - 1, -1):
+        t = code[j] if j < len(code) else ''
+        if re.search(r'\b' + re.escape(x) + r'\s*[<>]=?|[<>]=?\s*' + re.escape(x) + r'\b', t) and '<<' not in t:
+            return False
+        if re.search(r'\b' + re.escape(x) + r'\b[^=\n]*:?=[^=][^\n]*' + INPUT_READ_RX, t):
+            return True
+    return False
+
+
 PANIC_SCOPE = ('p2p/', 'block/', 'transaction/', 'cryptography/', 'cmd/derod/', 'rpc/', 'blockchain/', 'glue/', 'proof/',
                'walletapi/')
 
@@ -801,7 +884,9 @@ def detect_error_paths(tree, ctx):
     files = tree.go()
     idx = ErrIndex(tree)
     census, findings = [], []
-    counts = {'discard': 0, 'unchecked': 0, 'panic': 0, 'index': 0, 'benign_skipped': 0, 'unknown_callee_skipped': 0}
+    counts = {'discard': 0, 'unchecked': 0, 'panic': 0, 'index': 0, 'benign_skipped': 0, 'unknown_callee_skipped': 0,
+              'implicit_slice': 0, 'shift_wrap': 0}
+    panic_sites = []                # R36 B380: every explicit panic( site of a decoder, booked (findings stay one per func)
     for f in files:
         ls = tree.lines(f)
         code = code_only('\n'.join(ls)).split('\n')
@@ -844,6 +929,28 @@ def detect_error_paths(tree, ctx):
                     continue
                 if not f.startswith(PANIC_SCOPE):
                     continue
+                if DEC_NAME_RX.match(fn['name']):             # R36 B380: implicit panics, every site booked
+                    if re.search(r'\bpanic\(', s):
+                        panic_sites.append(f'{f}:{i + 1}')
+                    ins = set(BYTES_PARAM_RX.findall(fn['sig'].split(')', 1)[-1] if fn['recv'] else fn['sig']))
+                    for ms in CONST_SLICE_RX.finditer(s):
+                        v, n = ms.group(1), ms.group(2) or ms.group(3)
+                        if v in ins and n != '0' and not slice_checked(code, lo, i, v, n):
+                            counts['implicit_slice'] += 1
+                            findings.append(finding(det, tree, f, i + 1, 'implicit-panic', 'medium',
+                                                    f"decoder {(fn['recv'] + '.') if fn['recv'] else ''}{fn['name']} slices "
+                                                    f"{v} with the constant bound {n} and no len({v}) check since {v} was "
+                                                    f"last reassigned: a shorter input panics (callers must recover)",
+                                                    key=f"{fn['recv']}.{fn['name']}|{s.strip()}", func=fn['name']))
+                            break
+                    mw = SHIFT_RX.search(s)
+                    if mw and read_from_input(code, lo, i, mw.group(1)):
+                        counts['shift_wrap'] += 1
+                        findings.append(finding(det, tree, f, i + 1, 'shift-wrap', 'low',
+                                                f"decoder {(fn['recv'] + '.') if fn['recv'] else ''}{fn['name']} shifts by "
+                                                f"{mw.group(1)}, read from the input with no bound before the shift: a count "
+                                                f"at or above the width yields 0, which a bound on the result does not catch",
+                                                key=f"{fn['recv']}.{fn['name']}|{s.strip()}", func=fn['name']))
                 if DEC_NAME_RX.match(fn['name']) and re.search(r'\bpanic\(', s) and 'panic' not in seen_kind:
                     seen_kind.add('panic')
                     counts['panic'] += 1
@@ -867,6 +974,7 @@ def detect_error_paths(tree, ctx):
                             break
     inputs = {'go_files': len(files), 'error_returning_free': sum(1 for v in idx.free.values() if v),
               'error_returning_methods': sum(1 for v in idx.meth.values() if v), **counts}
+    census.append({'decoder_panic_sites': panic_sites})          # R36 B380
     rules = ['discarded-error: `_ = f(...)` or `a, _ := f(...)` where f returns an error: a qualified standard call in '
              'STD_QUAL, a json New(De|En)coder chain, a first-party free func of the package (or of an imported first-party '
              'package), or a method of the receiver / a local whose type the body names; an unresolvable callee is '
@@ -874,7 +982,10 @@ def detect_error_paths(tree, ctx):
              'never reported', 'unchecked-err: `err =` / `x, err :=` (not an if/for/switch init) whose value is not read: '
              'in its own block the next plain err assignment or a return without err comes first, or the function ends '
              'without a named err result (a read anywhere after it, also after leaving the block, counts)',
-             'panic-in-decoder: the first panic( in a decoder (DEC_NAME_RX) of the network scope', 'index-after-decode: a '
+             'panic-in-decoder: the first panic( in a decoder (DEC_NAME_RX) of the network scope (r36 B380: every panic( '
+             'site is booked in the census decoder_panic_sites)', 'implicit-panic (r36 B380): a constant-bound slice v[:N] / '
+             'v[N:] in a decoder with no len(v) or N != copy(.., v) check since v was last reassigned', 'shift-wrap (r36 '
+             'B380): 1 << x in a decoder with x read from the input (ReadByte / Uvarint) and not compared before the shift', 'index-after-decode: a '
              'slice from hex/base64 DecodeString or ReadAll indexed before any len() of it', 'vendor, testdata, _test.go '
              'and _-prefixed dirs excluded; the allow-list accepts a finding with a reason']
     return census, findings, inputs, rules
@@ -1354,6 +1465,11 @@ def detect_signal_coverage(tree, ctx):
 
 # ═════════════════════════════ 7. dvm-builtins (B287) ═════════════════════════════
 DVM_TABLE = 'dvm/dvm_functions.go'
+# R36 B346: output amplification: the builtin returns an encoding of its string input whose length is a fixed multiple of
+# the input's (hex x2, base64 x4/3, Repeat xN). Matched only when the encoder takes the input itself (`x.(string)`), so a
+# hash builtin that hex-encodes its fixed 32-byte digest is not one. Class only (the fix is consensus: D-21).
+DVM_AMPLIFY_RX = re.compile(r'\b(hex\.EncodeToString|base64\.\w+\.EncodeToString|strings\.Repeat)\(\s*(?:\[\]byte\(\s*)?\w+\.\(string\)')
+DVM_AMPLIFY_FACTOR = {'hex.EncodeToString': '2', 'strings.Repeat': 'N'}
 DVM_WORK_RX = re.compile(r'sha256\.|sha3\.|[Kk]eccak|hex\.(?:Encode|Decode)|(?<!len\()\[\]byte\(')   # work proportional to the input length (a copy too; len([]byte(s)) is not one)
 SC_PATHS = (('derod-rpc', 'cmd/derod/rpc/rpc_dero_getsc.go', 'GetSC', ('DERO.GetSC', 'getsc')),
             ('derod-rpc', 'cmd/derod/rpc/rpc_dero_estimategas.go', 'GetGasEstimate', ('DERO.GetGasEstimate', 'getgasestimate')),
@@ -1404,12 +1520,21 @@ def detect_dvm_builtins(tree, ctx):
         takes_string = bool(re.search(r'\.\(string\)', b))
         grows = takes_string and bool(DVM_WORK_RX.search(hb))
         size_bound = bool(re.search(r'len\((?!expr\.Args)[^)]*\)\)?\s*(?:[<>]=?|!=)\s*\w+|_MAX\b|MAX_\w+', b))
+        amp = DVM_AMPLIFY_RX.search(b) if takes_string else None
         rx = re.compile(r'(?i)\b' + re.escape(name) + r'\s*\(|\b' + re.escape(impl) + r'\b')
         pin = next((f for f, t in tests + kats if rx.search(t)), None)
         census.append({'builtin': name, 'at': f'{DVM_TABLE}:{i + 1}', 'impl': f"{f_impl}:{fn['start']}" if fn else None,
                        'compute_cost': cost, 'storage_cost': scost, 'flat_cost': True, 'argcount_checked': argc,
                        'types_checked': typed, 'takes_string': takes_string, 'work_grows_with_input': grows,
-                       'size_bound': size_bound, 'panic_recovered_at': recover, 'pinned_by': pin})
+                       'size_bound': size_bound, 'amplification': bool(amp), 'panic_recovered_at': recover, 'pinned_by': pin})
+        if amp and not size_bound:
+            fx = DVM_AMPLIFY_FACTOR.get(amp.group(1), '4/3')
+            aln = next((fn['start'] + j for j, bl in enumerate(body(tree.lines(f_impl), fn)) if DVM_AMPLIFY_RX.search(code_only(bl))),
+                       fn['start'])     # the encoding line itself
+            findings.append(finding(det, tree, f_impl, aln, 'amplification', 'medium',
+                                    f"DVM builtin {name} returns {amp.group(1)} of its string input (output x{fx} the "
+                                    f"input) with no size bound in {impl}: output amplification past the string caps; "
+                                    f"class only, disclosure (consensus, D-21; B346)", key=name, builtin=name))
         if grows and not size_bound:
             findings.append(finding(det, tree, DVM_TABLE, i + 1, 'disclosure-style', 'low',
                                     f"DVM builtin {name} charges a flat {cost} gas whatever its string input's length while "
@@ -1454,7 +1579,9 @@ def detect_dvm_builtins(tree, ctx):
               'sc_paths': len(SC_PATHS), 'recover_at': recover}
     rules = ['builtin: a func_table row of dvm/dvm_functions.go; its gas is ComputeCost (flat: no builtin scales gas by input)',
              'disclosure-style: a builtin that takes a string and whose impl does length-proportional work (DVM_WORK_RX) '
-             'with no size bound: reported, never changed (D-21)', 'builtin-unchecked-input: no checkargscount, or a '
+             'with no size bound: reported, never changed (D-21)', 'amplification (r36 B346): a builtin whose output is an '
+             'encoding of its string input (DVM_AMPLIFY_RX: a fixed multiple of the input length) with no size bound',
+             'builtin-unchecked-input: no checkargscount, or a '
              '.(string)/.(uint64) assertion without a prior `_, ok :=` check', 'builtin-untested: no dvm/ or blockchain/ '
              '_test.go and no harness KAT names it (SC call or impl name)', 'SC path: a per-method weight, a param_bounds '
              'entry, or an SC_BUDGET_RX line in the handler']

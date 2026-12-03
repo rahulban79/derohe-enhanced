@@ -69,6 +69,10 @@ type Report struct {
 	EmptyByTruncation int                 `json:"empty_by_truncation"` // of those, source lines with text after the number
 	HexCalls          int                 `json:"hex_calls"`
 	HexChains         []string            `json:"hex_chains,omitempty"` // "Function: line N HEX of a HEX-derived value"
+	HashWork          []string            `json:"hash_work,omitempty"`  // r36 B10/B306: flat-gas linear builtin on a grown String, repeated line
+	HashParams        []ParamSite         `json:"-"`                    // r36: the same fed by an entrypoint parameter (ParamHazards)
+	MinMax            []string            `json:"min_max,omitempty"`    // r36 B292: MIN / MAX with a String second argument
+	Private           bool                `json:"private,omitempty"`    // r36: the contract has InitializePrivate (the install's entrypoint)
 	Calls             map[string][]string `json:"-"`                    // function -> user functions it calls (ForEntry)
 }
 
@@ -97,6 +101,7 @@ func (r Report) ForEntry(entry string) Report {
 		return
 	}
 	r.S1, r.HexChains = keep(r.S1), keep(r.HexChains)
+	r.HashWork, r.MinMax = keep(r.HashWork), keep(r.MinMax) // r36
 	return r
 }
 
@@ -107,6 +112,12 @@ func (r Report) Hazards() (out []string) {
 	}
 	if len(r.HexChains) > 0 {
 		out = append(out, "hexchain")
+	}
+	if len(r.HashWork) > 0 { // r36 B10/B306
+		out = append(out, "hashwork")
+	}
+	if len(r.MinMax) > 0 { // r36 B292
+		out = append(out, "minmaxarg")
 	}
 	return
 }
@@ -687,6 +698,8 @@ func Analyze(code string) (r Report) {
 	}
 	r.S1 = JumpHazards(sc)
 	r.HexChains, r.HexCalls = HexChains(sc)
+	r.HashWork, r.HashParams, r.MinMax = GasHazards(sc) // r36 B10/B306/B292
+	_, r.Private = sc.Functions["InitializePrivate"]
 	r.Calls = map[string][]string{}
 	for fn, f := range sc.Functions {
 		for _, n := range f.LineNumbers {
@@ -722,6 +735,9 @@ var (
 	// `scid := txhash`) starts with 0x3a (':') can never commit its data tree (graviton check_tree_name refuses a tree
 	// name that starts with ':'); consensus still mines it and the sender loses the fee for a contract that is absent.
 	m_refused_c = metrics.Set.GetOrCreateCounter(`mempool_sc_hazard_refused_total{class="colonscid"}`)
+	// r36 (rft B10/B306, B292; CL-DVM-GAS): r36_gas_screen.go
+	m_refused_w = metrics.Set.GetOrCreateCounter(`mempool_sc_hazard_refused_total{class="hashwork"}`)
+	m_refused_m = metrics.Set.GetOrCreateCounter(`mempool_sc_hazard_refused_total{class="minmaxarg"}`)
 )
 
 // Attach turns the screen on; l reads installed code for SC_CALL screening (nil: calls are not screened, installs
@@ -780,6 +796,12 @@ func Refusal(kind string, r Report) error {
 	case "hexchain":
 		m_refused_h.Inc()
 		site = r.HexChains[0]
+	case "hashwork":
+		m_refused_w.Inc()
+		site = r.HashWork[0]
+	case "minmaxarg":
+		m_refused_m.Inc()
+		site = r.MinMax[0]
 	}
 	return fmt.Errorf("%w: %s %s: %s", ErrHazard, kind, h[0], site)
 }
@@ -814,7 +836,9 @@ func Screen(tx *transaction.Transaction) (err error) {
 			return nil
 		}
 		m_screened.Inc()
-		if err := Refusal("install", analyzeCached(tx.SCDATA.Value(rpc.SCCODE, rpc.DataString).(string))); err != nil {
+		r := analyzeCached(tx.SCDATA.Value(rpc.SCCODE, rpc.DataString).(string))
+		r = r.WithArgs(initEntry(r), tx.SCDATA) // r36: Initialize's parameters come from the install's SCDATA
+		if err := Refusal("install", r); err != nil {
 			return err
 		}
 		return ColonSCID(tx.GetHash()) // r36 B396: after the hazard classes, so their counters keep their meaning
@@ -831,6 +855,9 @@ func Screen(tx *transaction.Transaction) (err error) {
 			return nil
 		}
 		m_screened.Inc()
+		if extra := analyzeCached(code).ParamHazards(entry, tx.SCDATA); len(extra) > 0 { // r36 B10/B306: argument sizes
+			return Refusal("call", Report{HashWork: extra})
+		}
 		return Refusal("call", analyzeCached(code).ForEntry(entry))
 	}
 	return nil

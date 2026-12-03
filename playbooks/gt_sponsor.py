@@ -422,6 +422,7 @@ def _cmd_run(a):
     c, _, _, _ = checks(plan, r8)
     if not all(v for k, v in c.items() if k != 'tip_ratio'):
         print('refused: a plan check failed ' + json.dumps(c)); return 3
+    gtlib.preflight_equivalent('sponsor', a.network, extra={'plan_sha': plan_sha(text)})   # R36 GT-B136: a fresh sim pre-flight of THIS plan
     ns = argparse.Namespace(network=a.network, run_id=a.run_id or f'r34-sponsor-{a.network}', wallets=a.wallets, fast=False,
                             mainnet_confirm=a.mainnet_confirm, plan=None, fast_confirm=False)
     cyc = gt_cycle.Cycle(ns)

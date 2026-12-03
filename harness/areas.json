@@ -10,7 +10,7 @@
    "anchor": {
     "file": "artifacts/src/gen_ledger.py",
     "quote": "('pipeline_20261029T094741', 'PASS: 93 new tests",
-    "line": 719
+    "line": 723
    },
    "ownership": {
     "chainperf": {
@@ -290,7 +290,7 @@
    "anchor": {
     "file": "artifacts/src/gen_ledger.py",
     "quote": "('pipeline_20261030T043422', 'new tests 116",
-    "line": 846
+    "line": 850
    },
    "ownership": {
     "chainperf": {
@@ -4401,7 +4401,7 @@
    "anchor": {
     "file": "harness/round.json",
     "quote": "\"evidence\": \"R32 opened 2026-11-15 by the R32 coordinator from 5f69b055",
-    "line": 241
+    "line": 242
    },
    "pinned_why": "r32 (delegated to artifacts/dero-game-theory-rft.md, parent D-37): measured 2026-11-15 (full pipeline_20261115T141331, project pipeline_20261115T124651)",
    "ownership": {
@@ -4842,7 +4842,7 @@
    "anchor": {
     "file": "harness/round.json",
     "quote": "\"evidence\": \"R32a opened 2026-11-15 by the main session from d20e95f0",
-    "line": 263
+    "line": 264
    },
    "pinned_why": "r32a (the user's R32-a path, child rft D-GT-11..16): measured 2026-11-16 (full pipeline_20261116T155640, installed +22102026.r32a, live 21:04:32)",
    "ownership": {
@@ -5283,7 +5283,7 @@
    "anchor": {
     "file": "harness/round.json",
     "quote": "\"evidence\": \"R33 opened 2026-11-17 05:25 by the main session from dbbcf0e4",
-    "line": 285
+    "line": 287
    },
    "pinned_why": "r33 (the user's R33 objectives, child rft only D-GT-18; opened 2026-11-17 from dbbcf0e4): measured 2026-11-18 (full pipeline_20261118T025648 Go stages PASS, go mutations 1763/1763; project-only run closes it, D-GT-32; the installed +22102026.r32a build stays)",
    "ownership": {
@@ -6278,7 +6278,7 @@
    "anchor": {
     "file": "harness/round.json",
     "quote": "\"evidence\": \"R35 OVERHAUL (the user 2026-11-25, parent rft §2.31): res",
-    "line": 332
+    "line": 333
    },
    "pinned_why": "r35 (the user's R35 overhaul, parent §2.31: resume the broad tracks parked since R31 and R34's game-theory track; miner paused; current since the plan, D-42 / D-GT-86): planned; build +22102026.r34; ownership carried from r34 unchanged",
    "ownership": {
@@ -6832,7 +6832,7 @@
    "anchor": {
     "file": "harness/round.json",
     "quote": "\"evidence\": \"Opened 2026-11-27 after the R35 publish (public f351bd8, pushed by ",
-    "line": 354
+    "line": 363
    },
    "pinned_why": "r36 (opened 2026-11-27 after the R35 publish, parent D-55 / child D-GT-90: the user's budget and three approved mainnet steps, the carried rows D-49 / D-GT-89; miner paused): in progress; build +22102026.r35; ownership carried from r35 unchanged",
    "ownership": {
@@ -7399,7 +7399,8 @@
     "harness/intel/area_intel.py",
     "harness/miners/mine_areas.py",
     "harness/kit/stateguard.py",
-    "harness/kit/gitporcelain.py"
+    "harness/kit/gitporcelain.py",
+    "harness/kit/launchjob.py"
    ],
    "metrics": [
     {
@@ -7541,6 +7542,8 @@
     "harness/kat/test_guard_constructs_r34.py",
     "harness/kat/test_stepbudget_r29.py",
     "harness/kat/test_liveness_kits_r29.py",
+    "harness/kat/test_timeoutledger_r36.py",
+    "harness/kat/test_regen_same_height_r36.py",
     "harness/kat/test_liveness_lint_r29.py",
     "harness/kat/test_pipeline_hang_r29.py",
     "harness/kat/test_stallwatch_r29.py",
@@ -7567,7 +7570,15 @@
     "harness/kat/test_gomut_r35a.py",
     "harness/kat/test_full_suites_r35a.py",
     "harness/kat/test_w2_merge_r35e.py",
-    "harness/kat/test_gomut_portlock_r35f.py"
+    "harness/kat/test_gomut_portlock_r35f.py",
+    "harness/kat/test_restart_cert_storecheck_r36a.py",
+    "harness/kat/test_timeouts_r36b.py",
+    "harness/kat/test_timeouts_r36c.py",
+    "harness/kat/test_gomut_tmpdir_r36.py",
+    "harness/kat/test_gomut_race_retry_r36.py",
+    "harness/kat/test_kat_serial_writers_r36.py",
+    "harness/kat/test_timeouts_r36d.py",
+    "harness/kat/test_timeouts_r36e.py"
    ],
    "gates": [
     "G3",
@@ -7659,7 +7670,6 @@
     "B325",
     "B328",
     "B329",
-    "B330",
     "B332",
     "B333",
     "B335",
@@ -7677,7 +7687,19 @@
     "B392",
     "B393",
     "B394",
-    "B395"
+    "B395",
+    "B420",
+    "B426",
+    "B427",
+    "B428",
+    "B429",
+    "B430",
+    "B431",
+    "B432",
+    "B433",
+    "B434",
+    "B435",
+    "B436"
    ],
    "history": {
     "r24": {
@@ -8858,7 +8880,7 @@
       "anchor": {
        "file": "artifacts/dero-rft.md",
        "quote": "pass 4,800/4,800 probes",
-       "line": 2457
+       "line": 2550
       },
       "display": "4,800/4,800",
       "note": "B28 as written after R23c (verify-p2psec)"
@@ -9367,7 +9389,11 @@
      "source": {
       "kind": "prom",
       "name": "sc_revert_total",
-      "sum_labels": true
+      "sum_labels": true,
+      "needs_event": {
+       "name": "sc_invoke_total",
+       "what": "an SC invoke"
+      }
      }
     },
     {
@@ -9378,7 +9404,11 @@
      "noise_rel": 0.0,
      "source": {
       "kind": "prom",
-      "name": "sc_out_of_gas_total"
+      "name": "sc_out_of_gas_total",
+      "needs_event": {
+       "name": "sc_invoke_total",
+       "what": "an SC invoke"
+      }
      }
     },
     {
@@ -9411,7 +9441,8 @@
    "kat_files": [
     "harness/kat/test_dvm_rnd_crossimpl_r28.py",
     "harness/kat/test_dvm_area_r31.py",
-    "harness/kat/test_dvm_rb_gate_r35a.py"
+    "harness/kat/test_dvm_rb_gate_r35a.py",
+    "harness/kat/test_dvm_amplify_r36a.py"
    ],
    "gates": [],
    "gomut_prefixes": [
@@ -9437,7 +9468,11 @@
     "B306",
     "B307",
     "B311",
-    "B348"
+    "B348",
+    "B396",
+    "B397",
+    "B413",
+    "B416"
    ],
    "history": {
     "r31": {
@@ -9562,13 +9597,18 @@
    "metrics": [
     {
      "id": "emission_alerts",
-     "what": "emission auditor alerts on the live node",
+     "what": "emission auditor alerts on the live node (r36 B339: rendered \"alerts A of N audited\" with N = dero_emission_audit_blocks_total summed over verdict; no N, no reading)",
      "unit": "alerts",
      "better": "lower",
      "noise_rel": 0.0,
      "source": {
       "kind": "prom",
-      "name": "dero_emission_audit_alerts_total"
+      "name": "dero_emission_audit_alerts_total",
+      "of": {
+       "name": "dero_emission_audit_blocks_total",
+       "label": "alerts",
+       "what": "audited"
+      }
      },
      "alert_if": {
       "op": ">",
@@ -9634,6 +9674,48 @@
      "noise_rel": 0.0,
      "source": {
       "kind": "manual"
+     }
+    },
+    {
+     "id": "emission_verified_heights",
+     "what": "live dero_emission_audit_verified_heights: heights whose coinbase the auditor proved to land exactly (r36 B339)",
+     "unit": "heights",
+     "better": "none",
+     "noise_rel": 0.0,
+     "source": {
+      "kind": "prom",
+      "name": "dero_emission_audit_verified_heights"
+     }
+    },
+    {
+     "id": "emission_audit_errors",
+     "what": "live dero_emission_audit_errors_total: auditor read errors (r36 B339; any error is an alert)",
+     "unit": "errors",
+     "better": "lower",
+     "noise_rel": 0.0,
+     "source": {
+      "kind": "prom",
+      "name": "dero_emission_audit_errors_total",
+      "needs_event": {
+       "name": "dero_emission_audit_blocks_total",
+       "what": "an audited block"
+      }
+     },
+     "alert_if": {
+      "op": ">",
+      "value": 0
+     }
+    },
+    {
+     "id": "emission_blocks_audited",
+     "what": "live dero_emission_audit_blocks_total summed over verdict: the denominator of emission_alerts (r36 B339)",
+     "unit": "blocks",
+     "better": "none",
+     "noise_rel": 0.0,
+     "source": {
+      "kind": "prom",
+      "name": "dero_emission_audit_blocks_total",
+      "sum_labels": true
      }
     }
    ],
@@ -10665,6 +10747,19 @@
      "source": {
       "kind": "manual"
      }
+    },
+    {
+     "id": "tx_pool_refused",
+     "what": "live tx_pool_refused_total summed over its 11 reason labels (r31 B285 / r36 B304: the family had no tracked reading; a refusal counts another party's tx, so a move is a network observation)",
+     "unit": "txs",
+     "better": "none",
+     "noise_rel": 0.0,
+     "class": "network",
+     "source": {
+      "kind": "prom",
+      "name": "tx_pool_refused_total",
+      "sum_labels": true
+     }
     }
    ],
    "kat_files": [
@@ -11028,7 +11123,8 @@
     }
    ],
    "kat_files": [
-    "harness/kat/test_area_fixes_r31.py"
+    "harness/kat/test_area_fixes_r31.py",
+    "harness/kat/test_dead_pkg_r36a.py"
    ],
    "gates": [],
    "gomut_prefixes": [
@@ -11321,7 +11417,8 @@
     "walletapi/xswd/",
     "rpc/",
     "cmd/derod/rpc/rpc_dero_gettransactions.go",
-    "cmd/derod/rpc/rpc_dero_getsc.go"
+    "cmd/derod/rpc/rpc_dero_getsc.go",
+    "glue/strictparams/"
    ],
    "metrics": [
     {
@@ -11389,7 +11486,10 @@
    ],
    "kat_files": [
     "harness/kat/test_area_fixes_r31.py",
-    "harness/kat/test_rpc_methods_doc_r35d.py"
+    "harness/kat/test_rpc_methods_doc_r35d.py",
+    "harness/kat/test_webwallet_wasm_r36.py",
+    "harness/kat/test_gt_registration_lag_r36.py",
+    "harness/kat/test_budget_census_work_r36.py"
    ],
    "gates": [],
    "gomut_prefixes": [
@@ -11899,7 +11999,11 @@
     "B351",
     "B353",
     "B354",
-    "B368"
+    "B368",
+    "B330",
+    "B369",
+    "B363",
+    "B417"
    ],
    "history": {
     "r23c": {
@@ -12514,7 +12618,8 @@
     }
    ],
    "kat_files": [
-    "harness/kat/test_area_fixes_r31.py"
+    "harness/kat/test_area_fixes_r31.py",
+    "harness/kat/test_wallet_guard_r36.py"
    ],
    "gates": [],
    "gomut_prefixes": [
@@ -12532,7 +12637,9 @@
     "B301",
     "B302",
     "B361",
-    "B362"
+    "B362",
+    "B418",
+    "B419"
    ],
    "history": {
     "r22": {
@@ -13208,7 +13315,9 @@
     "harness/kat/test_detectors_r31.py",
     "harness/kat/test_signal_coverage_r31.py",
     "harness/kat/test_metrics_emission_r35a.py",
-    "harness/kat/test_recover_census_r35d.py"
+    "harness/kat/test_recover_census_r35d.py",
+    "harness/kat/test_area_pending_scan_r36a.py",
+    "harness/kat/test_detectors_implicit_r36a.py"
    ],
    "gates": [
     "G9",
@@ -13731,7 +13840,8 @@
     "harness/kat/test_pdfsync_r33.py",
     "harness/kat/test_src_arch_page_r33.py",
     "harness/kat/test_backlog_truth_r35a.py",
-    "harness/kat/test_round_rows_r35a.py"
+    "harness/kat/test_round_rows_r35a.py",
+    "harness/kat/test_help_truth_r36a.py"
    ],
    "gates": [
     "G1",
@@ -13769,7 +13879,6 @@
     "B264",
     "B331",
     "B338",
-    "B369",
     "B381"
    ],
    "history": {
@@ -14540,7 +14649,10 @@
     "B113",
     "B179",
     "B187",
-    "B190"
+    "B190",
+    "B398",
+    "B399",
+    "B248"
    ],
    "history": {
     "r22": {
@@ -14924,7 +15036,7 @@
    "paused_why": {
     "file": "artifacts/dero-rft.md",
     "quote": "**State: PAUSED from Round 31 (the user, 2026-11-12, §2.25; 2026-11-13: keep it off for all of R31",
-    "line": 145
+    "line": 151
    },
    "code_paths": [
     "cmd/dero-miner/",
@@ -15635,7 +15747,12 @@
     "harness/kat/test_difficulty_crossimpl_r27.py",
     "harness/kat/test_node_r30.py",
     "harness/kat/test_observatory_r35a.py",
-    "harness/kat/test_emission_auditor_d21_r35w.py"
+    "harness/kat/test_emission_auditor_d21_r35w.py",
+    "harness/kat/test_consensus_trend_r36.py",
+    "harness/kat/test_consensus_cadence_r36a.py",
+    "harness/kat/test_registration_kpi_r36a.py",
+    "harness/kat/test_hf4_gate_r36a.py",
+    "harness/kat/test_every_defer_r36.py"
    ],
    "gates": [
     "G26"
@@ -15659,7 +15776,18 @@
     "B336",
     "B341",
     "B367",
-    "B385"
+    "B385",
+    "B405",
+    "B407",
+    "B408",
+    "B409",
+    "B410",
+    "B411",
+    "B412",
+    "B414",
+    "B415",
+    "B421",
+    "B422"
    ],
    "feeds": [
     {
@@ -17324,7 +17452,14 @@
     "harness/kat/test_mirror_scrub_r35b.py",
     "harness/kat/test_storeguard_r35c.py",
     "harness/kat/test_w2_fixups_r35d.py",
-    "harness/kat/test_publish_keep_r35d.py"
+    "harness/kat/test_publish_keep_r35d.py",
+    "harness/kat/test_golint_extra_r36a.py",
+    "harness/kat/test_instrument_freshness_r36a.py",
+    "harness/kat/test_privacy_hooks_retention_r36a.py",
+    "harness/kat/test_memory_coherence_r36a.py",
+    "harness/kat/test_s7_katblock_r36a.py",
+    "harness/kat/test_katmut_design_r36a.py",
+    "harness/kat/test_risk_pins_r36a.py"
    ],
    "gates": [],
    "gomut_prefixes": [
@@ -17382,7 +17517,12 @@
     "B254a",
     "B373",
     "B376",
-    "B389"
+    "B389",
+    "B354",
+    "B370",
+    "B372",
+    "B375",
+    "B401"
    ],
    "history": {
     "r25": {
@@ -18386,7 +18526,27 @@
     "harness/kat/test_b111_setdiff_r31.py",
     "harness/kat/test_s7_replay_sealed_r31.py",
     "harness/kat/test_observatory_r35b.py",
-    "harness/kat/test_emission_coverage_r35w.py"
+    "harness/kat/test_emission_coverage_r35w.py",
+    "harness/kat/test_b202_r36.py",
+    "harness/kat/test_b311_census_r36.py",
+    "harness/kat/test_b110_archive_r36.py",
+    "harness/kat/test_hf3_overlay_r36.py",
+    "harness/kat/test_census_cursor_r36.py",
+    "harness/kat/test_fx_coverage_r36.py",
+    "harness/kat/test_forensics_v6_r36a.py",
+    "harness/kat/test_genesis_resume_r36.py",
+    "harness/kat/test_inflation_window_r36.py",
+    "harness/kat/test_prehf3_canon.py",
+    "harness/kat/test_prehf3_census.py",
+    "harness/kat/test_prehf3_d15.py",
+    "harness/kat/test_prehf3_detectors.py",
+    "harness/kat/test_prehf3_dupstruct.py",
+    "harness/kat/test_prehf3_exits.py",
+    "harness/kat/test_prehf3_hypotheses.py",
+    "harness/kat/test_prehf3_render.py",
+    "harness/kat/test_prehf3_reverify.py",
+    "harness/kat/test_prehf3_scpaths.py",
+    "harness/kat/test_prehf3_sideblocks.py"
    ],
    "gates": [
     "G28",
@@ -18451,7 +18611,17 @@
     "B188",
     "B265",
     "B326",
-    "B340"
+    "B340",
+    "B311",
+    "B377",
+    "B400",
+    "B402",
+    "B403",
+    "B404",
+    "B406",
+    "B423",
+    "B424",
+    "B425"
    ],
    "history": {
     "r25": {
@@ -19542,7 +19712,40 @@
     "harness/kat/test_twonode_round_r35b.py",
     "harness/kat/test_g37_carry_r35g.py",
     "harness/kat/test_wait_wallet_r36a.py",
-    "harness/kat/test_audit_v35_tooling_r36b.py"
+    "harness/kat/test_audit_v35_tooling_r36b.py",
+    "harness/kat/test_node2_check_r36a.py",
+    "harness/kat/test_consensus_cadence_r36.py",
+    "harness/kat/test_twonode_propagation_r36.py",
+    "harness/kat/test_h9_gate_r36.py",
+    "harness/kat/test_gt_juror_mix_r36.py",
+    "harness/kat/test_gt_feeders_r36.py",
+    "harness/kat/test_k5b_census_r36.py",
+    "harness/kat/test_verify_anyone_r36.py",
+    "harness/kat/test_node2_ops_r36.py",
+    "harness/kat/test_twonode_replay_r36.py",
+    "harness/kat/test_preflight_equivalent_r36.py",
+    "harness/kat/test_gt_stats_r36.py",
+    "harness/kat/test_gt_viability_r36.py",
+    "harness/kat/test_payment_proof_rt_r36.py",
+    "harness/kat/test_lock_sizing_r36.py",
+    "harness/kat/test_gt_cycle_pw_r36.py",
+    "harness/kat/test_gt_follower_r36.py",
+    "harness/kat/test_gt_pool_keeper_r36.py",
+    "harness/kat/test_b112_verdict_r36.py",
+    "harness/kat/test_gt_r36_steps.py",
+    "harness/kat/test_wallet_exclusive_r36.py",
+    "harness/kat/test_gt_v5_records_r36.py",
+    "harness/kat/test_gt_follow_parallel_r36.py",
+    "harness/kat/test_gt_testnet_gate_r36.py",
+    "harness/kat/test_gt_testnet_scenarios_r36.py",
+    "harness/kat/test_gt_agents_r36.py",
+    "harness/kat/test_node3_r36.py",
+    "harness/kat/test_s7_wiring_r36.py",
+    "harness/kat/test_gt_withhold_reveal_r36.py",
+    "harness/kat/test_gt_readmit_reorg_r36.py",
+    "harness/kat/test_gt_pipeline_partial_r36.py",
+    "harness/kat/test_scid_lists_r36.py",
+    "harness/kat/test_announce_census_r36.py"
    ],
    "gates": [
     "G35",

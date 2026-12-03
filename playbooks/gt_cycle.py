@@ -65,6 +65,17 @@ def manifest_require(code, rel):
     return am.require(code, rel)
 
 
+def term_as_exit():
+    """R36 (lane L8, measured on the sim): a playbook stopped with SIGTERM died without its finally, so the gt-wallet
+    serves and miners it had started kept running (and kept their ports). SIGTERM now raises SystemExit(143), which
+    runs every finally on the way out. Idempotent; called at the top of main()."""
+    import signal
+
+    def _exit(signum, frame):
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGTERM, _exit)
+
+
 def sending(fn):
     """R34 GT-B93 (D-GT-75): a method that SENDS runs inside gtlib.send_sequence, so a failover read (gtlib.rpc_read,
     which may answer from node 2) is refused anywhere inside it: its reads stay pinned to node 1 (rpc_call)."""
@@ -132,6 +143,25 @@ def game_settled(rounds, players):
     """G36 step game_settled: at least one round drawn with a winner AND every player entered (r32 run 9: rounds with
     one entrant only recycle the sponsor's own prize and are not a game)."""
     return any(x.get('drawn') == 1 and x.get('winner_index', -1) >= 0 and int(x.get('entrants', 0)) >= players for x in rounds)
+
+
+def withhold_set(spec, names, network):
+    """R36 GT-B139 (child rft R35-GT14): the wallets that play the non_revealer adversary, from --withhold-reveal (comma
+    list, '' = off, the default). Each one Enters every prize round (its commit and bond on chain) and then sends NO
+    Reveal: gt_prize Draw forfeits its rbond (forf<r>) and only revealed tickets can win. Refused (ValueError, before
+    anything is sent): a name that is not a cycle wallet, every wallet withheld (no honest revealer: nothing to judge), or
+    any network but sim / testnet (a withheld reveal burns a real bond). Pure."""
+    w = [x.strip() for x in (spec or '').split(',') if x.strip()]
+    if not w:
+        return frozenset()
+    if network not in ('sim', 'testnet'):
+        raise ValueError(f'--withhold-reveal plays on sim / testnet only (network {network})')
+    bad = sorted(set(w) - set(names))
+    if bad:
+        raise ValueError(f'--withhold-reveal {bad}: not among the cycle wallets {list(names)}')
+    if set(w) >= set(names):
+        raise ValueError('--withhold-reveal names every wallet: at least one must reveal')
+    return frozenset(w)
 
 
 class TxLost(RuntimeError):
@@ -242,7 +272,10 @@ STATEFUL_ENTRIES = {('audit', 'Settle'), ('audit', 'Reveal'), ('audit', 'Post'),
                     # R34 step 1 (run r34e-mainnet-v4, gt_service v3.1): Commit and ClaimRebate storage gas differs per
                     # call on mainnet (census state_dependent, KAT PB11); a cached estimate could underpay and revert
                     ('service', 'Commit'), ('service', 'ClaimRebate'),
-                    ('service', 'StakeMAT')}   # R34e: a first stake stores a new key, a top-up does not
+                    ('service', 'StakeMAT'),   # R34e: a first stake stores a new key, a top-up does not
+                    # R36 pipeline run 8 (PB11): service Sponsor storage gas 100 / 101 / 101 / 122 over the four mainnet
+                    # cycles (gt_cycle_mainnet_20261129T140511 at 122); a cached 100 would underpay the 122 call
+                    ('service', 'Sponsor')}
 
 
 def estimate_key(key, entry, args=()):
@@ -301,6 +334,45 @@ def audit_work_reach(depth, mcount=10):
     """AUD2-03: the most credits ONE tag can gain from one audit_work call (Work at the anchor, then `depth`
     WorkParent steps): (mcount - 1) per proven block. A pw above it needs earlier proofs in the same two epochs. Pure."""
     return (int(mcount) - 1) * (int(depth) + 1)
+
+
+PW_FOLLOW_POLL_S = 5          # R36 GT-B83: the pre-Post follower polls the tip this often
+PW_FOLLOW_SCAN = 40           # R36 GT-B83: blocks below the tip scanned when the follower starts
+
+
+def pw_post_margin(depth):
+    """R36 GT-B83: blocks a proven credit must still have before its gate window closes: the Anchor, the Work and each
+    WorkParent are one waited call each (~3 blocks), then the Post. Pure."""
+    return 3 * (int(depth) + 2) + 10
+
+
+def pw_follow_pick(scanned, tags, have, pw, tip, pwin, max_depth):
+    """R36 GT-B83 (the --audit-pw > 0 path): the block to prove before Post, or None. scanned {h: {tag: credits}} (the
+    gt_audit wproc parse of each scanned block, gtlib.audit_v34_credits); tags {wallet: 16-hex tag} of the planned
+    auditors; have {wallet: credits already proven in the gate window}; pw the gate. The pick is the HIGHEST height whose
+    block credits an auditor still short of pw (the shortest WorkParent walk from an Anchor at the tip), within
+    max_depth of the tip, whose epoch stays in the gate window (a<n>_start // pwin and the epoch before) until a Post
+    pw_post_margin(depth) blocks later. Pure."""
+    short = {w: t for w, t in tags.items() if int(have.get(w, 0)) < int(pw)}
+    for h in sorted(scanned, reverse=True):
+        d = int(tip) - int(h) + 1
+        if d > int(max_depth):
+            break
+        if int(h) // int(pwin) < (int(tip) + pw_post_margin(d)) // int(pwin) - 1:
+            break
+        if any(int(scanned[h].get(t, 0)) > 0 for t in short.values()):
+            return int(h)
+    return None
+
+
+def pw_gate_ready(stringkeys, tags, pw, start_h, need=1):
+    """R36 GT-B83: (ready, {wallet: credits}) for a round posted at start_h: the contract's wcred (w<e>_<tag> +
+    w<e-1>_<tag>, e = start_h // pwin) per planned auditor; ready when at least `need` auditors hold >= pw. Pure."""
+    v = stringkeys or {}
+    pwin = int(v.get('pwin', 400) or 400)
+    e = int(start_h) // pwin
+    c = {w: int(v.get(f'w{e}_{t}', 0) or 0) + (int(v.get(f'w{e - 1}_{t}', 0) or 0) if e > 0 else 0) for w, t in tags.items()}
+    return sum(1 for x in c.values() if x >= int(pw)) >= int(need), c
 
 
 def audit_work_cut_ok(ntx, maxtx=AUDIT_MAXTX):
@@ -521,7 +593,22 @@ def export_scids(ids, path=None, home=None, root=None):
                    + '\n'.join(ids) + '\n')
     os.chmod(tmp, 0o600)
     tmp.replace(p)
+    ca = content_path(p, tr['scids_sha256'])      # R36 GT-B144: an immutable copy named by its hash (never overwritten)
+    if not ca.exists():
+        tca = ca.with_name(ca.name + '.tmp')
+        tca.write_text(p.read_text())
+        os.chmod(tca, 0o600)
+        tca.replace(ca)
     return tr
+
+
+def content_path(p, sha256):
+    """R36 GT-B144: the content-addressed sibling of an exported list, <stem>_<sha12><suffix>. node2_scids.txt is
+    re-exported (overwritten) by every cycle, so a past round's published list (gt_cycle record turnstile.scids_sha256)
+    could no longer be found and audit_verify read its task-3 rounds UNVERIFIABLE (R36 2026-11-30, rounds 5 and 6:
+    published 22 SCIDs, the file then held 23). Pure."""
+    p = Path(p)
+    return p.with_name(f'{p.stem}_{str(sha256)[:12]}{p.suffix}')
 
 
 def turnstile_refuse_zero(network, total, allow_zero=False):
@@ -831,7 +918,9 @@ class Cycle:
         self.net = gtlib.NETWORKS[a.network]
         self.wdir = gtlib.WALLETS / a.network
         self.names = a.wallets.split(',')
-        self.port = {n: self.net['wallet_base'] + 50 + i for i, n in enumerate(self.names)}
+        self.withhold = getattr(a, 'withhold', None) or frozenset()   # R36 GT-B139 non_revealer (withhold_set)
+        off = int(getattr(a, 'wallet_port_offset', 50) or 50)    # R36: a second cycle beside a running one (sim)
+        self.port = {n: self.net['wallet_base'] + off + i for i, n in enumerate(self.names)}
         self.addr, self.fees, self.t0 = {}, [], time.time()
         self._unresolved = []   # r33: calls whose fee the wallet had not indexed yet (resolve_fees)
         # (wallet, round, j) withdrawals deferred past the next round's entries; r34 INF-P11: kept in state.json too, so a
@@ -1442,9 +1531,11 @@ class Cycle:
             self.call(m, 'service', 'SetMinW', [arg_u('minw', int(self.plan['minw']))])   # v3.1 RA2-SV-02 (default 10,000)
         if todo.get('prize') and CONTRACTS['prize'] == PRIZE_VERSIONS['v3.2'] and self.plan.get('dly') is not None:
             self.call(m, 'prize', 'SetDelay', [arg_u('dly', int(self.plan['dly']))])     # v3.2 RA-2 (default 1)
-        if todo.get('service'):
+        if (todo.get('service') or todo.get('prize')) and not mat:   # R36 M3: a run without gt_attest (--contracts prize)
+            self.ev('mat_unlinked', why='no gt_attest in this run: SetMAT skipped (SetMAT refuses an empty scid; no MAT boost)')
+        if todo.get('service') and mat:
             self.call(m, 'service', 'SetMAT', [arg_s('scidhex', mat)])
-        if todo.get('prize'):
+        if todo.get('prize') and mat:
             self.call(m, 'prize', 'SetMAT', [arg_s('scidhex', mat)])
         for k in CONTRACTS:
             if todo[k]:
@@ -1475,13 +1566,15 @@ class Cycle:
                 raise RuntimeError(f'postcondition: SetWork({pw}) not stored')
         self.ev('audit_version', ver=ver, pw=pw)
 
-    def audit_work(self, depth):
+    def audit_work(self, depth, down_to=None):
         """R34 closure (GT-B83), gt_audit v3.4 only: the proven-work credits the PoW gate reads. Anchor on gt_audit (the
         tx's own block H), Work(H), then WorkParent back `depth` blocks (each block once, "pr<h>"). Each proof is
         parsed first with gtlib.audit_v34_credits (the contract's own wproc rules), and the stored w<e>_<tag> must grow
         by exactly what it predicts. Returns {tag16: credits added} (kept in memory only; the record holds counts)."""
         n = self.names[0]
         H = int(self.bh_of.get(self.call(n, 'audit', 'Anchor')) or 0)
+        if down_to is not None:                         # R36 GT-B83: walk from the Anchor down to the picked block
+            depth = max(0, min(800, H - int(down_to)))
         v, _ = self.vars('audit')
         if f'b{H}' not in v:
             self.ev('audit_anchor_missing', h=H)
@@ -1513,6 +1606,51 @@ class Cycle:
         self.ev('audit_work', anchor=H, blocks=len(proven), credits=sum(added.values()), cut=cut)
         self.audit_cut = cut
         return added
+
+    def audit_pw_prepare(self, pw, auditors):
+        """R36 GT-B83 (--audit-work-follow): prove the auditors' credits BEFORE Post, so a pw > 0 round is posted only when
+        at least one planned auditor can Enter (a Post nobody may enter would strand its bounty until sweep_audit). The
+        follower scans the tip for a block carrying an auditor's gt_pool tag (gtlib.audit_v34_credits, the contract's own
+        wproc parse), picks it with pw_follow_pick, Anchors and walks Work / WorkParent down to it, and stops when
+        pw_gate_ready holds for a Post now. Raises NodesRefused (nothing posted; the Anchor and proof fees are spent)
+        after --audit-follow-s. Returns the prepare record."""
+        tags = {w: gtlib.pool_tag(self.addr[w]) for w in auditors}
+        cap = int(getattr(self.a, 'audit_work_depth', 8) or 8)
+        limit = time.time() + int(getattr(self.a, 'audit_follow_s', 3600) or 3600)
+        scanned, walks, last = {}, [], None
+        v, _ = self.vars('audit')
+        pwin, m, ver = int(v.get('pwin', 400) or 400), int(v.get('mcount', 10) or 10), gtlib.audit_version(v)
+        while True:
+            tip = self.height()
+            ok, have = pw_gate_ready(self.vars('audit')[0], tags, pw, tip + 2)
+            if ok:
+                rec = {'pw': int(pw), 'walks': walks, 'credits': have, 'scanned': len(scanned), 'ready_at': tip}
+                self.ev('audit_pw_ready', pw=int(pw), walks=len(walks), credits=have)
+                return rec
+            if time.time() > limit:
+                self.ev('audit_pw_refused', pw=int(pw), walks=len(walks), credits=have)
+                raise NodesRefused(f'--audit-pw {pw}: no planned auditor reached the gate within --audit-follow-s; nothing '
+                                   'posted', {'why': 'pw gate not reached', 'credits': have, 'walks': walks})
+            lo = max(1, tip - PW_FOLLOW_SCAN if last is None else last + 1)
+            for h in range(lo, tip + 1):
+                if f'pr{h}' in v:
+                    continue
+                b = self.daemon('DERO.GetBlock', {'height': h})
+                ntx = int(b['block_header'].get('txcount', 0) or 0)
+                try:
+                    scanned[h] = gtlib.audit_v34_credits(b['blob'], ntx, h, m, ver) if audit_work_cut_ok(ntx) else {}
+                except ValueError:
+                    scanned[h] = {}                 # a block the wproc refuses is never provable: no credit there
+            last = tip
+            h0 = pw_follow_pick(scanned, tags, have, pw, tip, pwin, cap)
+            if h0 is None:
+                time.sleep(PW_FOLLOW_POLL_S)
+                continue
+            added = self.audit_work(None, down_to=h0)
+            walks.append({'to': h0, 'tip': tip, 'credits': sum(added.values()), 'cut': getattr(self, 'audit_cut', None)})
+            v, _ = self.vars('audit')
+            for h in [x for x in scanned if f'pr{x}' in v]:
+                scanned.pop(h, None)
 
     def signer_key(self, n):
         """the 66-hex compressed key of wallet n's address (what the attest storage names a claimant by, c<i>m)"""
@@ -1665,6 +1803,12 @@ class Cycle:
             if not ok:
                 self.ev('audit_post_refused', task=task, lo=lo, hi=hi, reason=info['why'])
                 raise NodesRefused(f"audit task {task}: --require-nodes {need} refused before Post: {info['why']}; nothing sent", info)
+        self.pw_prep = None
+        pw_want = int(getattr(self.a, 'audit_pw', 0) or 0)
+        if pw_want > 0 and getattr(self.a, 'audit_work_follow', False) and gtlib.audit_version(v0) >= 34:
+            keys0 = {n: gtlib.address_key(self.addr[n]) for n in self.names[1:]}
+            self.pw_prep = self.audit_pw_prepare(pw_want, [n for n in self.names[1:] if n not in audit_past_owners(v0, keys0)])
+            v0 = self.vars('audit')[0]
         na0 = int(v0.get('na', 0))
         ar = na0                        # v3 binds the round number into both commits: the Post creates round na0
         bind = audit_binder(gtlib.audit_version(v0), self.run.state['scids'].get('audit'), ar)   # AUD1-04 (v3.4)
@@ -1694,7 +1838,8 @@ class Cycle:
             self.ev('audit_past_owner_skipped', round=ar, wallets=past)
         auditors = [n for n in self.names[1:] if n not in past]
         if pw > 0:
-            self.audit_work(getattr(self.a, 'audit_work_depth', 8))
+            if getattr(self, 'pw_prep', None) is None:  # R36 GT-B83: --audit-work-follow proved the credits before Post
+                self.audit_work(getattr(self.a, 'audit_work_depth', 8))
             v, _ = self.vars('audit')
             gate = {n: gtlib.audit_v34_gate(v, ar, gtlib.pool_tag(self.addr[n])) for n in auditors}
             shut = [n for n in auditors if not gate[n][2]]
@@ -1774,6 +1919,8 @@ class Cycle:
                 'auditors': len(auditors), 'entered': sum(1 for x in idx.values() if x is not None),
                 'efee_r': efee_r, 'quoted_share': int(v.get(f'a{ar}_gs', 0)),     # v3.3: quote gs, never bounty / n
                 'audit_version': aver, 'pw': pw,                                   # R34 closure: v3.4 and its PoW gate
+                'pw_prepare': getattr(self, 'pw_prep', None),                      # R36 GT-B83: the pre-Post follower
+                'pw_gate': {n: {'credits': gate[n][0], 'ok': gate[n][2]} for n in gate} if pw > 0 else None,
                 'summary': ans_s['summary'],
                 'verdict': {k: v.get(f'a{ar}_{k}') for k in AUDIT_VERDICT_KEYS}}   # outcome keys only: no signer bytes
         rev = [n for n, x in arev.items() if x]                         # R34 GT-B102: the wallets that REVEALED
@@ -2033,11 +2180,14 @@ class Cycle:
         self.flush_withdraws()
         self.wait_height(reveal_after(rs + z['commitw'], z['revealw']))   # r34c AUD3-C1: the commit deadline 8 deep
         v, _ = self.vars('prize')
+        hold = getattr(self, 'withhold', frozenset())   # R36 GT-B139: the non_revealer committed and now withholds
+        if hold:
+            self.ev('reveal_withheld', round=r, wallets=sorted(hold), entries=[idx[n] for n in sorted(hold)], height=self.height())
         self.par([lambda n=n: self.scall(('prize', r, 'Reveal', idx[n]), n, 'prize', 'Reveal', [arg_u('j', idx[n]), arg_u('num', com[n][0]), arg_s('salt', com[n][1])])
-                  for n in self.names if idx[n] is not None and not int(v.get(f'v{r}_{idx[n]}', 0) or 0)])
+                  for n in self.names if idx[n] is not None and n not in hold and not int(v.get(f'v{r}_{idx[n]}', 0) or 0)])
         v, _ = self.vars('prize')
         revealed = {n: int(v.get(f'v{r}_{idx[n]}', 0)) for n in self.names if idx[n] is not None}
-        if not all(revealed.values()):                  # r32a pre-flight: rounds drew no winner; say which reveal failed
+        if not all(x for n, x in revealed.items() if n not in hold):                  # r32a pre-flight: rounds drew no winner; say which reveal failed
             self.ev('reveal_rejected', round=r, revealed=revealed, rs=rs, commitw=z['commitw'], revealw=z['revealw'],
                     height=self.height())
         for n in self.names:            # R35 GT-B137: a final reveal (or no entry) makes the secret moot: deleted
@@ -2062,7 +2212,10 @@ class Cycle:
                 'revealed': sum(revealed.values()),
                 'winner_index': int(v.get(f'win{r}', -1)), 'paid': int(v.get(f'paid{r}', 0)),   # v3: paid is capped
                 'prize': int(v.get(f'prize{r}', 0)), 'carried': int(v.get(f'prize{r + 1}', 0)),   # prize{r} = before the cap
-                'drawn': int(v.get(f'drawn{r}', 0))}
+                'drawn': int(v.get(f'drawn{r}', 0)),
+                # R36 GT-B139: the non_revealer's entries, the bonds Draw forfeited (forf<r>) and the bond per entry
+                'withheld': sorted(hold), 'withheld_entries': sorted(idx[n] for n in hold if idx.get(n) is not None),
+                'forfeited': int(v.get(f'forf{r}', 0) or 0), 'rbond': int(v.get('rbond', z['rbond']) or 0)}
 
     def m2_epoch(self):
         s = self.P['service']
@@ -2342,6 +2495,9 @@ def main(argv):
     ap.add_argument('--drill', choices=list(DRILLS), default=None, help='r34 WS3: D-ALL / D-PART / D-SYB on the audit round '
                     '--wrong-audit (default 0); on mainnet only with --drill-preflight holding the same drill passed on sim')
     ap.add_argument('--drill-k', type=int, default=None, help='r34 WS3 D-PART: auditors that commit the planted digest')
+    ap.add_argument('--withhold-reveal', default='', help='R36 GT-B139 non_revealer (sim / testnet only; default off): '
+                    'comma list of cycle wallets that Enter each prize round and then send no Reveal (their rbond is '
+                    'forfeited at the Draw); at least one wallet must still reveal')
     ap.add_argument('--audit-window', type=int, default=None, help='r34 close: gt_audit commitw = revealw (blocks), set '
                     'before Freeze; on a fast sim chain the auditors\' compute time outruns the bpc-sized window')
     ap.add_argument('--contract-src', action='append', default=[], help='r34 close: key=rel (under gametheory/contracts/), '
@@ -2361,9 +2517,21 @@ def main(argv):
                     '(0..800 = two 400-block epochs; each step is one tx of ~1,300-1,500 storage gas at small ntx (measured: '
                     'first WorkParent 1,431, a 9-tag Work 1,447), up to 19,440 at ntx 280 (fresh-state worst); see '
                     'gt_audit_v34.md PROOF COST and WORK AT maxtx (AUD2-03, R2D-01, R5D-01))')
+    ap.add_argument('--dry-run', action='store_true', help='R36: print the offline plan (installs vs reused SCIDs, pw path); nothing sent')
+    ap.add_argument('--wallet-port-offset', type=int, default=50, help='R36: the wallet RPC ports are wallet_base + this + i '
+                    '(default 50; a sim run beside another cycle takes another offset)')
+    ap.add_argument('--audit-work-follow', action='store_true', help='R36 GT-B83, with --audit-pw > 0: prove the planned '
+                    'auditors\' credits BEFORE Post (follow the tip for a block with an auditor\'s tag, Anchor, walk down to it '
+                    'within --audit-work-depth); no Post until one auditor passes the gate')
+    ap.add_argument('--audit-follow-s', type=int, default=3600, help='R36 GT-B83: the follower\'s limit (s); then the '
+                    'round is refused before Post')
+    ap.add_argument('--sim-tag-miners', default=None, help='R36 GT-B83, sim / testnet only: wallets (comma) that each get '
+                    'one tagged gt-dero-miner (--game-tag = the wallet\'s gt_pool tag) for the cycle, the earn miner\'s '
+                    'stand-in')
     ap.add_argument('--publish-beacon', default=None, help='r34 WS3: owner Publish each round\'s parameters on the gt_beacon '
                     'of this run (e.g. r34-pool-mainnet-1)')
     a = ap.parse_args(argv)
+    term_as_exit()                                # R36: SIGTERM runs the finally (wallets / miners stopped)
     try:
         a.auditor_daemons = parse_daemons(a.auditor_daemon)
     except ValueError as e:
@@ -2375,6 +2543,11 @@ def main(argv):
     if a.drill == 'D-NODE' and a.network == 'mainnet' and not any(d != gtlib.NETWORKS['mainnet']['daemon'] for d in a.auditor_daemons.values()):
         # R34 GT-B101 (D-GT-76): the lie wraps node 1 only; without an auditor on another node nobody can dissent
         print('mainnet --drill D-NODE needs --auditor-daemon mN=<node 2> for at least one auditor; nothing done')
+        return 2
+    try:                                          # R36 GT-B139: refused before anything is sent
+        a.withhold = withhold_set(a.withhold_reveal, a.wallets.split(','), a.network)
+    except ValueError as e:
+        print(f'{e}; nothing done')
         return 2
     if a.drill and a.wrong_audit < 0:
         a.wrong_audit = 0
@@ -2393,6 +2566,12 @@ def main(argv):
         print(f'--audit-pw must be 0..{gtlib.audit_pw_max()} and --audit-work-depth 0..800 (gt_audit v3.4 SetWork bound '
               'pwin * (mcount - 1), AUD1-01; two epochs of proofs); nothing done')
         return 2
+    if a.sim_tag_miners and a.network == 'mainnet':
+        print('--sim-tag-miners is a sim / testnet stand-in for the earn miner; on mainnet the earn job tags; nothing done')
+        return 2
+    if a.audit_work_follow and not a.audit_pw:
+        print('--audit-work-follow needs --audit-pw > 0; nothing done')
+        return 2
     if a.audit_pw > audit_work_reach(a.audit_work_depth):
         print(f'--audit-pw {a.audit_pw} above the {audit_work_reach(a.audit_work_depth)} credits one tag can gain from '
               f'--audit-work-depth {a.audit_work_depth} (9 per proven block, AUD2-03): raise the depth; nothing done')
@@ -2408,7 +2587,7 @@ def main(argv):
     except ValueError as e:
         print(f'{e}; nothing done')
         return 2
-    if a.network == 'mainnet' and not a.mainnet_confirm:
+    if a.network == 'mainnet' and not a.mainnet_confirm and not getattr(a, 'dry_run', False):
         print('mainnet needs --mainnet-confirm (D-GT-4); nothing done')
         return 5
     if a.network == 'mainnet' and a.wrong_audit >= 0:      # r34 GT-B16: the mainnet drill follows a passed sim drill
@@ -2430,14 +2609,30 @@ def main(argv):
         for k in list(CONTRACTS):
             if k not in keep:
                 del CONTRACTS[k]
+    if getattr(a, 'dry_run', False):              # R36 (lane L8): the offline plan of this run; nothing opened or sent
+        st = gtlib.GT_HOME / 'runs' / a.run_id / 'state.json'
+        s = json.loads(st.read_text()) if st.exists() else {}
+        have = s.get('scids') or {}
+        print(json.dumps({'dry_run': True, 'network': a.network, 'run': a.run_id, 'wallets': a.wallets, 'plan': a.plan,
+                          'contracts': {k: ({'reused_scid_prefix': have[k][:12]} if k in have else {'install': f})
+                                        for k, f in CONTRACTS.items()},
+                          'audit_version': a.audit_version, 'audit_pw': a.audit_pw, 'audit_work_follow': a.audit_work_follow,
+                          'audit_work_depth': a.audit_work_depth, 'audit_tasks': a.audit_tasks, 'state_exists': st.exists()}, indent=1))
+        return 0
     c = Cycle(a)
     err = drill_rounds_error(a.wrong_audit, c.plan)      # R34f: refuse a drill that would play no planted round
     if err:
         print(f'refused: {err}')
         return 2
+    gtlib.preflight_equivalent('cycle', a.network, code_versions=CONTRACTS)   # R36 GT-B136: a matching sim/testnet record, else nothing sent
     gtlib.ensure_bins(c.run, ['gt-wallet'], rebuild=a.rebuild)
     try:
         c.serve()
+        for n in [x for x in (a.sim_tag_miners or '').split(',') if x]:     # R36 GT-B83: sim stand-in of the earn miner
+            gtlib.start_proc(c.run, f'tag-miner-{n}', [str(gtlib.miner_exe(a.network)), f'--wallet-address={c.addr[n]}',
+                             f"--daemon-rpc-address={c.net['getwork']}", '--mining-threads=1', '--testnet',
+                             '--node-rpc-address=off', '--cpu-max=40', f'--game-tag={gtlib.pool_tag(c.addr[n])}'])
+            c.ev('sim_tag_miner', who=n)
         c.start_height = c.height()                       # r32a: the chain audit counts mining from here
         sh = {n: c.balance_h(n) for n in c.names}         # r34: each balance with the wallet height it was read at
         start, c.start_wh = {n: x[0] for n, x in sh.items()}, {n: x[1] for n, x in sh.items()}
@@ -2502,6 +2697,8 @@ def main(argv):
         c.ev('error', error=f'{type(e).__name__}: {e}'[:300])
         return 1
     finally:
+        for n in [x for x in (a.sim_tag_miners or '').split(',') if x]:
+            gtlib.stop_proc(c.run, f'tag-miner-{n}')
         for n in c.names:
             gtlib.stop_proc(c.run, f'cycle-wallet-{n}')
 

@@ -65,6 +65,7 @@ func (c *Connection) TreeSection(request Request_Tree_Section_Struct, response *
 
 	}
 
+	fill_tree_probe_hash(request, response, topo_sr.State_Version) // R36 GT-B131: a tree probe only (chain_bootstrap.go)
 	// if everything is OK, we must respond with object response
 	fill_common(&response.Common) // fill common info
 	return nil

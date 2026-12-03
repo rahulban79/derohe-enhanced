@@ -494,7 +494,7 @@ func (a *emission_auditor) record(topo int64, blid crypto.Hash, r emission.Repor
 		}
 		c.tries++
 	}
-	if err == nil && (r.Verdict == emission.VerdictOK || r.Verdict == emission.VerdictOKSC) {
+	if err == nil && (r.Verdict == emission.VerdictOK || r.Verdict == emission.VerdictOKSC || r.Verdict == emission.VerdictOKSCPartial) { // r36 B33
 		c.verified = true
 		res.VerifiedHeights++
 		res.ObservedEmission += r.BaseReward

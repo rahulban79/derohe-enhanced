@@ -390,6 +390,15 @@ def kat_hs7(over):
                 bad.append(f'ledger_step {cur}: {got} (want {w})')
         if RG.ledger_step(forged('r40', page=False)) != []:
             bad.append('ledger_step without the round page is not []')
+        # R36 B401: no page yet, but gen_ledger.py supports the round -> the step is emitted (it CREATES the page)
+        r36 = forged('r36', page=False)
+        (r36 / 'artifacts/src').mkdir(parents=True, exist_ok=True)
+        (r36 / 'artifacts/src/gen_ledger.py').write_text('LAST_CHOICES = (21, 35, 36)\n')
+        if RG.ledger_step(r36) != [['artifacts/src/gen_ledger.py', '--last', '36', 'artifacts/dero-r1-r36.html']]:
+            bad.append(f'ledger_step r36 without a page but supported: {RG.ledger_step(r36)} (want the creating step)')
+        (r36 / 'artifacts/src/gen_ledger.py').write_text('LAST_CHOICES = (21, 35)\n')
+        if RG.ledger_step(r36) != []:
+            bad.append('ledger_step r36 unsupported and without a page is not []')
         fst = [' '.join(s) for s in RG.steps(forged('r31'))]
         li = next((i for i, s in enumerate(fst) if s.startswith('artifacts/src/gen_ledger.py --last 31')), None)
         ri = next((i for i, s in enumerate(fst) if s.startswith('harness/kit/retrofit.py')), None)
@@ -590,7 +599,7 @@ KATS = [('HS1', kat_hs1), ('HS2', kat_hs2), ('HS3', kat_hs3), ('HS4', kat_hs4), 
 
 # katmut (harness/kit/katmut.py, rft §0.9 rule 1): the reason starts with the defect id; OWNERS names the owning KATs
 OWNERS = {'B149': ['HS1', 'HS12'], 'r28 N28-03': ['HS2'], 'r28 checkpoint': ['HS3'], 'r28 N28-02': ['HS4'], 'B133': ['HS5', 'HS10'],
-          'B135': ['HS6', 'HS9', 'HS12'], 'B53': ['HS7'], 'B329': ['HS7'], 'B271b': ['HS7'], 'r31 regen-feed': ['HS7'], 'r28 events': ['HS8'], 'B148': ['HS11']}
+          'B135': ['HS6', 'HS9', 'HS12'], 'B53': ['HS7'], 'B329': ['HS7'], 'B271b': ['HS7'], 'r31 regen-feed': ['HS7'], 'B401': ['HS7'], 'r28 events': ['HS8'], 'B148': ['HS11']}
 
 _FE2 = json.loads((ROOT / 'harness/loop/STEP_BUDGETS.json').read_text())['steps']['harness/kat/test_forensics_frontend2_r26.py']
 MUTATIONS = [
@@ -624,6 +633,8 @@ MUTATIONS = [
     ('rg', "          'areas', 'consensus', 'peers')\nHEAD_STEPS", "          'consensus', 'areas', 'peers')\nHEAD_STEPS", 'B53: the miner order differs from S7'),
     ('rg', "                 ['harness/miners/mine_triage.py'],             # on-disk inputs only (no --capture)",
      "                 ['harness/miners/mine_triage.py', '--capture'],", 'B53: the regeneration reads the live node'),
+    ('rg', "(root / f'artifacts/dero-r1-r{m.group(1)}.html').exists() or ledger_supports(root, m.group(1))):",
+     "(root / f'artifacts/dero-r1-r{m.group(1)}.html').exists()):", 'B401: a supported round without a page is never created (R36)'),
     ('rg', "    return HEAD_STEPS[:1] + detector_step(root) + HEAD_STEPS[1:] + ledger_step(root) + TAIL_STEPS",
      "    return HEAD_STEPS[:1] + detector_step(root) + HEAD_STEPS[1:] + TAIL_STEPS",
      'B271b: the regeneration drops the ledger re-render'),

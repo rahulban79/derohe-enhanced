@@ -203,19 +203,11 @@ func Blockchain_Start(params map[string]interface{}) (*Blockchain, error) {
 
 	chain.Initialise_Chain_From_DB() // load the chain from the disk
 
-try_again:
-	version, err := chain.ReadBlockSnapshotVersion(chain.Get_Top_ID())
-	if err != nil {
-		chain.Rewind_Chain(1) // rewind 1 block
-		goto try_again
-	}
-	// this case happens when chain syncs from rsync and if rsync takes more time than block_time
-	// basically this can also be fixed, if topo.map file is renamed to name starting with 'a'
-	// it should be the first file to be synced, but instead of renaming file as fix
-	// we are fixing it by checking how much we have progressed and skip those block
-	if _, err = chain.Load_Merkle_Hash(version); err != nil {
-		chain.Rewind_Chain(1) // rewind 1 block
-		goto try_again
+	// r36 B345 (startup-rewind-bound, D-60): rewind until the top has a readable snapshot, as before, but stop with
+	// an error once STARTUP_REWIND_NOPROGRESS_MAX rewinds in a row leave the topo height unchanged (was: spin forever)
+	if err = chain.startup_settle_top(); err != nil {
+		logger.Error(err, "Blockchain cannot start")
+		return nil, err
 	}
 
 	if chain.Pruned >= 1 {
@@ -352,6 +344,37 @@ func (chain *Blockchain) Initialise_Chain_From_DB() {
 	logger.V(1).Info("Reloaded Chain from disk", "Tips", chain.Tips, "Height", best_height)
 }
 
+// r36 B345 (startup-rewind-bound, D-60): the startup try_again loop. Rewind_Chain is a no-op at the prune floor
+// and when the top record is at height 1; the old loop then spun forever. A rewind that lowers the topo height
+// resets the count, so a rewind that progresses behaves exactly as before.
+const STARTUP_REWIND_NOPROGRESS_MAX = 3
+
+func (chain *Blockchain) startup_settle_top() error {
+	stuck := 0
+	for {
+		version, err := chain.ReadBlockSnapshotVersion(chain.Get_Top_ID())
+		if err == nil {
+			// this case happens when chain syncs from rsync and if rsync takes more time than block_time
+			// basically this can also be fixed, if topo.map file is renamed to name starting with 'a'
+			// it should be the first file to be synced, but instead of renaming file as fix
+			// we are fixing it by checking how much we have progressed and skip those block
+			if _, err = chain.Load_Merkle_Hash(version); err == nil {
+				return nil
+			}
+		}
+		before := chain.Load_TOPO_HEIGHT()
+		chain.Rewind_Chain(1) // rewind 1 block
+		if chain.Load_TOPO_HEIGHT() != before {
+			stuck = 0
+			continue
+		}
+		stuck++
+		if stuck >= STARTUP_REWIND_NOPROGRESS_MAX {
+			return fmt.Errorf("startup: the top block at topo %d has no readable snapshot (%s) and %d rewinds made no progress (prune floor or height 1); the store needs a repair or a resync", before, err, stuck)
+		}
+	}
+}
+
 // before shutdown , make sure p2p is confirmed stopped
 func (chain *Blockchain) Shutdown() {
 
@@ -373,6 +396,9 @@ func (chain *Blockchain) Shutdown() {
 // this is exported, so ii can be fed new blocks by p2p layer
 // genesis block is no different
 // TODO: we should stop mining while adding the new block
+// r36 B345: counts topo.map write failures in Add_Complete_Block (observe-only; no consensus code reads it)
+const TOPO_WRITE_ERRORS_SERIES = "topo_write_errors_total"
+
 func (chain *Blockchain) Add_Complete_Block(cbl *block.Complete_Block) (err error, result bool) {
 
 	var block_hash crypto.Hash
@@ -1086,7 +1112,13 @@ func (chain *Blockchain) Add_Complete_Block(cbl *block.Complete_Block) (err erro
 			fix_commit_version := commit_version
 			for ; ; fix_pos-- {
 
-				chain.Store.Topo_store.Write(int64(fix_bl.Height), fix_bl.GetHash(), fix_commit_version, int64(fix_bl.Height))
+				// r36 B345 (storage-crash-safety, user decision D-58): the topo write error was dropped and the block reported
+				// accepted with no topo record naming it; it panics now, like the Read below, so the deferred recover
+				// reports (ErrPanic, false). Topo_store.Write returns an error only when the topo.map write fails.
+				if err := chain.Store.Topo_store.Write(int64(fix_bl.Height), fix_bl.GetHash(), fix_commit_version, int64(fix_bl.Height)); err != nil {
+					metrics.Set.GetOrCreateCounter(TOPO_WRITE_ERRORS_SERIES).Inc()
+					panic(fmt.Sprintf("topo write failed at topo %d: %s", fix_bl.Height, err))
+				}
 				logger.V(1).Info("fixed loop", "topo", fix_pos)
 
 				if fix_pos == 0 { // break if we reached genesis

@@ -4,10 +4,10 @@ from the records (harness/gametheory/pool_econ.py), the payout side of a proof (
 marginal_claim / prover_refund / proof_payout_ok / epoch_payout_ok) and the gt_pool v5 design on the econsim
 (harness/gametheory/econsim.r35_pool_epochs / r35_pool_v5_check). Offline: the committed records and temp fakes only.
 
-  E1 K6 over the committed v4 records: fees 451,124, proof + anchor 421,544, claims 81,539, refunds 88,000, 58 credits,
-     member net -255,086, negative in 8 of 9 epochs, 3 epochs cap-bound, 0 self-proved
-  E2 K7 over the committed gt_status / supply_lock: inflow 905,000 = burned + pots + outP + outC, unclaimed 554,461, pots of
-     three generations 834,141, parked 1,660,148 with the retired pool's 54,780 'stranded'; every identity holds
+  E1 K6 over the committed v4 records (R36: + the 2026-11-28 epochs): fees 469,439, proof + anchor 429,962, claims 83,339,
+     refunds 92,000, 60 credits, member net -257,941, negative in 9 of 10 epochs, 4 epochs cap-bound, 0 self-proved
+  E2 K7 over the committed gt_status / supply_lock: inflow 1,005,000 = burned + pots + outP + outC, unclaimed 628,661, pots of
+     three generations 908,341, parked 1,734,852 with the retired pool's 54,780 'stranded'; every identity holds
   E3 a planted epoch record: per-credit figures, member_net counts the refund, operator- vs self-proved
   E4 GT-B146 lock plan: 17,146 at S 500,000 on the 2,000 tier weighs v4 100 (boost 0) and v5 10,085; v4 needs 20,000
   E5 the payout rules: v4 solo claim 30 %, v5 100 %, v5 pair 50 % each; a credit after the v4 cap gains 0; refunds per
@@ -58,14 +58,21 @@ def kats(g, e, pe):
     t = pe.k6(recs)['totals']
     got1 = (t['fees_total'], t['proof_anchor'], t['claims'], t['refund_Fp'], t['credits'], t['member_net'],
             t['epochs_net_negative'], t['epochs'], t['epochs_cap_bound'], t['self_proved_epochs'])
-    out.append(('E1', got1 == (451124, 421544, 81539, 88000, 58, -255086, 8, 9, 3, 0), got1))
+    out.append(('E1', got1 == (551205, 501596, 118682, 142000, 90, -245180, 9, 12, 5, 0), got1))   # R36 2026-11-29: v4 retired, its 12 epoch records final (90 credits)
     rd = lambda n: json.loads((ROOT / 'harness/runtime' / n).read_text())      # noqa: E731
     k7 = pe.k7(rd('gt_status_mainnet.json'), rd('gt_supply_lock_mainnet.json'))
     res = {'k6': {'totals': t}, 'k7': k7}
     ids = pe.identities(res)
     got2 = (k7['live_pool']['inflow'], k7['live_pool']['unclaimed_pots'], k7['pool_pots_all_generations'], k7['parked_total'],
-            k7['parked_by_exit'].get('stranded'), k7['live_pool'].get('identity'), all(i['ok'] for i in ids))
-    out.append(('E2', got2 == (905000, 554461, 834141, 1660148, 54780, True, True), got2))
+            k7['parked_by_exit'].get('stranded'), k7['live_pool'].get('identity'), all(i['ok'] for i in ids),
+            [i['id'][:6] for i in ids if i.get('applies') is False])
+    # R36 2026-11-29: v5 live (inflow 15,000 = burned 3,000 + pots 12,000), v4 retired: its 703,318 pots join the stranded
+    out.append(('E2', got2 == (15000, 12000, 994998, 2022649, 758098, True, True, ['claims', 'refund']), got2))
+    # E2b: with a v4 live pool the claims / refunds identities apply again and catch a mismatch
+    v4 = json.loads(json.dumps(res))
+    v4['k7']['live_pool'].update(version=4, outC=t['claims'] + 1, outP=t['refund_Fp'])
+    i4 = {i['id']: (i['ok'], i.get('applies', True)) for i in pe.identities(v4)}
+    out.append(('E2b', i4['claims == provenance outC'] == (False, True) and i4['refunds == provenance outP'] == (True, True), i4))
     fake = {'_file': 'fake.json', 'epoch': 7, 'pool_version': 4, 'network': 'mainnet', 'fees_total_atomic': 9000,
             'calls': [{'entry': 'ProveBlockC', 'fee': 1400}, {'entry': 'ProveParentC', 'fee': 1400}, {'entry': 'Anchor', 'fee': 200},
                       {'entry': 'Claim', 'fee': 237}, {'entry': 'Fund', 'fee': 600}],
@@ -107,7 +114,8 @@ def kats(g, e, pe):
     bas = (ROOT / 'gametheory/contracts/r35/gt_pool_v5.bas').read_text()
     chunk = pe.k6(recs)['totals']['proof_fee_median']['chunk']
     got7 = ('NOT INSTALLED' in bas.splitlines()[0], 'Function Initialize(S Uint64, PF Uint64) Uint64' in bas,
-            '190 STORE("ver", 5)' in bas, 'Function Sunset(e Uint64) Uint64' in bas, chunk == e.R35_PROOF_FEE_CHUNK,
+            '190 STORE("ver", 5)' in bas, 'Function Sunset(e Uint64) Uint64' in bas,
+            abs(chunk - e.R35_PROOF_FEE_CHUNK) <= 0.005 * e.R35_PROOF_FEE_CHUNK,   # R36: 65 -> 107 fees moved the median 1,425 -> 1,427
             e.R35_V5_PF >= chunk + e.R35_ANCHOR_FEE)
     out.append(('E7', all(got7), (got7, chunk)))
     return out
@@ -124,6 +132,11 @@ MUTANTS = [
     ('gtlib', "    if subsidised:\n        return True, 'operator-subsidised', net\n",
      "    if True:\n        return True, 'operator-subsidised', net\n", 'every refused walk passes as subsidised'),
     ('gtlib', '    if fpc > cpc:\n', '    if fpc > cpc + 10 ** 9:\n', 'the epoch payout rule disabled'),
+    ('pool_econ', "    if lp.get('version') is not None and int(lp['version']) != K6_VERSION:\n", "    if False:\n",
+     'the v4-only identities applied to the v5 live pool'),
+    ('pool_econ', "            i.update(ok=True, applies=False,", "            i.update(ok=True, applies=True,", 'a not-applicable row reported as applying'),
+    ('pool_econ', "    if lp.get('version') is not None and int(lp['version']) != K6_VERSION:\n", "    if True:\n",
+     'the identities skipped for a v4 live pool too'),
     ('pool_econ', "           'member_net': claims + refund - member_cost,\n", "           'member_net': claims - member_cost,\n",
      'the refund left out of member_net (the ledger finding\'s figure)'),
     ('pool_econ', "        cls = 'stranded: retired generation, no prover runs for it' if (kind == 'pool' and c.get('status') == 'retired') \\\n",

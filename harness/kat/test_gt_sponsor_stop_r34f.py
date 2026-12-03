@@ -52,8 +52,9 @@ def scenario(m, mode):
             if mode == 'raise':
                 raise RuntimeError('daemon down')
             return {'mat': 'not-the-attest'}, 0
-    saved = (gt_cycle.Cycle, gtlib.stop_proc, m.load_plan, m.budget_problems, m.preflight_check, m.plan_sha, m.checks, m.mat_ok)
+    saved = (gt_cycle.Cycle, gtlib.stop_proc, m.load_plan, m.budget_problems, m.preflight_check, m.plan_sha, m.checks, m.mat_ok, gtlib.preflight_equivalent)
     gt_cycle.Cycle = FakeCycle
+    gtlib.preflight_equivalent = lambda *x, **k: {'checked': True, 'match': 'stub'}   # R36 GT-B136: the gate has its own KAT
     gtlib.stop_proc = lambda run, name, wait_s=15: stopped.append(name) or True
     m.load_plan = lambda p: ({}, 'text', {})
     m.budget_problems = lambda plan: []
@@ -71,7 +72,7 @@ def scenario(m, mode):
         except RuntimeError as e:
             rc, err = None, str(e)
     finally:
-        gt_cycle.Cycle, gtlib.stop_proc, m.load_plan, m.budget_problems, m.preflight_check, m.plan_sha, m.checks, m.mat_ok = saved
+        gt_cycle.Cycle, gtlib.stop_proc, m.load_plan, m.budget_problems, m.preflight_check, m.plan_sha, m.checks, m.mat_ok, gtlib.preflight_equivalent = saved
     return rc, err, served, stopped
 
 

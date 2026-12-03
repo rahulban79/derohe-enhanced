@@ -273,11 +273,27 @@ def derive(d0, d1, m0, m1, dt, cpu_max=None):
         out['miner']['split_binding'] = split_binding(m0, m1, dt, out['miner']['threads'], cpu_max)
         out['miner']['network_hashrate'] = val(m1, 'dero_miner_network_hashrate_estimate')
         D, H = out['miner']['network_hashrate'], out['miner']['hashrate_sampled'] or out['miner']['hashrate_15s']
-        # the miner's own expectation (cmd/dero-miner/outcome.go expectedShares, ARCHITECTURE 31.2): 9 normal
-        # miniblocks at D + 1 final at 9D per block = 10 shares per 18 D hashes, so a hash is worth 5/(9 D) shares.
+        # R36 B37: expected_shares() (the structure 10 shares per 18 D hashes, times the measured split tail).
         # D is the NORMAL difficulty: the job difficulty is 10 x D on a final job, so the NW estimate is used.
-        out['miner']['expected_shares_per_h'] = round(H * 3600 * 5 / (9 * D), 1) if H and D else None
+        out['miner']['expected_shares_per_h'] = round(expected_shares(H * 3600, D), 1) if H and D else None
     return out
+
+
+# R36 B37 (PAY23c-6): the expected ACCEPTED shares per network hash. Structure (cmd/dero-miner/outcome.go
+# expectedShares, ARCHITECTURE 31.2): 9 normal miniblocks at D + 1 final at 9D per block = SHARES_PER_BLOCK shares per
+# HASHES_PER_BLOCK_D x D network hashes (the bare 5/(9D) used before R36); times (1 - SPLIT_TAIL_LOSS), the measured
+# GPU-split tail after a job invalidation: 19/19 stale-flagged regular finds orphaned = 1.06 % of found shares (R23c,
+# rft B37). The R23c figure stands until the tail is re-measured on a live miner (B37 (a); the miner track is paused).
+SHARES_PER_BLOCK = 10
+HASHES_PER_BLOCK_D = 18
+SPLIT_TAIL_LOSS = 0.0106
+
+
+def expected_shares(hashes, difficulty, tail=SPLIT_TAIL_LOSS):
+    """R36 B37: accepted shares `hashes` network hashes at NORMAL difficulty `difficulty` are expected to earn. Pure."""
+    if not hashes or not difficulty:
+        return None
+    return hashes * SHARES_PER_BLOCK / (HASHES_PER_BLOCK_D * difficulty) * (1 - tail)
 
 
 def split_regime(m0, m1, dt, threads):

@@ -1,0 +1,14 @@
+{
+ "blocks": 89870,
+ "command": "nice -n 15 python3 -I harness/forensics/genesis_r30.py run --priv ~/derohe-persist/forensics_private --stage <APFS clone of the genesis run stage> --decoder <tools/forensics/b182deep2 binary> --from 0 --to 7965870  # resumes at the checkpoint's next topo 7876001 (R36: genesis_r30 refuses a mid-chain --from)",
+ "cursor": 7876001,
+ "kind": "r36_census_cursor",
+ "last_done_tile_hi": 7876000,
+ "refused": [],
+ "rescan_avoided_blocks": 7876001,
+ "row": "B340",
+ "stage_next_topo": 7876001,
+ "tile": "E (rolling: cursor..tip; it becomes done when the run ends and the next E starts at its hi + 1)",
+ "tip_source": "harness/runtime/gt_contracts_mainnet.json height (the mainnet height a coordinator read recorded at 2026-11-28T01:44:52-0800; EXT)",
+ "to": 7965870
+}

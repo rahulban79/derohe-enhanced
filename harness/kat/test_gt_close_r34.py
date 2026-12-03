@@ -312,9 +312,10 @@ def cl11(root):
     D, bs, tn, tf = 3000000, 18.0, 10.0, 8.0
     lam1 = 600 * we.rate_per_s(20000.0, D, bs, tn, tf)
     lamn = 600 * we.rate_per_s(20000.0, D, bs, tn, 0.0)      # R34f: credits are tested against the normal slots only
-    # verifier fix: the rate itself, by hand (normal slots: 9 h / (9 D / tn + h); the final slot at 9 D: h tf / (9 D))
-    hand = (9 * 20000.0 / (9 * D / tn + 20000.0) + 20000.0 * tf / (9 * D)) / bs
-    rate_ok = abs(lam1 / 600 - hand) < 1e-12 and abs(hand - 0.0040057) < 1e-6
+    # verifier fix: the rate itself, by hand (normal slots: 9 h / (9 D / tn); R36 GT-B147: f = min(1, h / H), the
+    # difficulty-derived H already holds our h; the final slot at 9 D: h tf / (9 D))
+    hand = (9 * 20000.0 / (9 * D / tn) + 20000.0 * tf / (9 * D)) / bs
+    rate_ok = abs(lam1 / 600 - hand) < 1e-12 and abs(hand - 0.0040329) < 1e-6
     wins = [(i * 600.0, (i + 1) * 600.0, 7929000, 600.0, 0) for i in range(400)]
     k_exp = int(round(lamn * 400))
     k_half = k_exp // 2

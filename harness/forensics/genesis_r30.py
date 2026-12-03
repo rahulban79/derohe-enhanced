@@ -462,14 +462,39 @@ def resume_state(records, lo):
     return nxt, seed, stopos, refd, nt, nk
 
 
+def resume_refusal(records, lo, nxt):
+    """R36 B340: a stage that already holds verified batches resumes only along its own chain from --from 0 (the
+    checkpoint carries the chain window). A mid-chain --from finds no batch starting there, so resume_state returns
+    no window and n = 0, and Sidecar would truncate txids.bin / regkeys.bin to 0 records (seen 2026-11-28 on a clone).
+    The same holds for --from 0 on a stage whose batches do not chain from 0 (nxt stays 0). -> the refusal text, or
+    None. Pure."""
+    has = any(r.get('kind') == 'batch' for r in records)
+    if has and nxt == lo:
+        return (f'refused: --from {lo} on a stage with verified batches; resume with --from 0 (the checkpoint resumes '
+                f'at its next topo and keeps the chain window; a mid-chain start would truncate the sidecars)')
+    return None
+
+
+def plan_batches(lo, hi, B, nxt):
+    """R36 B340: the batches still to fetch, aligned at the resume point nxt (>= lo). Aligning at lo (pre-R36) left
+    the range nxt..(the next multiple of B) - 1 in no batch when a finished run was extended past its old --to (the
+    last batch of a run ending at 7,876,000 was 7,876,000..7,876,000; the realigned 7,876,000..7,876,099 starts below
+    nxt and was skipped: the head never moved). Pure."""
+    start = max(int(lo), int(nxt))
+    return [(a, min(a + B - 1, hi)) for a in range(start, hi + 1, B)]
+
+
 def run(cfg, eps, post=R.http_post, mk_dec=None, stop_after=None, log=print, fallback=(), root=ROOT, genesis=None):
     stage = Path(cfg['stage'])
     ck = R.Checkpoint(stage / 'checkpoint.log')
     reward, _calc, hf = chain_constants(root)
     done = ck.done_ranges()
     B, lo, hi = cfg['batch'], cfg['from'], cfg['to']
-    batches = [(a, min(a + B - 1, hi)) for a in range(lo, hi + 1, B)]
     nxt, seed, stopos, refd, nt, nk = resume_state(ck.records, lo)
+    why = resume_refusal(ck.records, lo, nxt)
+    if why:                                                 # R36 B340: before the sidecars are opened (and truncated)
+        raise SystemExit(why)
+    batches = plan_batches(lo, hi, B, nxt)
     txside, keyside = Sidecar(stage / 'txids.bin', nt), Sidecar(stage / 'regkeys.bin', nk)
     seen = set(txside.read())                              # EXACT: every txid verified so far, across sessions
     if genesis is None and lo == 0 and nxt == 0:

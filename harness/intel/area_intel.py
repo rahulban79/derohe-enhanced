@@ -265,6 +265,10 @@ def validate(reg, root):
             ne = (m.get('source') or {}).get('needs_event')
             if ne is not None and not (isinstance(ne, dict) and isinstance(ne.get('name'), str) and ne['name']):
                 err.append(f"{aid}.{m.get('id')}: needs_event must be {{name: <prom counter>, what: <event>}}")
+            of = (m.get('source') or {}).get('of')            # R36 B339
+            if of is not None and not (isinstance(of, dict) and isinstance(of.get('name'), str) and of['name']
+                                       and (m.get('source') or {}).get('kind') == 'prom'):
+                err.append(f"{aid}.{m.get('id')}: of must be {{name: <prom denominator>, label, what}} on a prom source")
         for rid, vals in (a.get('history') or {}).items():
             if rid not in rids:
                 err.append(f'{aid}: history round {rid!r} is not in rounds')
@@ -798,7 +802,7 @@ def capture_round(text, order):
 UNKNOWN_ROUND = 'unknown'   # r25 (B89): a capture with no '# version' line, or a version no round names
 
 
-def event_gate(e, s, prom):
+def event_gate(e, s, prom, seen=None):
     """r25 (B54): a count of 0 is a reading only when the event it counts happened. A source with
     needs_event {name, what} books 0 as `pending: no event` when the event counter is 0 or missing from the capture
     (r24: block_tx_roundtrip_observed_total 0 over 217 blocks that carried 0 txs was booked as a measured 0). A
@@ -809,6 +813,10 @@ def event_gate(e, s, prom):
     ev = prom.get(ne.get('name'))
     if ev and ev[0] > 0:
         return {**e, 'display': e.get('display') or f"0 ({ne['name']} {ev[0]:g})"}
+    old = (seen or {}).get(ne.get('name'))       # R36 B381: the event in an older capture of the same build counts
+    if old and old[0] > 0:
+        return {**e, 'display': e.get('display') or f"0 ({ne['name']} {old[0]:g} since the build, in {old[1]})",
+                'event_anchor': old[2]}
     return {'value': PENDING, 'why': f"pending: no event ({ne.get('what') or 'the counted event'} never happened: "
                                      f"{ne['name']} {'is 0' if ev else 'not in the capture'}); a 0 here is not a reading"}
 
@@ -822,6 +830,8 @@ def prom_names(reg, summed_only=False):
                 ns.add(s['needs_event']['name'])
             if s.get('kind') == 'prom' and (s.get('sum_labels') or not summed_only):
                 ns.add(s['name'])
+            if s.get('kind') == 'prom' and (s.get('of') or {}).get('name'):    # R36 B339: the denominator, summed
+                ns.add(s['of']['name'])
             elif s.get('kind') == 'prom_ratio' and not summed_only:
                 ns |= {s['num'], s['den']}
     return ns
@@ -849,6 +859,28 @@ def live_capture(root, reg, url=LIVE_URL, timeout=8):
     p.write_text(f'# r24 area_intel: read-only GET {url} at {now().isoformat(timespec="seconds")}; registered names only\n'
                  + (f'# version {ver}\n' if ver else '') + '\n'.join(sorted(keep)) + '\n')
     return p, None
+
+
+def event_scan(root, reg, build_round, order=None):
+    """R36 B381: {counter: (largest value, capture file name, anchor)} for every needs_event counter, over EVERY
+    area_prom_*.txt capture of the same build as the newest capture (its '# version' round), not the newest alone: a
+    counter that restarts at 0 after a derod restart on the same build must not turn an event already seen into
+    'pending: no event'. An unknown build round scans nothing (the build cannot be told). Pure apart from reading."""
+    names = {(m.get('source') or {}).get('needs_event', {}).get('name') for a in reg['areas'] for m in a.get('metrics', [])
+             if isinstance((m.get('source') or {}).get('needs_event'), dict)} - {None}
+    if not names or not build_round or build_round == UNKNOWN_ROUND:
+        return {}
+    order = order or round_order(reg)
+    summed = prom_names(reg, summed_only=True) | names
+    seen = {}
+    for p in sorted(paths(root)['runtime'].glob('area_prom_*.txt')):
+        t = p.read_text(errors='replace')
+        if capture_round(t, order) != build_round:
+            continue
+        for n, (v, l, _) in read_prom(t, names, summed).items():
+            if v > 0 and (n not in seen or v > seen[n][0]):
+                seen[n] = (v, p.name, line_anchor(root, f'harness/runtime/{p.name}', l))
+    return seen
 
 
 def newest(root, pattern):
@@ -916,6 +948,7 @@ def current_values(root, reg):
     prom = read_prom(ptxt, prom_names(reg), prom_names(reg, summed_only=True)) if pp else {}
     prel = f'harness/runtime/{pp.name}' if pp else None
     prom_round = capture_round(ptxt, round_order(reg)) if pp else None
+    seen = event_scan(root, reg, prom_round) if pp else {}             # R36 B381
     li = newest(root, 'logintel_*.json')
     dd = newest(root, 'datadir_*.json')
     for a in reg['areas']:
@@ -929,7 +962,18 @@ def current_values(root, reg):
                     e = {'value': v, 'anchor': line_anchor(root, prel, l), 'live_round': prom_round or UNKNOWN_ROUND}
                     if n > 1:
                         e['display'] = f'{v:g} (sum of {n} labelled series in the capture)'
-                    e = event_gate(e, s, prom)                              # r25 (B54)
+                    of = s.get('of')                 # R36 B339: 'alerts A of N audited', never a bare count
+                    if of:
+                        den = prom.get(of.get('name'))
+                        if not den or den[0] <= 0:
+                            e = {'value': PENDING, 'why': f"{s['name']} {v:g} has no denominator: {of.get('name')} "
+                                                          f"{'is 0' if den else 'not in the capture'}; a count without its N is not a reading"}
+                        else:
+                            e['display'] = f"{of.get('label', 'alerts')} {v:g} of {den[0]:g} {of.get('what', 'audited')}"
+                            e['anchor2'] = line_anchor(root, prel, den[1])
+                            e['counts'] = [v, den[0]]
+                    if not is_pending(e['value']):
+                        e = event_gate(e, s, prom, seen)                    # r25 (B54); R36 B381 since the build
 
                 else:
                     e = {'value': PENDING, 'why': f"{s['name']} not in the newest /metrics capture" if pp else 'no /metrics capture (run with --live)'}

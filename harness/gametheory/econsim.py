@@ -173,6 +173,29 @@ def m2_rebate_share(p, fees, boosted, sponsor=0, minw=None, known_sponsor=0):
     return [P * wi // W if W else 0 for wi in w]
 
 
+# R36 GT-B113: a participant's service-game flow per epoch commit, for sizing.viability_n. Each commit is three calls
+# (Commit with the service fee as deposit, Notarize, ClaimRebate) and returns the payer's own rebate part fee * rho // 100
+# (m2_rebate_share, v3.1 with minw: the own parts first); a sponsor subsidy reaches the payers only when the epoch's
+# weight reaches minw, else RefundSponsor returns it (mainnet 20261121T010441: Sponsor 1,000, RefundSponsor 1,000, every
+# ClaimRebate 500 = own part), so subsidy_share defaults to 0 and is a measured input when it is not.
+M2_CALLS_PER_COMMIT = 3          # Commit, Notarize, ClaimRebate (gametheory/contracts/r34/gt_service_v31.bas)
+M2_CALLS_SPONSOR = 2             # Sponsor, RefundSponsor (the sponsor side of one epoch)
+
+
+def m2_participant_net(fee, rho, fee_call, commits=1, subsidy_share=0, calls=M2_CALLS_PER_COMMIT):
+    """the net atomic of `commits` service commits: commits x (own rebate + subsidy share - fee - calls x fee_call). Pure."""
+    c = int(commits or 0)
+    return c * (int(fee) * int(rho) // 100 + subsidy_share - int(fee) - calls * fee_call)
+
+
+# R36 GT-B113: the attest game's participant flow. The sponsor's Claim (k x bond deposit, returned at Finalize; MAT is
+# minted with DERO value 0 until H9, D-GT-55) is a ladder setup call; the FINALIZER (names[1]) pays one call per
+# Finalize. Pure.
+def m1_finalizer_net(fee_call, finalizes=1):
+    """the finalizer's net atomic of `finalizes` attest Finalize calls: - finalizes x fee_call. Pure."""
+    return -int(finalizes or 0) * fee_call
+
+
 def m2_wash_profitable(p, organic_fees, sponsor=0, step=None):
     """Does a boosted washer gain by adding fee volume x on top of organic, unboosted users? Returns the best x and
     its net gain (rebate - x) over a grid. With sponsor 0 and rho*(100+boost) <= 10000 the best x is 0."""
@@ -488,6 +511,17 @@ def block_time_lint(root=None):
             if BLOCK_TIME_RX.search(ln):
                 out.append((f.name, i))
     return out
+
+
+# R36 GT-B147 (R35-GT22 item 8): the network hashrate H = 9 D / t_normal is read from the DIFFICULTY, which the whole
+# network's hashrate sets, ours included. Our fraction of the normal slots is therefore h / H, not h / (H + h) (that
+# counted our hashrate twice: once inside H and once added). It is capped at 1: a measured h above H is a measurement
+# error or a stale D, never more than every slot. time_to_coins and w13_earn take the fraction from here.
+def our_fraction(h, H):
+    """our share of the normal slots: min(1, h / H), H the difficulty-derived (whole-network) normal hashrate. Pure."""
+    if H <= 0:
+        return 1.0 if h > 0 else 0.0
+    return min(1.0, max(0.0, float(h)) / float(H))
 
 
 # R35 GT-B147: the member share from the 164.7 h measurement (gt_w13_earn_mainnet.json: K normal miniblocks credited over

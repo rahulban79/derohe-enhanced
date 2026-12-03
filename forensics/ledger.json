@@ -36,6 +36,14 @@
     "r28d"
    ],
    "version": "r30"
+  },
+  {
+   "manifest_sha256": "596c935d2f506b59267ef6e263cd3059727ed02e5bd45b610af199d664c4081d",
+   "sealed": false,
+   "supersedes": [
+    "r30"
+   ],
+   "version": "r31"
   }
  ]
 }

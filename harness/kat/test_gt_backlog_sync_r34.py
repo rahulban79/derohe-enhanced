@@ -10,6 +10,7 @@ GS3b, which feeds the generator's pure helpers (backlog_rows, status_cell) the r
       row (the sync enumerates EVERY row, not a hand-picked list: GT-B15 was missed by every discovery agent)
   GS1 a §8.2 row whose evidence starts with DONE needs a §7 status DONE or PARTLY; one that starts with CLOSED needs a §7
       status CLOSED or PARTLY
+  GS1b (R36 GT-B157) the other direction: a done-class §7 row the tracker names is DONE / CLOSED / PARTLY there
   GS2 a §7 row whose status is done-class (DONE, FIXED, CONFIRMED, CLOSED, REFUTED) has an evidence anchor: a non-empty
       anchor cell, evidence named in the status or anchor (a W item, a test, a KAT, a record or source path, a decision,
       a section), and every backticked repo path of its anchor cell exists
@@ -77,7 +78,9 @@ def tracker(rft):
             c = split(l)
             m = re.match(r'(GT-B\d+)\b', c[0])
             if m and len(c) >= 9:
-                out[m.group(1)] = c[-1]
+                # R36 GT-B157: the evidence is EVERY cell from the 9th on: a '|' inside a backticked command
+                # (`--hs H | --from-earn-log`) split GT-B11's evidence and c[-1] read its tail ('other')
+                out[m.group(1)] = ' | '.join(c[8:])
     return out
 
 
@@ -118,6 +121,15 @@ def gs1(rft, _h, _g):
         if w == 'CLOSED' and st.get(i) not in ('CLOSED', 'PARTLY'):
             bad.append(f'{i}: §8.2 CLOSED, §7 {st.get(i)}')
     return not bad, bad[:5] or f'{len(tracker(rft))} tracker rows agree with §7'
+
+
+def gs1b(rft, _h, _g):
+    """R36 GT-B157: the other direction: a §7 row whose status is done-class and that the §8.2 tracker names must be
+    DONE / CLOSED / PARTLY there too (R35-GT32: GT-B13 was DONE in §7 while §8.2 still said CARRIED)."""
+    st = {c[0]: word(c[2]) for c in sec7(rft)}
+    bad = [f'{i}: §7 {st[i]}, §8.2 {word(ev)}' for i, ev in tracker(rft).items()
+           if st.get(i) in DONE and word(ev) not in ('DONE', 'CLOSED', 'PARTLY')]
+    return not bad, bad[:5] or 'every done-class §7 row the tracker names is done there too'
 
 
 def gs2(rft, _h, _g):
@@ -176,7 +188,7 @@ def gs3(rft, h, g):
     return not bad, bad[:4] or f'{len(want)} rows: page = §7 = generator'
 
 
-KATS = [('GS0', gs0), ('GS1', gs1), ('GS2', gs2), ('GS3', gs3)]
+KATS = [('GS0', gs0), ('GS1', gs1), ('GS1b', gs1b), ('GS2', gs2), ('GS3', gs3)]
 
 
 def load_gen(src_text=None):
@@ -210,6 +222,7 @@ def run(rft, h, g):
 MUTANTS = [
     ('rft', None, 'GT-B15', 'GT-B15 flipped back to OPEN (GS1)'),
     ('rft', None, 'GT-B7-anchor', 'a DONE row loses its anchor (GS2)'),
+    ('rft', None, 'GT-B13-tracker', 'R36: §7 DONE while the §8.2 tracker says CARRIED, a one-way mismatch (GS1b)'),
     ('page', None, 'GT-B13', 'a page status edited by hand (GS3a)'),
     ('gen', "    return f'<span class=\"st {status_class(w)}\">{E(w)}</span>{E(s[len(w):])}'",
      "    return '<span class=\"st pend\">pending</span>'", 'the generator renders every status as pending (GS3a/b)'),
@@ -239,6 +252,21 @@ def mutate(kind, a, b, rft, h, src):
     if kind == 'rft' and b == 'GT-B7-anchor':
         r, ok = row_edit(rft, 'GT-B7', lambda c: [c[0], c[1], 'DONE', '—'])
         return (r, h, src) if ok else None
+    if kind == 'rft' and b == 'GT-B13-tracker':
+        out, done = [], 0
+        on = False
+        for l in rft.split('\n'):
+            if l.startswith('### 8.2'):
+                on = True
+            elif l.startswith('#'):
+                on = on and not l.startswith(('## ', '### '))
+            if on and not done and re.match(r'\| GT-B13\b', l):
+                c = split(l)
+                c[8:] = ['CARRIED (planted one-way mismatch)']
+                l = '| ' + ' | '.join(c) + ' |'
+                done = 1
+            out.append(l)
+        return ('\n'.join(out), h, src) if done else None
     if kind == 'page':
         m = re.search(r'(<tr><td>GT-B13</td>.*?<span class="st \w+">)([^<]*)(</span>)', h, re.S)
         return (rft, h[:m.start(2)] + 'OPEN' + h[m.end(2):], src) if m else None

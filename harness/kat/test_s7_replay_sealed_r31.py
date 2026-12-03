@@ -7,6 +7,9 @@ pinned decoder inputs moved on (the R31 logging-only blockchain.go edits) is ver
       report, or already inside a snapshot (S7_REPLAY_PINNED=1) -> False
   SR2 main routes a qualifying FAIL through replay_in_snapshot, labels it SEALED and keeps the drift list; the snapshot
       run sets S7_REPLAY_PINNED=1 (no recursion) and is built by pinsnap.snapshot (pins resolved, never rewritten)
+  SR3 (R36 B403) every dataset in forensics/ledger.json whose manifest names a replay_tool other than the v1 replay.py
+      has its own dispatch branch in s7_replay.main (pipeline run 11 S7: v6 forensics/r31 fell through to the v1 replay,
+      which looked for v1's raw/headerchain.jsonl.gz and failed)
 
   python3 -I harness/kat/test_s7_replay_sealed_r31.py      # KATs, then the mutations; exit 0 · 3 KAT failed · 4 missed
 """
@@ -59,8 +62,23 @@ def kat_sr2(over):
     return not miss, miss
 
 
-KATS = [('SR1', kat_sr1), ('SR2', kat_sr2)]
-OWNERS = {'r31 s7-replay-sealed': [k for k, _ in KATS]}
+def kat_sr3(over):
+    import json
+    src = P(over).read_text(encoding='utf-8')
+    main = {n.name: ast.unparse(n) for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)}.get('main', '')
+    led = json.loads((ROOT / 'forensics/ledger.json').read_text())
+    tools = {}
+    for v in led['versions']:
+        man = json.loads((ROOT / 'forensics' / v['version'] / 'manifest.json').read_text())
+        t = man.get('replay_tool')
+        if t and t != 'harness/forensics/replay.py':
+            tools[v['version']] = t
+    miss = {v: t for v, t in tools.items() if f"man.get('replay_tool') == '{t}'" not in main}
+    return bool(tools) and not miss, {'tools': sorted(set(tools.values())), 'no_branch': miss}
+
+
+KATS = [('SR1', kat_sr1), ('SR2', kat_sr2), ('SR3', kat_sr3)]
+OWNERS = {'r31 s7-replay-sealed': ['SR1', 'SR2'], 'B403': ['SR3']}
 MUTATIONS = [
     ('s7', "    return (bool(sealed) and rep.get('result') != 'PASS'", "    return (True and rep.get('result') != 'PASS'",
      'r31 s7-replay-sealed: an OPEN version is also replayed from a snapshot'),
@@ -74,6 +92,8 @@ MUTATIONS = [
      'r31 s7-replay-sealed: main never uses the pinned source'),
     ('s7', "env=dict(os.environ, S7_REPLAY_PINNED='1')", "env=dict(os.environ)",
      'r31 s7-replay-sealed: the snapshot run is not marked'),
+    ('s7', "    if man.get('replay_tool') == 'harness/forensics/v6.py':", "    if man.get('replay_tool') == 'harness/forensics/v6-gone.py':",
+     'B403: the newest dataset (v6) has no dispatch branch and falls through to the v1 replay'),
 ]
 
 

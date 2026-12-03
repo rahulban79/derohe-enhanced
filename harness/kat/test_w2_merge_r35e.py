@@ -14,7 +14,9 @@ wave-2 branches were merged, each pinned with a planted defect.
      positionally ('kind' made every deposit of a real cycle raise TypeError; the round-budget KAT's fake ev hid it)
 
   M4 a _test.go file behind a custom build tag (//go:build r35race, the B382 race demonstration) is opt-in in BOTH
-     harness/intel/coherence_audit.go_tag_gated and the NT1 KAT's tag_gated; //go:build !race, !r35race or darwin && arm64 are not
+     harness/intel/coherence_audit.go_tag_gated and the NT1 KAT's tag_gated; //go:build !race, !r35race or darwin && arm64 are not;
+     R36: a //go:build that needs js, wasm or wasip1 (a non-host platform: cmd/webwallet, run only by
+     harness/kat/test_webwallet_wasm_r36.py) is gated in both, a negated one (!js) is not
   M5 fix_build_verify S3a (flaky): tag_gated_tests names the new tests of such a file and s3a_flaky leaves them out
      (pipeline runs 1 and 3 of 2026-11-25 stopped on 'broken' TestR35HouseKeepingHeightRace: -run selected nothing)
   M6 fix_build_verify S3 (test): norace_from_tags moves a registered test of a //go:build !race file to the no-race
@@ -103,7 +105,8 @@ def m4(srcs):
     ca, nt = load_src(CA, srcs['ca'], 'ca35e'), load_src(NT, srcs['nt'], 'nt35e')
     cases = {'//go:build r35race\n\npackage x\n': True, '//go:build !race\n\npackage x\n': False, '//go:build !r35race\n\npackage x\n': False,
              '//go:build darwin && arm64 && cgo\n\npackage x\n': False, 'package x\n//go:build r35race\n': False,
-             '// c\n//go:build js && wasm\n\npackage x\n': False}
+             '// c\n//go:build js && wasm\n\npackage x\n': True, '//go:build wasip1\n\npackage x\n': True,   # R36: non-host = gated
+             '//go:build !js && !wasm\n\npackage x\n': False}
     got = {k: (ca.go_tag_gated(k), nt.tag_gated(k)) for k in cases}
     names = ca.go_opt_in_names('//go:build r35race\n\npackage x\n\nfunc TestR35Demo(t *testing.T) {\n\tx()\n}\n')
     ok = all(g == (w, w) for g, w in zip(got.values(), cases.values())) and names == ['TestR35Demo']
@@ -151,12 +154,16 @@ MUTANTS = [
     ('fuzz', TRIVIAL, '\t"marker ' + HAZARD_HEX + 'x",\n' + TRIVIAL, 'M2: a HEX seed back in the corpus (inert marker)'),
     ('fuzz', 'append(pwant, "terminated", "terminated")', '[]string{"terminated", "terminated"}',
      'M2: the private seeds are no longer pinned'),
-    ('ca', "            return any(not neg and t not in GO_STD_TAGS and not t.startswith('go1')",
-     "            return any(t not in GO_STD_TAGS and not t.startswith('go1')", 'M4: a negated tag (!race) gates the file'),
+    ('ca', "            return any(not neg and ((t not in GO_STD_TAGS and not t.startswith('go1')) or t in GO_NONHOST_TAGS)",
+     "            return any(((t not in GO_STD_TAGS and not t.startswith('go1')) or t in GO_NONHOST_TAGS)",
+     'M4: a negated tag (!race) gates the file'),
+    ('ca', " or t in GO_NONHOST_TAGS)\n", ")\n", 'M4 (R36): coherence_audit runs a js/wasm test on the host (non-host not gated)'),
     ('ca', "        if gated:\n            out.append(m.group(1))\n            continue\n", "",
      'M4: coherence_audit ignores the build tag (the demo is an unregistered KAT)'),
-    ('nt', "            return any(not neg and t not in STD_TAGS and not t.startswith('go1') for neg, t in toks)",
+    ('nt', "            return any(not neg and ((t not in STD_TAGS and not t.startswith('go1')) or t in ('js', 'wasm', 'wasip1')) for neg, t in toks)",
      "            return False", 'M4: NT1 ignores the build tag (the demo must be registered)'),
+    ('nt', " or t in ('js', 'wasm', 'wasip1')) for neg, t in toks)", ") for neg, t in toks)",
+     'M4 (R36): NT1 asks a js/wasm test to be registered for the host run (non-host not gated)'),
     ('fbv', "            if ca.go_tag_gated(t):", "            if False:", 'M5: the flaky stage runs a build-tagged demonstration'),
     ('fbv', "        names = [n for n in names if n not in gated.get(pkg, [])]\n", "", 'M5: the gated names are found but still run'),
     ('fbv', "    res = {}\n    norace_from_tags()\n", "    res = {}\n", 'M6: S3 no longer derives the no-race tests'),

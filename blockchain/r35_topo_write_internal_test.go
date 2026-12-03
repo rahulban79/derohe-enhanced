@@ -2,11 +2,11 @@ package blockchain
 
 // R35 B345 (findings BC-03, BC-04, BC-09): internal test-only PINS on a throw-away simulator chain (t.TempDir()).
 //
-//   topo write failure (BC-04): Add_Complete_Block calls Topo_store.Write for the new block and drops its error,
-//     then reports the block accepted. With a topo.map that cannot be written, the block is stored and reported
-//     accepted while no topo record names it, so the node's top does not move. The storecheck --full gate finds the
-//     resulting holes on a store copy; the proposed storage-only change (propagate the error before result=true,
-//     count topo_write_errors_total) goes to the consensus guard, it is not made here.
+//   topo write failure (BC-04): Add_Complete_Block called Topo_store.Write for the new block and dropped its error,
+//     then reported the block accepted while no topo record named it. R36 B345 (guard class storage-crash-safety,
+//     user decision D-58) made the error a panic before result=true, counted in topo_write_errors_total: the
+//     deferred recover reports (ErrPanic, false). TestR35TopoWriteFailureRefused is the flipped pin (was
+//     TestR35TopoWriteFailureIgnored).
 //   rewind at the prune floor (BC-03): with pruned_till set, a rewind that would reach it returns false and changes
 //     nothing (the try_again loop in Blockchain_Start ignores that and spins).
 
@@ -16,7 +16,9 @@ import (
 	"testing"
 
 	"github.com/deroproject/derohe/cryptography/crypto"
+	"github.com/deroproject/derohe/errormsg"
 	"github.com/deroproject/derohe/globals"
+	"github.com/deroproject/derohe/metrics"
 	"github.com/deroproject/derohe/rpc"
 )
 
@@ -61,7 +63,7 @@ func (c *r35_ichain) mine(t *testing.T) (error, bool) {
 	return c.chain.Add_Complete_Block(cbl)
 }
 
-func TestR35TopoWriteFailureIgnored(t *testing.T) {
+func TestR35TopoWriteFailureRefused(t *testing.T) {
 	c := r35_istart(t)
 	for i := 0; i < 3; i++ {
 		if err, ok := c.mine(t); err != nil || !ok {
@@ -86,15 +88,28 @@ func TestR35TopoWriteFailureIgnored(t *testing.T) {
 		t.Fatal("premise: a read-only topo.map must refuse the write")
 	}
 
+	before := metrics.Set.GetOrCreateCounter(TOPO_WRITE_ERRORS_SERIES).Get()
 	err, ok := c.mine(t)
-	if err != nil || !ok {
-		t.Fatalf("today the block is reported accepted although its topo write failed; got (%v, %v)", err, ok)
+	if ok || err != errormsg.ErrPanic {
+		t.Fatalf("a block whose topo write failed must be refused (ErrPanic, false); got (%v, %v)", err, ok)
+	}
+	if got := metrics.Set.GetOrCreateCounter(TOPO_WRITE_ERRORS_SERIES).Get(); got != before+1 {
+		t.Fatalf("topo_write_errors_total %d, want %d", got, before+1)
 	}
 	if got := c.chain.Load_TOPO_HEIGHT(); got != topo {
 		t.Fatalf("the topo record was written anyway? top %d, want %d", got, topo)
 	}
 	if rec, err := c.chain.Store.Topo_store.Read(topo + 1); err == nil && !rec.IsClean() {
 		t.Fatalf("a topo record exists after a failed write: %s", rec)
+	}
+
+	// the disk is writable again: the chain goes on from where it stopped
+	c.chain.Store.Topo_store.topomapping = rw
+	if err, ok := c.mine(t); err != nil || !ok {
+		t.Fatalf("after the topo.map is writable again the next block must be accepted: (%v, %v)", err, ok)
+	}
+	if got := c.chain.Load_TOPO_HEIGHT(); got != topo+1 {
+		t.Fatalf("top after recovery %d, want %d", got, topo+1)
 	}
 }
 

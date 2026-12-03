@@ -40,7 +40,34 @@ def problems(docs, texts, want):
     return out
 
 
-def main(root=ROOT):
+# R36 GT-B157: both rfts open with a '## How to start' heading that states the current round; the child's still said
+# 'R34 measured ... R35 OVERHAUL planned' in R36 (R35-GT32). header_problems() checks the heading names the registry's
+# CURRENT round (Round N or RN). main() prints each as HEADER; with --headers they fail the check (exit 5).
+RFT_HEADERS = ('artifacts/dero-rft.md', 'artifacts/dero-game-theory-rft.md')
+HEADING_RX = re.compile(r'^## How to start\b(.*)$', re.M)
+
+
+def header_problems(texts, current):
+    """[(path, problem)] for each rft whose '## How to start' heading does not name `current` (e.g. 'r36' -> 'Round
+    36' or 'R36'). Pure."""
+    m = re.fullmatch(r'r(\d+)([a-z]?)', str(current or ''))
+    if not m:
+        return [(p, f'current round {current!r} unreadable') for p in RFT_HEADERS]
+    want = re.compile(r'\b(?:Round\s+' + m.group(1) + m.group(2) + r'|R' + m.group(1) + m.group(2) + r')\b')
+    out = []
+    for p in RFT_HEADERS:
+        t = texts.get(p)
+        h = HEADING_RX.search(t or '')
+        if t is None:
+            out.append((p, 'missing file'))
+        elif not h:
+            out.append((p, "no '## How to start' heading"))
+        elif not want.search(h.group(1)):
+            out.append((p, f"the '## How to start' heading does not name the current round {current}"))
+    return out
+
+
+def main(root=ROOT, argv=()):
     root = Path(root)
     try:
         reg = json.loads((root / 'harness/round.json').read_text())
@@ -53,9 +80,15 @@ def main(root=ROOT):
     probs = problems(docs, texts, want)
     for p, why in probs:
         print(f'BEHIND {p}: {why}')
+    rt = {p: ((root / p).read_text(encoding='utf-8') if (root / p).is_file() else None) for p in RFT_HEADERS}
+    hp = header_problems(rt, reg.get('current'))
+    for p, why in hp:
+        print(f'HEADER {p}: {why}')
+    if '--headers' in argv:
+        probs = probs + hp
     print(f'doc_currency: {len(docs)} doc(s), newest measured round {want}, {len(probs)} behind · {"PASS" if not probs else "FAIL"}')
     return 0 if not probs else 5
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(main(ROOT, sys.argv[1:]))

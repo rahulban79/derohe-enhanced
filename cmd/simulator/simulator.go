@@ -81,6 +81,7 @@ Options:
   --noautomine  No blocks will be mined (except genesis), used for testing, supported only on linux
   --use-xswd    Use xswd for wallet rpcs
   --xswd-allow-remote   Let other hosts open XSWD sessions (default: local only; remote clients get HTTP 403)
+  --sync-node   Refuse mined work: block submission is refused while it is set (blockchain/miner_block.go Accept_new_block)
   --clog-level=1	Set console log level (0 to 127) 
   --flog-level=1	Set file log level (0 to 127)
   --data-dir=<directory>    Store blockchain data at this location
