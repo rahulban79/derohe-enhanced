@@ -19724,6 +19724,8 @@
     "harness/kat/test_node2_ops_r36.py",
     "harness/kat/test_twonode_replay_r36.py",
     "harness/kat/test_preflight_equivalent_r36.py",
+    "harness/kat/test_gt_earn_gpu_r36.py",
+    "harness/kat/test_gt_resume_r36f.py",
     "harness/kat/test_gt_stats_r36.py",
     "harness/kat/test_gt_viability_r36.py",
     "harness/kat/test_payment_proof_rt_r36.py",

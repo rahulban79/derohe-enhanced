@@ -177,6 +177,7 @@ func split_next(random_buf *[12]byte) (gsplit.Work, bool) {
 	}
 	copy(w.Blob[block.MINIBLOCK_SIZE-12:], random_buf[:])
 	w.Blob[block.MINIBLOCK_SIZE-1] = split_marker
+	apply_game_tag(&w.Blob) // R36 GT-B181: the game tag over bytes 32..39 after the random bytes (as the CPU path)
 	sj := &splitJob{job: myjob, counter: jc}
 	if _, ok := sj.diff.SetString(myjob.Difficulty, 10); !ok || sj.diff.Sign() <= 0 { // r22: 0 would panic per hash
 		return w, false

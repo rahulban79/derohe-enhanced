@@ -344,8 +344,10 @@
    "go_mutations": "2144/2144",
    "new_rpc_methods": {},
    "github_sync": {
-    "base": "pending",
-    "target": "pending",
+    "base": "9e6ab592",
+    "target": "a811a56d",
+    "public_commit": "fc0c5e2",
+    "at": "2026-12-03T03:11-08:00",
     "interim": [
      {
       "base": "eb8757ba",
@@ -361,7 +363,32 @@
     "node": "active"
    },
    "evidence": "Opened 2026-11-27 after the R35 publish (public f351bd8, pushed by the user 11:04 from private eb8757ba). The user's decisions 2026-11-27 (D-55, child D-GT-90): R36 budget 2.5 DERO (250,000 atomic, gt_round_budget_r36.json); mainnet steps approved, each only after its sim/testnet record passes: O9 lock-up (GT-B146), O6 stake, gt_audit v3.5 install; disclosure notes drafted for the user's send; node-1 handover bans renewed by the user. Carried rows: D-49 (parent), D-GT-89 (child). Node build at open +22102026.r35 (both nodes on +22102026.r36 at the close read); miner track PAUSED. Measured 2026-12-03 (D-68, child D-GT-105): full pipeline_20261202T050122 every stage PASS at 1175fdf1 (go mutations 2144/2144); certifying project-only pipeline_20261202T132414 at 0149c2f5 stage project PASS (kat_files 362/362, kat_mutations 2839/2839) + regen 43 PASS; both nodes on +22102026.r36 at one tip 7,987,564; live window harness/runtime/r36_live_window_20261203.txt; carries D-68 / D-GT-105.",
-   "pipeline_project": "pipeline_20261202T132414"
+   "pipeline_project": "pipeline_20261202T132414",
+   "addenda": [
+    {
+     "id": "r36f",
+     "at": "2026-12-12",
+     "decision": "D-69 / D-GT-106",
+     "what": "node resume: GPU game tag (B437 / GT-B181), daemon log labels (B438), sim-first gate pool source (GT-B180), one follower watch + held exit (GT-B182), earn state as of the last tick (GT-B183)",
+     "rows": [
+      "B437",
+      "B438",
+      "GT-B180",
+      "GT-B181",
+      "GT-B182",
+      "GT-B183"
+     ],
+     "kats": [
+      "harness/kat/test_gt_earn_gpu_r36.py",
+      "harness/kat/test_gt_resume_r36f.py",
+      "harness/kat/test_preflight_equivalent_r36.py"
+     ],
+     "go_tests": [
+      "cmd/dero-miner/r36_gpu_gametag_test.go"
+     ],
+     "mainnet_check": "7 m1-tagged GPU-found miniblocks at 8031188..8031192 (read-only)"
+    }
+   ]
   },
   {
    "id": "r37",

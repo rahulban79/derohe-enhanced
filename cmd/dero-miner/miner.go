@@ -115,7 +115,7 @@ Options:
   --gpu-max=<percent>    Cap GPU duty cycle to this percent (1-100) to limit heat/power; split mode enforces it as a duty bucket since r22 (r21 ran ~5 points above it: 96 keeps the r21 rate); auto or auto:<floor> tunes it live like --cpu-max=auto [default: 90]
   --metrics-bind=<host:port>    Serve Prometheus /metrics and a live /dashboard on this address (off by default; loopback only unless ENABLE_PUBLIC_METRICS=1). Never exposes the wallet address.
   --phase-duty=<off|balanced|R:F>    Duty cap by block phase (phase_duty.go): a regular-phase hash earns 9x a final-phase one. R:F = regular R%%, final F%%; balanced = regular 100%%, final chosen so the mean stays at --cpu-max; not with --cpu-max/--gpu-max=auto [default: off]
-  --game-tag=<hex16>    R33 game miners: write these 8 bytes (16 hex digits) into every miniblock's Flags field and first nonce word so a game contract can verify the miniblock was mined for this game identity (gametag.go). CPU only: refused with --gpu. Off by default (Flags as the job template set it).
+  --game-tag=<hex16>    R33 game miners: write these 8 bytes (16 hex digits) into every miniblock's Flags field and first nonce word so a game contract can verify the miniblock was mined for this game identity (gametag.go). CPU and GPU (both --gpu-mode values, R36 GT-B181). Off by default (Flags as the job template set it).
   --supervised    Run under a supervisor (launchd, tools/launchd): the console's exit/quit/bye are ignored; stop with SIGTERM/SIGINT (launchctl). The miner already keeps reconnecting to the daemon.
   --node-rpc-address=<host:port>    derod JSON-RPC (not getwork) to read which accepted shares were PAID (DERO.GetMiningOutcome, read-only). Default: the loopback daemon's RPC port; off disables.
 
@@ -320,10 +320,7 @@ func main() {
 	supervised = globals.Arguments["--supervised"] == true
 
 	if v, _ := globals.Arguments["--game-tag"].(string); v != "" { // r33 GT-B25 (gametag.go)
-		if g, _ := globals.Arguments["--gpu"].(string); g != "" {
-			logger.Error(nil, "--game-tag is CPU only and is not combined with --gpu")
-			return
-		}
+		// R36 GT-B181: --game-tag now combines with --gpu (both GPU modes apply the tag after their random bytes)
 		t, err := parse_game_tag(v)
 		if err != nil {
 			logger.Error(err, "game-tag argument cannot be parsed")

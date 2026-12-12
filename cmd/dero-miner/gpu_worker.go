@@ -321,8 +321,7 @@ func (w *gpuWorker) mine(h gpuHasher) error {
 			continue
 		}
 		diff.SetString(myjob.Difficulty, 10)
-		copy(work[block.MINIBLOCK_SIZE-12:], w.random_buf[:])
-		work[block.MINIBLOCK_SIZE-1] = 0xff // GPU marker (CPU tids are 0..threads-1 < 255)
+		gpu_prepare_work(&work, &w.random_buf) // R36 GT-B181: random bytes, GPU marker, then the game tag (as the CPU path)
 
 		for local_job_counter == atomic.LoadInt64(&job_counter) {
 			if w.stopping() {
@@ -402,4 +401,14 @@ func (w *gpuWorker) mine(h gpuHasher) error {
 			}
 		}
 	}
+}
+
+// gpu_prepare_work (R36 GT-B181) readies a full-mode GPU work blob exactly as the CPU loop does (miner.go): the 12
+// random bytes at MINIBLOCK_SIZE-12, the GPU marker 0xff in the last byte, then the game tag over bytes 32..39
+// (apply_game_tag, a no-op without --game-tag). Before GT-B181 the random copy overwrote bytes 36..39 and the tag was
+// never applied, so --game-tag was refused with --gpu; the GPU varies only the nonce at MINIBLOCK_SIZE-5..-2.
+func gpu_prepare_work(work *[block.MINIBLOCK_SIZE]byte, random_buf *[12]byte) {
+	copy(work[block.MINIBLOCK_SIZE-12:], random_buf[:])
+	work[block.MINIBLOCK_SIZE-1] = 0xff // GPU marker (CPU tids are 0..threads-1 < 255)
+	apply_game_tag(work)
 }

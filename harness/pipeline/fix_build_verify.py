@@ -4688,6 +4688,10 @@ OWNED += [f for f in ['cmd/derod/readmit_r36.go', 'cmd/derod/r36_readmit_test.go
 NEW_TESTS['./p2p/'] = (NEW_TESTS.get('./p2p/', '') + '|' if NEW_TESTS.get('./p2p/') else '') + 'TestR36BanLineNoAddressBelowV3'   # r36 B303 follow-up
 OWNED += [f for f in ['p2p/r36_ban_line_privacy_test.go', 'p2p/penalty.go'] if f not in OWNED]   # r36 (Go files only)
 
+# r36f (D-69, B437 / GT-B181): the GPU paths (full and split) apply --game-tag after the random copy
+NEW_TESTS['./cmd/dero-miner/'] = (NEW_TESTS.get('./cmd/dero-miner/', '') + '|' if NEW_TESTS.get('./cmd/dero-miner/') else '') + 'TestR36GPUGameTag'   # r36f B437
+OWNED += [f for f in ['cmd/dero-miner/r36_gpu_gametag_test.go'] if f not in OWNED]   # r36f (Go files only)
+
 if __name__ == '__main__':
     try:
         main()

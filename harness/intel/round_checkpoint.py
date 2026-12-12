@@ -339,6 +339,17 @@ MASK_RX = ((re.compile(r'\b(dero|deto)1[0-9a-z]{20,}'), r'\1…(masked)'),
 USER_DAEMONS = {'derod': 'dero-data/logs/derod.log', 'dero-miner': None}   # observe only: never signalled by any tool
 
 
+def daemon_log(exe, cmd, home=None, repo=None):
+    """R36 B438: the log of a user daemon. derod writes <--log-dir>/derod.log, so a node with its own --log-dir (node 2,
+    node 3) is read there; only a derod without --log-dir falls back to the node-1 default. Before B438 every derod was
+    labelled ~/dero-data/logs/derod.log (the 2026-12-05 pause record). The miner: its launchd or console log in the repo."""
+    home, repo = Path(home or HOME), Path(repo or REPO)
+    if exe == 'derod':
+        m = re.search(r'--log-dir[= ](\S+)', cmd or '')
+        return Path(m.group(1)) / 'derod.log' if m else home / USER_DAEMONS['derod']
+    return next((repo / l for l in ('bin/dero-miner.launchd.log', 'bin/dero-miner.log') if (repo / l).exists()), None)
+
+
 def mask(cmd):
     """a command line with wallet addresses and non-loopback IPv4 addresses masked (rft §0.6 privacy). Pure."""
     for rx, to in MASK_RX:
@@ -420,8 +431,7 @@ def jobs(rows, me, marks):
         j = {'pid': pid, 'ppid': r['ppid'], 'kind': kind, 'cmd': mask(cmd)[:600], 'start': r['start'],
              'cmd_full': mask(cmd) if kind != 'user-daemon' else None}
         if kind == 'user-daemon':           # observe only (rft §5): its log's size and mtime, never a signal
-            log = HOME / USER_DAEMONS[exe] if USER_DAEMONS[exe] else next(
-                (REPO / l for l in ('bin/dero-miner.launchd.log', 'bin/dero-miner.log') if (REPO / l).exists()), None)
+            log = daemon_log(exe, cmd)
             j['out'] = str(log) if log else None
         elif kind == 'stallwatch':
             a = dict(STALLWATCH_RX.findall(cmd))

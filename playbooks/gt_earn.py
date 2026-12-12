@@ -224,12 +224,9 @@ def rotate(a, run, names, addrs, wdir, gw):
             run.event('miner_kept', wallet=n, note='the same wallet again: no restart')
         stop_miners(run, keep=f'mainnet-miner-{n}')    # one pipeline-owned miner at a time
         cur = n
-        gtlib.start_proc(run, f'mainnet-miner-{n}', [str(gtlib.BIN / 'gt-dero-miner'), f'--wallet-address={addrs[n]}',
-                                                     f"--daemon-rpc-address={gtlib.NETWORKS['mainnet']['getwork']}",
-                                                     f'--mining-threads={a.threads}', f'--cpu-max={a.cpu_max}', '--node-rpc-address=off',
-                                                     f'--game-tag={gtlib.pool_tag(addrs[n])}'])   # r33 GT-B29: gt_pool credit
+        gtlib.start_proc(run, f'mainnet-miner-{n}', miner_argv(a, addrs[n]), env=miner_env(a))   # r33 GT-B29; R36 GT-B181 GPU
         run.event('mainnet_miner_started', wallet=n, tag=gtlib.pool_tag(addrs[n]), height=seen, threads=a.threads, cpu_max=a.cpu_max,
-                  launch=launch)
+                  gpu=getattr(a, 'gpu', '') or None, gpu_mode=a.gpu_mode if getattr(a, 'gpu', '') else None, launch=launch)
         t_slice = time.time() + a.slice_min * 60
         while time.time() < min(t_slice, t_end):
             time.sleep(60)
@@ -259,6 +256,23 @@ def rotate(a, run, names, addrs, wdir, gw):
     return 0
 
 
+def miner_argv(a, addr):
+    """R36 GT-B181: the gt-dero-miner argv of one earn slice: CPU threads + cap, the wallet's game tag (gt_pool credit),
+    and with --gpu the GPU flags (the miner keeps the tag on GPU-found miniblocks since GT-B181). Pure."""
+    argv = [str(gtlib.BIN / 'gt-dero-miner'), f'--wallet-address={addr}', f"--daemon-rpc-address={gtlib.NETWORKS['mainnet']['getwork']}",
+            f'--mining-threads={a.threads}', f'--cpu-max={a.cpu_max}', '--node-rpc-address=off', f'--game-tag={gtlib.pool_tag(addr)}']
+    if getattr(a, 'gpu', ''):
+        argv += [f'--gpu={a.gpu}', f'--gpu-mode={a.gpu_mode}', f'--gpu-max={a.gpu_max}']
+    return argv
+
+
+def miner_env(a):
+    """R36 GT-B181: the miner's environment: DERO_GSPLIT only with --gpu and --gsplit (None = inherit). Pure."""
+    if getattr(a, 'gpu', '') and getattr(a, 'gsplit', ''):
+        return dict(os.environ, DERO_GSPLIT=a.gsplit)
+    return None
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--wallet', default='m1', help='one miner wallet, or a comma list m1,m2,m3: the miner rotates among them')
@@ -267,6 +281,11 @@ def main(argv):
     ap.add_argument('--run-id', default='r32-mainnet-earn')
     ap.add_argument('--threads', type=int, default=8)
     ap.add_argument('--cpu-max', type=int, default=80)
+    ap.add_argument('--gpu', default='', help='R36 GT-B181: also mine on the Apple GPU with this hash-server binary (absolute path, e.g. '
+                    '<repo>/gpu-miner-poc/gpu_hash_sais); the game tag is kept on GPU-found miniblocks (gt-dero-miner GT-B181)')
+    ap.add_argument('--gpu-mode', default='split', choices=['full', 'split'], help='R36 GT-B181: the miner\'s --gpu-mode (with --gpu)')
+    ap.add_argument('--gpu-max', type=int, default=100, help='R36 GT-B181: the miner\'s --gpu-max percent (with --gpu)')
+    ap.add_argument('--gsplit', default='', help='R36 GT-B181: DERO_GSPLIT for split mode (batch,depth,inflight, e.g. 8192,3,2)')
     ap.add_argument('--target-dero', type=float, default=1.0)
     ap.add_argument('--plan', action='store_true')
     ap.add_argument('--mainnet-confirm', action='store_true', help='USER ONLY: register, mine and spend on mainnet')
@@ -348,10 +367,7 @@ def main(argv):
         banguard.assert_allowed(addr, f'wallet {a.wallet}')
         daemon = gtlib.NETWORKS['mainnet']['daemon']
         h0 = int(rpc_call(daemon, 'DERO.GetInfo')['height'])
-        gtlib.start_proc(run, f'mainnet-miner-{a.wallet}', [str(gtlib.BIN / 'gt-dero-miner'), f'--wallet-address={addr}',
-                                                            f"--daemon-rpc-address={gtlib.NETWORKS['mainnet']['getwork']}",
-                                                            f'--mining-threads={a.threads}', f'--cpu-max={a.cpu_max}', '--node-rpc-address=off',
-                                                            f'--game-tag={gtlib.pool_tag(addr)}'])   # r33 GT-B29
+        gtlib.start_proc(run, f'mainnet-miner-{a.wallet}', miner_argv(a, addr), env=miner_env(a))   # r33 GT-B29; R36 GT-B181
         run.event('mainnet_miner_started', wallet=a.wallet, tag=gtlib.pool_tag(addr), height=h0, threads=a.threads, cpu_max=a.cpu_max)
         credited, seen, t0 = 0, h0, time.time()
         tf = tick_fields(gtlib.earn_launch_id(), h0 + 1)       # r34 CRIT-06

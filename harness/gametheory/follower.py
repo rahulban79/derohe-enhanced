@@ -10,7 +10,10 @@ gate on the result: last_epoch_with_proofs >= current_epoch - 1 while earn runs.
   plan     print the follower command, the stallwatch command and the coupling files (nothing started)
   watch    the coupling loop: every --every s read the earn job's liveness (its events.jsonl: an earn_tick younger
            than --earn-max-age-s, the gt_status rule); earn alive and no follower -> start stallwatch (which starts the
-           follower); earn gone -> write the STOP marker (stallwatch exits, never relaunches) and stop the follower
+           follower); earn gone -> write the STOP marker (stallwatch exits, never relaunches) and stop the follower.
+           R36 GT-B182: one watch per network (an flock on <state>/watch.lock: a second watch exits 2), and a watch
+           exits 0 once it is 'held' (a STOP marker) with no follower left: the earn job stopped for good or a human
+           ended it. Before GT-B182 a held watch looped for days and two copies ran on one run id (2026-12-05 stop).
   stop     write the STOP marker and stop the follower and its stallwatch (own processes only: the command line must
            carry this follower's run id)
 
@@ -20,7 +23,7 @@ gate on the result: last_epoch_with_proofs >= current_epoch - 1 while earn runs.
 The follower's proof economics are gt_pool_cycle's (payout gate, proof budget, --payout-claim-weight 0 = the safe rule
 recommended for v5 by gametheory/gt_pool_v5.md §3). Exit 0 ok · 2 refused · 5 mainnet without --mainnet-confirm.
 """
-import argparse, json, os, shlex, signal, subprocess, sys, time
+import argparse, fcntl, json, os, shlex, signal, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -115,6 +118,24 @@ def own_pids(token):
     return pids
 
 
+def watch_lock(path):
+    """R36 GT-B182: take an exclusive non-blocking flock on `path` (created) and return the open file (keep it open
+    for the watch's life; the lock ends with the process), or None when another watch holds it."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(path, 'a+')
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(f'{os.getpid()}\n')
+    fh.flush()
+    return fh
+
+
 def stop_pids(pids, cmdline=None):
     """stop the follower and its stallwatch with SIGTERM: gt_pool_cycle turns it into SystemExit so its finally stops
     the wallets and miners it started (before R36 a TERM orphaned them; SIGINT is ignored by a job sh starts in the
@@ -137,7 +158,7 @@ def main(argv):
     ap.add_argument('--pool-version', type=int, default=None)
     ap.add_argument('--earn-events', default=None, help='the earn job events.jsonl (mainnet default: GT_HOME/runs/<earn run>)')
     ap.add_argument('--every', type=int, default=60)
-    ap.add_argument('--max-loops', type=int, default=0, help='watch: stop after N loops (0 = until the earn job stops for good)')
+    ap.add_argument('--max-loops', type=int, default=0, help='watch: stop after N loops (0 = until held with no follower left: the earn job stopped for good, GT-B182)')
     ap.add_argument('--extra', default='', help='extra gt_pool_cycle arguments (sim: --miner-spec ...)')
     ap.add_argument('--mainnet-confirm', action='store_true')
     a = ap.parse_args(argv)
@@ -168,6 +189,10 @@ def main(argv):
     if ev is None:
         print('watch needs --earn-events (the earn job events.jsonl) off mainnet; nothing done')
         return 2
+    lock = watch_lock(f['dir'] / 'watch.lock')          # R36 GT-B182: one watch per network
+    if lock is None:
+        print(f"another follower watch holds {f['dir'] / 'watch.lock'}; nothing done (GT-B182: one watch per network)")
+        return 2
     f['cmd'].write_text(f'cd {shlex.quote(str(ROOT))} && exec {" ".join(shlex.quote(x) for x in cmd)} >> {shlex.quote(str(f["out"]))} 2>&1\n')
     if f['stop'].exists():
         f['stop'].unlink()                         # a new watch is a new decision: the earlier STOP was the last one's
@@ -189,6 +214,10 @@ def main(argv):
         elif act == 'stop':
             f['stop'].write_text('earn job stopped: the follower stops with it\n')
             stop_pids(pids)
+        elif act == 'held' and not pids:                 # R36 GT-B182: ended for good, nothing left to stop
+            print(json.dumps({'ts': time.strftime('%Y-%m-%dT%H:%M:%S'), 'action': 'exit', 'why': 'held by a STOP marker, no follower left'}),
+                  flush=True)
+            return 0
         loops += 1
         if a.max_loops and loops >= a.max_loops:
             return 0

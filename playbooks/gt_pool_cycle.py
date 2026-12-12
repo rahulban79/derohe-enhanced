@@ -2420,7 +2420,7 @@ def main(argv):
         return 5
     c = PoolCycle(a)
     c.ver = 3
-    gtlib.preflight_equivalent('pool', a.network, code_versions={'pool': POOL_SRC[4 if a.pool_version >= 4 else 3], 'beacon': BEACON_SRC[3 if a.beacon_version >= 3 else 2]}, mode=('follow' if a.follow else 'anchors') + ('+chunks' if a.chunks else ''))   # R36 GT-B136
+    gtlib.preflight_equivalent('pool', a.network, code_versions={'pool': POOL_SRC[min(a.pool_version, 5) if a.pool_version >= 4 else 3], 'beacon': BEACON_SRC[3 if a.beacon_version >= 3 else 2]}, mode=('follow' if a.follow else 'anchors') + ('+chunks' if a.chunks else ''))   # R36 GT-B136; GT-B180: the RUN's pool source (v5 = r36), as install_args/srcs use
     gtlib.ensure_bins(c.run, ['gt-wallet', 'gt-dero-miner'], rebuild=a.rebuild)
     rc = 1
     try:

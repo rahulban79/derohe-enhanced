@@ -20,6 +20,9 @@ is an empty temp dir, the override log is a temp file. Nothing touches a node or
   K11 each of the 5 playbooks holds exactly one gate call, of the right kind, BEFORE its first send in the source
       (gt_cycle and gt_pool_cycle after the object is built, before ensure_bins/serve/deploy, gt_pool_close before makewhole_pass,
       gt_sponsor before gt_cycle.Cycle(ns), gt_trigger before the gt_cycle subprocess)
+  K12 (R36 GT-B180) gt_pool_cycle's gate names the RUN's pool source: its code_versions 'pool' expression, evaluated
+      for pool_version 3/4/5 over the playbook's own POOL_SRC, gives gt_pool.bas / r34/gt_pool_v4.bas /
+      r36/gt_pool_v5.bas (the v5 follower was gated on the v4 file from R36 GT-B141 to 2026-12-12)
 Planted defects: one per condition (each anchor occurs exactly once in its file).
   python3 -I harness/kat/test_preflight_equivalent_r36.py      exit 0 all pass and all caught · 1 otherwise
 """
@@ -165,6 +168,21 @@ def kats(m, pbsrc):
         if s.count('gtlib.preflight_equivalent(') != 1 or s.count(call) != 1 or s.count(send) != 1 or s.index(call) > s.index(send):
             bad.append(n)
     out.append(('K11 one gate call per playbook, before its first send', not bad, bad))
+
+    src = pbsrc['gt_pool_cycle']
+    got = {}
+    try:
+        line = next(l for l in src.splitlines() if l.startswith('POOL_SRC = {'))
+        ns = {}
+        exec(line.split('#')[0], {}, ns)
+        call = src[src.index("preflight_equivalent('pool'"):]
+        expr = call[call.index("code_versions={'pool': ") + len("code_versions={'pool': "):call.index(", 'beacon':")]
+        for v in (3, 4, 5):
+            got[v] = eval(expr, {'POOL_SRC': ns['POOL_SRC'], 'min': min}, {'a': type('A', (), {'pool_version': v})()})
+    except Exception as ex:
+        got = {'error': f'{type(ex).__name__}: {ex}'}
+    out.append(('K12 the pool gate fingerprints the run\'s own pool source (v3/v4/v5)',
+                got == {3: 'gt_pool.bas', 4: 'r34/gt_pool_v4.bas', 5: 'r36/gt_pool_v5.bas'}, got))
     return out
 
 
@@ -193,6 +211,8 @@ MUTANTS = [
     ('gtlib', "            elif best is None or ts > best[1]:\n", "            elif best is None:\n", 'the oldest match named, not the newest'),
     ('gt_pool_cycle', "    gtlib.preflight_equivalent('pool', a.network,", "    (lambda *x, **k: None)('pool', a.network,",
      'gt_pool_cycle: the gate call dropped'),
+    ('gt_pool_cycle', "code_versions={'pool': POOL_SRC[min(a.pool_version, 5) if a.pool_version >= 4 else 3], 'beacon':",
+     "code_versions={'pool': POOL_SRC[4 if a.pool_version >= 4 else 3], 'beacon':", 'K12: the v5 run gated on the v4 file (the R36 defect)'),
     ('gt_cycle', "    gtlib.preflight_equivalent('cycle', a.network, code_versions=CONTRACTS)",
      "    pass  # preflight_equivalent('cycle'", 'gt_cycle: the gate call dropped'),
     ('gt_pool_close', "        gtlib.preflight_equivalent('pool_close',", "        (lambda *x, **k: None)('pool_close',",
