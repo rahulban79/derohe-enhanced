@@ -4692,6 +4692,10 @@ OWNED += [f for f in ['p2p/r36_ban_line_privacy_test.go', 'p2p/penalty.go'] if f
 NEW_TESTS['./cmd/dero-miner/'] = (NEW_TESTS.get('./cmd/dero-miner/', '') + '|' if NEW_TESTS.get('./cmd/dero-miner/') else '') + 'TestR36GPUGameTag'   # r36f B437
 OWNED += [f for f in ['cmd/dero-miner/r36_gpu_gametag_test.go'] if f not in OWNED]   # r36f (Go files only)
 
+# r36g (D-70, GT-B185): gt-wallet takes a one-opener lock on each wallet file before any open
+NEW_TESTS['./cmd/gt-wallet/'] = (NEW_TESTS.get('./cmd/gt-wallet/', '') + '|' if NEW_TESTS.get('./cmd/gt-wallet/') else '') + 'TestR36gGTWalletOneOpener|TestR36gGTWalletPasswd'   # r36g GT-B185
+OWNED += [f for f in ['cmd/gt-wallet/lock_unix.go', 'cmd/gt-wallet/lock_other.go', 'cmd/gt-wallet/r36g_lock_test.go'] if f not in OWNED]   # r36g (Go files only)
+
 if __name__ == '__main__':
     try:
         main()

@@ -19,8 +19,8 @@ a member's share and earns nothing without mining; part of every deposit and ent
 - fees the games paid to outside miner keys by the consensus fee split: 0.35 % of the block reward over 9,397 blocks of R34 (measured to height 7,978,619); internal prizes, bounties and locks count 0 (record `harness/runtime/gt_omv_mainnet.json`, heights 7,926,475–7,972,920).
 
 **Who plays today (outreach rules OR-7, OR-8):**
-- outside accounts seen in our contracts: 1 (2 actions), every operator key excluded (5 keys, overlap 0); outside miniblocks counted by the chain check of outside claims: not published (suppressed: k = 1 < 5 distinct outside keys (OR-8)); MAT minted to outside accounts: not published (suppressed: k = 1 < 5 distinct outside keys (OR-8)); DERO bonded by outside accounts (atomic): not published (suppressed: k = 1 < 5 distinct outside keys (OR-8)) (record `harness/runtime/gt_external_mainnet.json`, heights 7,926,000–8,032,052).
-- operator set: 5 keys, salted sha3-256 Merkle root Yx6jSUbqjdEE8RVEt8EgtVX1NkcuJ9IGkiRsGjGRvAk (base64url; a salt is shown to a jury only, OR-7) (record `harness/runtime/gt_external_mainnet.json`, at height 8,032,052).
+- outside accounts seen in our contracts: 1 (2 actions), every operator key excluded (5 keys, overlap 0); outside miniblocks counted by the chain check of outside claims: not published (suppressed: k = 1 < 5 distinct outside keys (OR-8)); MAT minted to outside accounts: not published (suppressed: k = 1 < 5 distinct outside keys (OR-8)); DERO bonded by outside accounts (atomic): not published (suppressed: k = 1 < 5 distinct outside keys (OR-8)) (record `harness/runtime/gt_external_mainnet.json`, heights 7,926,000–8,035,202).
+- operator set: 5 keys, salted sha3-256 Merkle root Yx6jSUbqjdEE8RVEt8EgtVX1NkcuJ9IGkiRsGjGRvAk (base64url; a salt is shown to a jury only, OR-7) (record `harness/runtime/gt_external_mainnet.json`, at height 8,035,202).
 
 **What it does not do:** it does not change the block reward or consensus, cannot see or stop network-level attacks,
 and pays only from sponsor deposits and entry fees. Any effect on network hashrate depends on independent miners

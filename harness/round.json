@@ -386,7 +386,48 @@
      "go_tests": [
       "cmd/dero-miner/r36_gpu_gametag_test.go"
      ],
-     "mainnet_check": "7 m1-tagged GPU-found miniblocks at 8031188..8031192 (read-only)"
+     "mainnet_check": "7 m1-tagged GPU-found miniblocks at 8031188..8031192 (read-only)",
+     "github_sync": {
+      "base": "a811a56d",
+      "target": "64dc4c12",
+      "public_commit": "35ef0a6",
+      "at": "2026-12-12T09:20-08:00"
+     }
+    },
+    {
+     "id": "r36g",
+     "at": "2026-12-12",
+     "decision": "D-70 / D-GT-107",
+     "what": "GT mainnet wallets: encrypted off-machine backup tool (GT-B184), gt-wallet one-opener lock (GT-B185), operating commands outside every repository with address tails only (GT-B186), a second public-sync hold (B439)",
+     "rows": [
+      "B439",
+      "GT-B184",
+      "GT-B185",
+      "GT-B186",
+      "GT-B199"
+     ],
+     "kats": [
+      "harness/kat/test_gt_wallet_backup_r36g.py",
+      "harness/kat/test_emission_schedule_r36g.py"
+     ],
+     "go_tests": [
+      "cmd/gt-wallet/r36g_lock_test.go"
+     ]
+    },
+    {
+     "id": "r36h",
+     "at": "2026-12-13",
+     "decision": "D-72 / D-GT-109",
+     "what": "publish scrubbers redact held-id runs in text nodes (B446, the R36g close 66 gate failure); no comma-list .pass from gt_earn (GT-B200); gt-simulator + gt-wallet rebuilt, fresh v5 sim pre-flight PASS, old follower watch stopped, the mainnet follower held for the user (GT-B201)",
+     "rows": [
+      "B446",
+      "GT-B200",
+      "GT-B201"
+     ],
+     "kats": [
+      "harness/kat/test_gt_wallet_backup_r36g.py"
+     ],
+     "sim_preflight": "harness/runtime/gt_pool_sim_20261213T064039.json"
     }
    ]
   },

@@ -197,6 +197,58 @@ def wallet_mature(rc, stdout):
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
+WALLET_IN_USE = 3   # R36g GT-B185: gt-wallet's exit status for a wallet another program holds (cmd/gt-wallet lock_unix.go)
+
+
+def wallet_address(nm, wdir, gw, env, runner=subprocess.run, sleep=time.sleep, event=None, wait_s=1800, every_s=15):
+    """R36g GT-B185 follow-up (2026-12-12 12:50: the relaunch died 4 times on `gt-wallet create: wallet file in use` while
+    the user had m4 open, and the watch went STUCK). The address of a wallet file never changes, so every successful
+    open refreshes <nm>.addr (0600, the private wallet dir); a held wallet (exit WALLET_IN_USE) uses that cache, and
+    without a cache the start waits (every_s, at most wait_s) instead of dying. Any other failure still raises."""
+    cache = Path(wdir) / f'{nm}.addr'
+    fn = ['--file', str(Path(wdir) / f'{nm}.db'), '--mainnet-confirm']
+    t0, told = time.time(), False
+    while True:
+        r = runner(['nice', '-n', '15'] + gw + ['create', '--if-missing'] + fn, capture_output=True, text=True, env=env,
+                   timeout=600)
+        if r.returncode == 0:
+            addr = json.loads(r.stdout.strip().splitlines()[-1])['address']
+            if not cache.exists() or cache.read_text().strip() != addr:
+                cache.write_text(addr)
+                os.chmod(cache, 0o600)
+            return addr
+        if r.returncode != WALLET_IN_USE:
+            raise RuntimeError(r.stderr.strip()[-300:])
+        if cache.exists() and cache.read_text().strip():
+            if event:
+                event('earn_wallet_in_use_cached', wallet=nm)
+            return cache.read_text().strip()
+        if not told and event:
+            event('earn_wallet_in_use_wait', wallet=nm, wait_s=wait_s)
+            told = True
+        if time.time() - t0 > wait_s:
+            raise RuntimeError(f'{nm}: wallet file in use for {wait_s} s and no cached address')
+        sleep(every_s)
+
+
+def read_balances(names, wdir, gw, daemon, prev, runner=subprocess.run, event=None):
+    """the mature balance of each wallet (gt-wallet balance; R35 GT-B154: unreadable = None, never 0). R36g GT-B185: a
+    wallet whose one-opener lock is held (exit WALLET_IN_USE: a backup, the follower or the user's wallet session has
+    it open) keeps its last measured balance from `prev`, so the poorest-first order holds. runner/event: injectable."""
+    bals = {}
+    for nn in names:
+        envn = dict(os.environ, GT_WALLET_PASSWORD=(Path(wdir) / f'{nn}.pass').read_text().strip())
+        r = runner(['nice', '-n', '15'] + gw + ['balance', '--daemon', daemon, '--file', str(Path(wdir) / f'{nn}.db'), '--mainnet-confirm'],
+                   capture_output=True, text=True, env=envn, timeout=600)
+        if r.returncode == WALLET_IN_USE:
+            bals[nn] = (prev or {}).get(nn)
+            if event:
+                event('earn_balance_wallet_in_use', wallet=nn, kept=bals[nn])
+        else:
+            bals[nn] = wallet_mature(r.returncode, r.stdout)
+    return bals
+
+
 def slice_change(prev, nxt):
     """r34 INF-P16: True when the next slice mines another wallet (the miner is restarted only then). Pure."""
     return prev != nxt
@@ -243,12 +295,7 @@ def rotate(a, run, names, addrs, wdir, gw):
                         credited[nn] += v
                     seen = h - 2
             run.event('earn_tick', mining=n, height=h, chain_credited={k: v for k, v in credited.items()}, **tf)
-        bals = {}
-        for nn in names:
-            envn = dict(os.environ, GT_WALLET_PASSWORD=(wdir / f'{nn}.pass').read_text().strip())
-            r = subprocess.run(['nice', '-n', '15'] + gw + ['balance', '--daemon', daemon, '--file', str(wdir / f'{nn}.db'), '--mainnet-confirm'],
-                               capture_output=True, text=True, env=envn, timeout=600)
-            bals[nn] = wallet_mature(r.returncode, r.stdout)    # R35 GT-B154: unknown stays None, never 0
+        bals = read_balances(names, wdir, gw, daemon, bals, event=run.event)   # R35 GT-B154; R36g GT-B185
         run.event('earn_balances', wallet_balance=bals, chain_credited=credited, **tf)
         if a.max_hours > 0 and all((b or 0) >= int(a.target_dero * 100000) for b in bals.values()):
             break                                       # continuous mode (--max-hours 0) keeps mining past the target
@@ -271,6 +318,20 @@ def miner_env(a):
     if getattr(a, 'gpu', '') and getattr(a, 'gsplit', ''):
         return dict(os.environ, DERO_GSPLIT=a.gsplit)
     return None
+
+
+def wallet_env(wdir, name):
+    """R36h GT-B200: (env, gt-wallet file args) for ONE wallet <name>; its <name>.pass is created 0600 when missing.
+    A comma list ('m1,m2,m3') is refused before anything is written: main() built '<list>.pass' from the raw --wallet
+    value and wrote a random password nobody uses (three such files, all of 2026-11-15)."""
+    if not name or ',' in name or '/' in name:
+        raise ValueError(f'one wallet name expected, got {name!r}')
+    pf = Path(wdir) / f'{name}.pass'
+    if not pf.exists():
+        pf.write_text(gtlib.new_password())
+        os.chmod(pf, 0o600)
+    env = dict(os.environ, GT_WALLET_PASSWORD=pf.read_text().strip())
+    return env, ['--file', str(Path(wdir) / f'{name}.db'), '--mainnet-confirm']
 
 
 def main(argv):
@@ -311,13 +372,7 @@ def main(argv):
     wdir.mkdir(parents=True, exist_ok=True)
     os.chmod(gtlib.WALLETS, 0o700)
     os.chmod(wdir, 0o700)
-    pf = wdir / f'{a.wallet}.pass'
-    if not pf.exists():
-        pf.write_text(gtlib.new_password())
-        os.chmod(pf, 0o600)
-    env = dict(os.environ, GT_WALLET_PASSWORD=pf.read_text().strip())
     gw = [str(gtlib.BIN / 'gt-wallet')]
-    f = ['--file', str(wdir / f'{a.wallet}.db'), '--mainnet-confirm']
 
     RUN['run'] = run
     signal.signal(signal.SIGTERM, _term)
@@ -333,10 +388,7 @@ def main(argv):
                 os.chmod(pfn, 0o600)
             envn = dict(os.environ, GT_WALLET_PASSWORD=pfn.read_text().strip())
             fn = ['--file', str(wdir / f'{nm}.db'), '--mainnet-confirm']
-            r = subprocess.run(['nice', '-n', '15'] + gw + ['create', '--if-missing'] + fn, capture_output=True, text=True, env=envn, timeout=600)
-            if r.returncode != 0:
-                raise RuntimeError(r.stderr.strip()[-300:])
-            addrs[nm] = json.loads(r.stdout.strip().splitlines()[-1])['address']
+            addrs[nm] = wallet_address(nm, wdir, gw, envn, event=run.event)   # R36g: a held wallet never kills the start
             banguard.assert_allowed(addrs[nm], f'wallet {nm}')
             try:
                 rpc_call(gtlib.NETWORKS['mainnet']['daemon'], 'DERO.GetEncryptedBalance', {'address': addrs[nm], 'topoheight': -1})
@@ -364,6 +416,7 @@ def main(argv):
             return rotate(a, run, names, addrs, wdir, gw)
         addr = addrs[names[0]]
         a.wallet = names[0]
+        env, f = wallet_env(wdir, a.wallet)          # R36h GT-B200: one wallet's own pass, after the list is split
         banguard.assert_allowed(addr, f'wallet {a.wallet}')
         daemon = gtlib.NETWORKS['mainnet']['daemon']
         h0 = int(rpc_call(daemon, 'DERO.GetInfo')['height'])

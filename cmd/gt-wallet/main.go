@@ -71,12 +71,15 @@ func main() {
 	_ = fs.Parse(os.Args[2:])
 	if err := run(cmd, o); err != nil {
 		fmt.Fprintf(os.Stderr, "gt-wallet %s: %v\n", cmd, err)
+		if errors.Is(err, errWalletInUse) {
+			os.Exit(walletInUseExit)
+		}
 		os.Exit(1)
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: gt-wallet create|address|register|serve|balance --file F [--daemon H:P] [--rpc-bind 127.0.0.1:P] [--testnet] [--if-missing] [--mainnet-confirm]")
+	fmt.Fprintln(os.Stderr, "usage: gt-wallet create|address|passwd|register|serve|balance --file F [--daemon H:P] [--rpc-bind 127.0.0.1:P] [--testnet] [--if-missing] [--mainnet-confirm]")
 }
 
 // checkFile refuses a wallet path whose directory is not mode 0700 or that lies inside a git work tree.
@@ -127,6 +130,12 @@ func checkDaemon(d string, testnet, mc bool) error {
 
 func password() string { return os.Getenv("GT_WALLET_PASSWORD") }
 
+// R36g GT-B185: a wallet file another program holds (its "<file>.lock", lock_unix.go) is refused at once with this
+// error and exit status, so a caller can tell "in use, retry later" from a failure.
+var errWalletInUse = errors.New("wallet file in use")
+
+const walletInUseExit = 3
+
 // applyRPCLogin (r34 INF-P14): the playbooks send Basic auth to the serve RPC; the login comes from the environment
 // (GT_WALLET_RPC_LOGIN, "user:password"), never from argv, so it is not visible in the process list. Unset = no login.
 func applyRPCLogin(args map[string]interface{}, getenv func(string) string) {
@@ -172,6 +181,13 @@ func run(cmd string, o opts) error {
 	if err := checkFile(o.file); err != nil {
 		return err
 	}
+	lk, err := lockWallet(o.file) // R36g GT-B185: one opener per wallet file, before any open
+	if err != nil {
+		return err
+	}
+	if lk != nil {
+		defer lk.Close()
+	}
 	switch cmd {
 	case "create":
 		setup(o)
@@ -209,6 +225,42 @@ func run(cmd string, o opts) error {
 			return err
 		}
 		printJSON(map[string]interface{}{"address": addr, "created": true})
+		return nil
+	case "passwd":
+		// R36g GT-B186: re-encrypt the wallet file with GT_WALLET_NEW_PASSWORD (never argv). The caller runs it on a
+		// COPY and proves the copy opens with the new password (same address) before it replaces the real file.
+		np := os.Getenv("GT_WALLET_NEW_PASSWORD")
+		if len(np) < 16 {
+			return errors.New("GT_WALLET_NEW_PASSWORD is empty or shorter than 16 characters")
+		}
+		if np == password() {
+			return errors.New("the new password equals the current one")
+		}
+		setup(o)
+		w, err := open(o)
+		if err != nil {
+			return err
+		}
+		addr := w.GetAddress().String()
+		if perr := w.Set_Encrypted_Wallet_Password(np); perr != nil {
+			w.Close_Encrypted_Wallet()
+			return perr
+		}
+		w.Close_Encrypted_Wallet()
+		w2, err := walletapi.Open_Encrypted_Wallet(o.file, np)
+		if err != nil {
+			return fmt.Errorf("re-open with the new password failed: %w", err)
+		}
+		w2.SetNetwork(!o.testnet)
+		addr2 := w2.GetAddress().String()
+		w2.Close_Encrypted_Wallet()
+		if addr2 != addr {
+			return errors.New("re-opened wallet shows a different address")
+		}
+		if _, oerr := walletapi.Open_Encrypted_Wallet(o.file, password()); oerr == nil {
+			return errors.New("the old password still opens the file")
+		}
+		printJSON(map[string]interface{}{"address": addr, "changed": true})
 		return nil
 	case "address":
 		setup(o)

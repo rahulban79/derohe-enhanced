@@ -154,6 +154,8 @@ def st_discovery(p):
     inputs = (ROOT / 'dvm/dvm.go').read_text().split('type Blockchain_Input struct', 1)[1].split('}', 1)[0]
     input_fields = re.findall(r'^\s*([A-Za-z_]+)\s', inputs, re.M)
     rc, out = sh([sys.executable, '-I', 'harness/gametheory/reward_intel.py', '--check'], timeout=300)
+    if rc == 0:   # r36g GT-B199: refresh gt_reward_static.json (constants, anchors, emission at the last live sample)
+        sh([sys.executable, '-I', 'harness/gametheory/reward_intel.py', '--json-only'], timeout=300)
     ok = len(b) >= 30 and 'Signer' in input_fields and not miner_like and not any(MINER_WORDS.search(f) for f in input_fields) and rc == 0
     p.event('discovery', 'PASS' if ok else 'FAIL', builtins=len(b), miner_builtins=miner_like, chain_inputs=input_fields,
             reward_anchors_rc=rc)

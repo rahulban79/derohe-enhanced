@@ -665,8 +665,9 @@ MUTATIONS = [
      'r34 confirm: --fast-confirm never returns early'),
     ('earn', "    return {'counter': gtlib.EARN_COUNTER, 'launch': launch, 'from_height': int(from_height)}",
      "    return {'launch': launch, 'from_height': int(from_height)}", 'r34 earnrotate: earn_tick does not name its counter'),
-    ('earn', "            run.event('earn_tick', mining=n, height=h, chain_credited={k: v for k, v in credited.items()}, **tf)\n        bals = {}",
-     "            run.event('earn_tick', mining=n, height=h, chain_credited={k: v for k, v in credited.items()}, **tf)\n        gtlib.stop_proc(run, f'mainnet-miner-{n}')\n        bals = {}",
+    # R36g close-65: the anchor followed `bals = {}`, which R36g replaced with read_balances (GT-B185); same defect
+    ('earn', "            run.event('earn_tick', mining=n, height=h, chain_credited={k: v for k, v in credited.items()}, **tf)\n        bals = read_balances(",
+     "            run.event('earn_tick', mining=n, height=h, chain_credited={k: v for k, v in credited.items()}, **tf)\n        gtlib.stop_proc(run, f'mainnet-miner-{n}')\n        bals = read_balances(",
      'r34 earnrotate: the miner is restarted every slice'),
     ('earn', "    if step is not None and int(step) in {int(x) for x in done or []}:", "    if False:",
      'r34 targets: a finished step still orders the rotation'),

@@ -4,6 +4,7 @@
   python3 -I harness/gametheory/reward_intel.py --check            # re-verify every anchor of reward_anchors.json
   python3 -I harness/gametheory/reward_intel.py --live [--n 60]    # sample the newest N blocks, read-only
   python3 -I harness/gametheory/reward_intel.py --json-only        # static constants + the last live summary
+  python3 -I harness/gametheory/reward_intel.py --emission --height H [--k K] [--period-epochs P] [--amount DERO]
 
 --check  each anchor's quote must be on its line (OK); somewhere else in the file is MOVED (the line number is stale,
          exit 0, listed); nowhere in the file is DRIFT (exit 4).
@@ -19,6 +20,10 @@
 PRIVACY  the header miners[] and GetMiniBlocks miner fields carry addresses. They are reduced in memory to counts and
          to sha256(salt + address)[:8] pseudonyms; the salt is random per run and is never written. Before any file is
          written the whole record is scanned: a 'dero1' / 'deto1' substring aborts the write (exit 6).
+--emission  r36g: OFFLINE (no RPC, no file written): at height H, from the anchored formulas, the emission still to
+         come (in total and before the next reward halving), the formula maximum, and a rate of K x the miners'
+         emission: per epoch (400 blocks), per period (P epochs, default 84 = one week at 18 s) and two periods;
+         --amount A (DERO) adds how many epochs A lasts at that rate. Integers are atomic units (1 DERO = 100,000).
 Exit: 0 ok · 2 refused (below the pruned floor) · 3 node unreachable / RPC error · 4 anchor DRIFT · 6 privacy abort.
 """
 import argparse, hashlib, json, math, os, re, secrets, sys, time, urllib.request
@@ -122,6 +127,26 @@ def calc_supply(h, c):
         rem -= n
         start += c['RewardReductionInterval']
     return s
+
+
+def emission_schedule(h, c, k=1, period_epochs=84, epoch_blocks=400):
+    """r36g: emission still to come at height h and a rate of k x the miners' emission (atomic units).
+    The reward changes at multiples of RewardReductionInterval (RW06), so the next halving is the next multiple; the
+    emission ends at the first multiple whose reward is 0; remaining = CalcSupply(end) - CalcSupply(h) (RW08-RW10)."""
+    if h < 0 or k < 1 or period_epochs < 1 or epoch_blocks < 1:
+        raise ValueError('height >= 0, k >= 1, period_epochs >= 1, epoch_blocks >= 1')
+    rri = c['RewardReductionInterval']
+    end = rri
+    while calc_block_reward(end, c):
+        end += rri
+    now, mx, r = calc_supply(h, c), calc_supply(end, c), calc_block_reward(h, c)
+    nxt = (h // rri + 1) * rri
+    per_epoch = k * epoch_blocks * r
+    return {'height': h, 'reward': r, 'supply': now, 'end_height': end, 'max_supply': mx, 'remaining': mx - now,
+            'next_halving_height': nxt, 'blocks_to_halving': nxt - h, 'remaining_before_halving': r * (nxt - h),
+            'k': k, 'epoch_blocks': epoch_blocks, 'period_epochs': period_epochs, 'per_epoch': per_epoch,
+            'per_period': per_epoch * period_epochs, 'two_periods': 2 * per_epoch * period_epochs,
+            'k_x_remaining': k * (mx - now), 'k_x_remaining_exceeds_supply': k * (mx - now) > now}
 
 
 def split(full_reward, n_miniblocks, n_finals=1):
@@ -471,7 +496,10 @@ def json_only(root=ROOT):
                   'reward_at': {str(h): calc_block_reward(h, c) for h in (0, 6999999, 7000000, 7504640, 13999999, 14000000)},
                   'split_example_fees0_h7900000': split(calc_block_reward(7900000, c), c['MINIBLOCKS_PER_BLOCK']),
                   'anchors': {s: sum(1 for _, x, _ in res if x == s) for s in ('OK', 'MOVED', 'DRIFT')},
-                  'last_live': last}
+                  'last_live': last,
+                  # r36g GT-B199: the emission still to come at the last live sample (k = 1), refreshed each GT pipeline run
+                  'emission_at_last_live': (emission_schedule(int(last['topoheight']), c)
+                                            if last and last.get('topoheight') is not None else None)}
 
 
 def main(argv):
@@ -483,6 +511,11 @@ def main(argv):
     ap.add_argument('--start', type=int, default=None, help='first topoheight (default: top - n + 1)')
     ap.add_argument('--no-mbl', action='store_true', help='skip the per-block DERO.GetMiniBlocks reads')
     ap.add_argument('--out', default=None, help=f'repo-relative output under harness/runtime/ (default {OUT})')
+    ap.add_argument('--emission', action='store_true', help='offline emission schedule at --height (r36g)')
+    ap.add_argument('--height', type=int, default=None)
+    ap.add_argument('--k', type=int, default=1, help='rate multiple of the miners\' emission')
+    ap.add_argument('--period-epochs', type=int, default=84)
+    ap.add_argument('--amount', type=float, default=None, help='DERO; prints how many epochs it lasts at the rate')
     a = ap.parse_args(argv)
     if a.check:
         res, code = check()
@@ -516,6 +549,22 @@ def main(argv):
                           'fees_total': g['fees_total'], 'difficulty_prediction': g['difficulty_prediction'],
                           'supply_match': rec['supply']['match'],
                           'side_blocks': (rec['side_blocks']['summary'] or {}), 'rpc_calls': rec['rpc_calls'], 'out': a.out or OUT}))
+        return 0
+    if a.emission:
+        if a.height is None or a.height < 0:
+            print('refused: --emission needs --height H >= 0')
+            return EXIT_REFUSED
+        c, _ = constants()
+        try:
+            d = emission_schedule(a.height, c, a.k, a.period_epochs)
+        except ValueError as e:
+            print(f'refused: {e}')
+            return EXIT_REFUSED
+        dero = {x: d[x] / 100000 for x in ('reward', 'supply', 'max_supply', 'remaining', 'remaining_before_halving',
+                                           'per_epoch', 'per_period', 'two_periods', 'k_x_remaining')}
+        if a.amount is not None:
+            d['amount_epochs'] = (int(round(a.amount * 100000)) // d['per_epoch']) if d['per_epoch'] else None
+        print(json.dumps({'atomic': d, 'dero': dero}))
         return 0
     if a.json_only:
         code, d = json_only()
